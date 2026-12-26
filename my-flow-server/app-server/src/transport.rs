@@ -31,8 +31,10 @@ use crate::request_processors::ApiError;
 use crate::request_processors::memory;
 use crate::request_processors::queue;
 use crate::request_processors::research;
+use crate::request_processors::workflows;
 use crate::research::Research;
 use crate::startup_config::StartupConfig;
+use crate::workflows::WorkflowStore;
 
 #[derive(Clone)]
 pub(crate) struct AppState(Arc<SharedState>);
@@ -40,6 +42,7 @@ pub(crate) struct AppState(Arc<SharedState>);
 struct SharedState {
     queue: Mutex<Queue>,
     memory: Mutex<MemoryStore>,
+    workflows: Mutex<WorkflowStore>,
 }
 
 impl AppState {
@@ -53,6 +56,12 @@ impl AppState {
     pub(crate) fn memory(&self) -> MutexGuard<'_, MemoryStore> {
         self.0
             .memory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+    pub(crate) fn workflows(&self) -> MutexGuard<'_, WorkflowStore> {
+        self.0
+            .workflows
             .lock()
             .unwrap_or_else(|error| error.into_inner())
     }
@@ -87,6 +96,7 @@ pub(crate) fn api_router(
     let state = AppState(Arc::new(SharedState {
         queue: Mutex::new(Queue::default()),
         memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
+        workflows: Mutex::new(WorkflowStore::new(memory_file)),
     }));
     let mut routes = Router::new();
     let methods: [(&str, MethodRouter<AppState>); 10] = [
@@ -106,8 +116,14 @@ pub(crate) fn api_router(
             .route(path, method.clone())
             .route(&format!("{path}/"), method);
     }
+    let workflow_methods = get(workflows::list).put(workflows::replace);
+    let workflow_routes = Router::new()
+        .route("/api/workflows", workflow_methods.clone())
+        .route("/api/workflows/", workflow_methods)
+        .layer(DefaultBodyLimit::max(512 * 1024));
     let bridge = routes
         .layer(DefaultBodyLimit::disable())
+        .merge(workflow_routes)
         .layer(middleware::from_fn_with_state(
             token.map(|token| format!("Bearer {token}")),
             authorize,

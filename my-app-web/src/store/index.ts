@@ -53,12 +53,15 @@ import workflowReducer, {
   createWorkflow,
   deleteWorkflow,
   moveWorkflowStep,
+  markWorkflowsPending,
+  hydrateWorkflows,
   removeWorkflowStep,
   resetDefaultWorkflows,
   saveWorkflowState,
   updateWorkflowMeta,
   updateWorkflowStep,
 } from './workflowSlice';
+import { retryWorkflowSync, syncWorkflowCatalog, useServerWorkflows } from './workflowSync';
 import uiReducer, { setTheme, toggleTheme } from './uiSlice';
 import memoryReducer from './memorySlice';
 
@@ -127,20 +130,30 @@ persistenceMiddleware.startListening({
   },
 });
 
+const changesWorkflow = isAnyOf(
+  createWorkflow,
+  updateWorkflowMeta,
+  deleteWorkflow,
+  addWorkflowStep,
+  updateWorkflowStep,
+  removeWorkflowStep,
+  moveWorkflowStep,
+  resetDefaultWorkflows
+);
+let workflowSync = Promise.resolve();
+
 persistenceMiddleware.startListening({
-  matcher: isAnyOf(
-    createWorkflow,
-    updateWorkflowMeta,
-    deleteWorkflow,
-    addWorkflowStep,
-    updateWorkflowStep,
-    removeWorkflowStep,
-    moveWorkflowStep,
-    resetDefaultWorkflows
-  ),
-  effect: (_action, listenerApi) => {
-    const state = listenerApi.getState() as RootState;
-    saveWorkflowState(state.workflows.workflows);
+  matcher: isAnyOf(changesWorkflow, hydrateWorkflows, retryWorkflowSync, useServerWorkflows),
+  effect: (action, listenerApi) => {
+    const getState = () => (listenerApi.getState() as RootState).workflows;
+    const isEdit = changesWorkflow(action);
+    if (isEdit) {
+      if (getState().workflows === (listenerApi.getOriginalState() as RootState).workflows.workflows) return;
+      listenerApi.dispatch(markWorkflowsPending());
+      saveWorkflowState(getState());
+    }
+    const mode = useServerWorkflows.match(action) ? 'replace' : isEdit ? 'save' : 'load';
+    workflowSync = workflowSync.then(() => syncWorkflowCatalog(getState, listenerApi.dispatch, mode));
   },
 });
 

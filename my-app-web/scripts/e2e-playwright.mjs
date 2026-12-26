@@ -776,7 +776,24 @@ async function run() {
     }
   });
 
-  await step('43. WorkflowCanvasView create custom workflow, add, edit, move & remove node', async () => {
+  await step('42a. Legacy Redux workflow cache migrates to the project catalog', async () => {
+    const { json: catalog } = await apiJson('/api/workflows');
+    const legacy = structuredClone(catalog.defaults[0]);
+    legacy.id = 'wf_legacy_e2e';
+    legacy.name = 'Mẫu quy trình cũ E2E';
+    await page.evaluate((workflows) => {
+      localStorage.removeItem('bangviec_workflows_v2');
+      localStorage.setItem('bangviec_workflows_v1', JSON.stringify(workflows));
+    }, [...catalog.defaults.slice(0, 4), legacy]);
+    const migration = page.waitForResponse((response) => response.url().endsWith('/api/workflows')
+      && response.request().method() === 'PUT' && response.ok());
+    await page.reload();
+    const migrated = await (await migration).json();
+    assert(migrated.workflows.some(({ id }) => id === legacy.id), 'Legacy workflow was not saved');
+    assert(migrated.workflows.some(({ id }) => id === 'wf_backend_migration'), 'Backend workflow missing after migration');
+  });
+
+  await step('43. WorkflowCanvasView saves custom workflow and node edits through the API', async () => {
     await openTab(page, 'Quy trình');
     await page.getByRole('button', { name: 'Tạo mới' }).click();
     await page.getByPlaceholder('Tên quy trình (vd: Deploy DB)').fill(customWfName);
@@ -811,13 +828,24 @@ async function run() {
     // Remove node
     await editedNode.getByRole('button', { name: 'Xoá node' }).click();
     assert((await page.getByRole('heading', { name: 'Dry-run & backup DB' }).count()) === 0, 'Node was not removed');
+    await page.waitForFunction((name) => {
+      const saved = JSON.parse(localStorage.getItem('bangviec_workflows_v2') || 'null');
+      return saved && !saved.pending && saved.workflows.some((workflow) =>
+        workflow.name === name && workflow.steps.length === 4);
+    }, customWfName);
+    const { json: catalog } = await apiJson('/api/workflows');
+    assert(catalog.workflows.some(({ name, steps }) => name === customWfName && steps.length === 4), 'Server catalog missed the workflow edits');
   });
 
   await step('44. WorkflowCanvasView delete custom workflow & restore defaults button works', async () => {
     await page.locator('button[title="Xoá quy trình này"]').click();
     assert((await page.getByRole('heading', { name: customWfName }).count()) === 0, 'Custom workflow was not deleted');
-    await page.getByRole('button', { name: 'Khôi phục 4 luồng mặc định' }).click();
-    await page.getByText(/Bộ quy trình \(4\)/).waitFor();
+    await page.getByRole('button', { name: 'Khôi phục các mẫu mặc định' }).click();
+    await page.getByText(/Bộ quy trình \(8\)/).waitFor();
+    await page.waitForFunction(() => {
+      const saved = JSON.parse(localStorage.getItem('bangviec_workflows_v2') || 'null');
+      return saved && !saved.pending && saved.workflows.length === 8;
+    });
   });
 
   // =========================================================================

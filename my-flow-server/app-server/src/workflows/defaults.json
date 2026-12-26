@@ -1,0 +1,374 @@
+[
+  {
+    "id": "wf_feature",
+    "name": "Triển khai tính năng mới",
+    "description": "Luồng chuẩn cho task code tính năng: phân tích phạm vi, thiết kế, code, kiểm tra chất lượng, test, tạo PR và chờ duyệt.",
+    "accentColor": "#2557D6",
+    "steps": [
+      {
+        "id": "st_feat_1",
+        "title": "Phân tích yêu cầu & phạm vi ảnh hưởng",
+        "stage": "prep",
+        "tool": "claude / codex",
+        "doneGate": "Liệt kê rõ file cần sửa, API/schema liên quan và edge case"
+      },
+      {
+        "id": "st_feat_2",
+        "title": "Thiết kế contract dữ liệu, API & giao diện",
+        "stage": "prep",
+        "tool": "TypeScript / spec",
+        "doneGate": "Thống nhất kiểu dữ liệu, trạng thái lỗi và loading"
+      },
+      {
+        "id": "st_feat_3",
+        "title": "Triển khai code theo module gọn gàng",
+        "stage": "code",
+        "tool": "codex / cursor / antigravity",
+        "doneGate": "Hoàn tất logic, không hardcode secret, tái sử dụng component chung"
+      },
+      {
+        "id": "st_feat_4",
+        "title": "Chạy lint, typecheck & build",
+        "stage": "check",
+        "tool": "tsc / eslint / npm run build",
+        "doneGate": "Exit code 0, không phát sinh lỗi TypeScript hoặc build"
+      },
+      {
+        "id": "st_feat_5",
+        "title": "Viết & chạy unit / integration test",
+        "stage": "check",
+        "tool": "vitest / jest / playwright",
+        "doneGate": "Test case luồng chính và lỗi biên đều pass"
+      },
+      {
+        "id": "st_feat_6",
+        "title": "Tự review diff & kiểm tra lại trên trình duyệt",
+        "stage": "check",
+        "tool": "git diff / dev server",
+        "doneGate": "Không sót debug log, không sửa ngoài phạm vi task"
+      },
+      {
+        "id": "st_feat_7",
+        "title": "Tạo PR, tóm tắt kết quả & chuyển Chờ duyệt",
+        "stage": "ship",
+        "tool": "git / gh pr / BảngViệc",
+        "doneGate": "Đính kèm link PR hoặc tóm tắt thay đổi và bằng chứng test"
+      }
+    ]
+  },
+  {
+    "id": "wf_bugfix",
+    "name": "Sửa lỗi (Fix Bug)",
+    "description": "Quy trình tìm đúng nguyên nhân gốc, sửa tối thiểu, thêm test chống tái phát và xác minh hồi quy trước khi đóng ticket.",
+    "accentColor": "#DC2626",
+    "steps": [
+      {
+        "id": "st_bug_1",
+        "title": "Tái hiện lỗi theo đúng bước người dùng gặp",
+        "stage": "prep",
+        "tool": "log / dev server / curl",
+        "doneGate": "Ghi nhận điều kiện tái hiện và lỗi thực tế"
+      },
+      {
+        "id": "st_bug_2",
+        "title": "Khoanh vùng & xác định root cause",
+        "stage": "prep",
+        "tool": "grep / git blame / debugger",
+        "doneGate": "Chỉ ra chính xác dòng/logic gây lỗi"
+      },
+      {
+        "id": "st_bug_3",
+        "title": "Sửa code tối thiểu đúng nguyên nhân",
+        "stage": "code",
+        "tool": "codex / cursor / claude",
+        "doneGate": "Patch gọn, không refactor lan man ngoài lỗi"
+      },
+      {
+        "id": "st_bug_4",
+        "title": "Bổ sung test chống tái phát lỗi",
+        "stage": "check",
+        "tool": "vitest / playwright",
+        "doneGate": "Test fail trước khi fix và pass sau khi fix"
+      },
+      {
+        "id": "st_bug_5",
+        "title": "Chạy lint, typecheck, build & test hồi quy",
+        "stage": "check",
+        "tool": "tsc / npm run build / test",
+        "doneGate": "Không làm hỏng chức năng lân cận"
+      },
+      {
+        "id": "st_bug_6",
+        "title": "Tạo PR kèm bằng chứng đã fix",
+        "stage": "ship",
+        "tool": "git / gh pr / BảngViệc",
+        "doneGate": "Có nguyên nhân gốc, cách sửa và kết quả xác minh"
+      }
+    ]
+  },
+  {
+    "id": "wf_refactor",
+    "name": "Refactor & Tối ưu hiệu năng",
+    "description": "Đo đạc trước khi sửa, tách module giữ nguyên hành vi và xác minh hiệu năng sau khi thay đổi.",
+    "accentColor": "#4F46E5",
+    "steps": [
+      {
+        "id": "st_ref_1",
+        "title": "Đo hiện trạng & khoá hành vi cũ bằng test",
+        "stage": "prep",
+        "tool": "profiler / baseline test",
+        "doneGate": "Có số liệu hoặc test nền để đối chiếu trước/sau"
+      },
+      {
+        "id": "st_ref_2",
+        "title": "Tái cấu trúc & tối ưu mã nguồn",
+        "stage": "code",
+        "tool": "codex / claude / antigravity",
+        "doneGate": "Code sạch, dễ bảo trì, giữ nguyên public contract"
+      },
+      {
+        "id": "st_ref_3",
+        "title": "Kiểm tra tương thích ngược & dọn code thừa",
+        "stage": "check",
+        "tool": "git diff / grep",
+        "doneGate": "Không còn import/dead code dư thừa"
+      },
+      {
+        "id": "st_ref_4",
+        "title": "Chạy full lint, test & build",
+        "stage": "check",
+        "tool": "tsc / eslint / npm run build",
+        "doneGate": "Toàn bộ kiểm tra tự động pass"
+      },
+      {
+        "id": "st_ref_5",
+        "title": "Đối chiếu số liệu sau tối ưu & mở PR",
+        "stage": "ship",
+        "tool": "git / gh pr",
+        "doneGate": "Đính kèm bảng so sánh trước/sau và chờ duyệt"
+      }
+    ]
+  },
+  {
+    "id": "wf_hotfix",
+    "name": "Hotfix khẩn cấp",
+    "description": "Luồng rút gọn cho sự cố nghiêm trọng: vá nhanh, smoke test mục tiêu, tạo PR khẩn và theo dõi sau phát hành.",
+    "accentColor": "#B45309",
+    "steps": [
+      {
+        "id": "st_hot_1",
+        "title": "Xác minh mức độ ảnh hưởng & tạo nhánh hotfix",
+        "stage": "prep",
+        "tool": "git / logs",
+        "doneGate": "Rõ phạm vi ảnh hưởng và kế hoạch rollback"
+      },
+      {
+        "id": "st_hot_2",
+        "title": "Áp dụng bản vá khẩn cấp tối thiểu",
+        "stage": "code",
+        "tool": "codex / claude / cursor",
+        "doneGate": "Giải quyết ngay sự cố với ít thay đổi nhất"
+      },
+      {
+        "id": "st_hot_3",
+        "title": "Chạy smoke test mục tiêu & build",
+        "stage": "check",
+        "tool": "npm run build / curl / test",
+        "doneGate": "Đường dẫn sự cố đã ổn định, build sạch"
+      },
+      {
+        "id": "st_hot_4",
+        "title": "Review nhanh & merge / phát hành bản vá",
+        "stage": "ship",
+        "tool": "git / gh pr",
+        "doneGate": "Ghi nhận commit hash và xác nhận theo dõi sau deploy"
+      }
+    ]
+  },
+  {
+    "id": "wf_backend_migration",
+    "name": "Chuyển backend & tương thích API",
+    "description": "Chuyển runtime hoặc backend theo hợp đồng hiện tại, từ kiểm kê luồng tới kiểm tra bản build đang chạy.",
+    "accentColor": "#0369A1",
+    "steps": [
+      {
+        "id": "st_backend_contract",
+        "title": "Kiểm kê hợp đồng đang phục vụ",
+        "stage": "prep",
+        "tool": "Serena / API snapshots",
+        "doneGate": "Ghi lại route, kiểu JSON, mã lỗi, xác thực, trace ID và định dạng dữ liệu đã lưu."
+      },
+      {
+        "id": "st_backend_structure",
+        "title": "Đối chiếu cấu trúc Codex và ranh giới module",
+        "stage": "prep",
+        "tool": "CodeGraph / Serena",
+        "doneGate": "Xác định entry point, protocol, transport, request processor và kho dữ liệu cần chuyển."
+      },
+      {
+        "id": "st_backend_cutover",
+        "title": "Chuyển runtime và nối lại điểm vào",
+        "stage": "code",
+        "tool": "Rust / Axum / Astro",
+        "doneGate": "Web, CLI và worker gọi được API qua đường dẫn hiện có; kiểm tra proxy dev và web tĩnh production."
+      },
+      {
+        "id": "st_backend_worker",
+        "title": "Nối tác vụ nền vào server",
+        "stage": "code",
+        "tool": "Axum / Playwright",
+        "doneGate": "Khi có tác vụ nền, UI tạo job, theo dõi kết quả/lỗi và server dọn worker hoặc tab do job mở."
+      },
+      {
+        "id": "st_backend_verify",
+        "title": "So sánh hành vi qua API và trình duyệt",
+        "stage": "check",
+        "tool": "cargo test / Playwright",
+        "doneGate": "Kiểm đường chính, dữ liệu cũ, request đồng thời, lỗi đầu vào và thao tác thật trên web."
+      },
+      {
+        "id": "st_backend_handoff",
+        "title": "Bàn giao cấu hình, bằng chứng và đường quay lại",
+        "stage": "ship",
+        "tool": "README / Bộ nhớ dự án",
+        "doneGate": "Có cách khởi động, cấu hình cần thiết, kết quả kiểm tra và điều kiện quay lại khi có lỗi."
+      }
+    ]
+  },
+  {
+    "id": "wf_test_review",
+    "name": "Rà soát kiểm thử có dẫn nguồn",
+    "description": "Đối chiếu test hiện có với rủi ro nghiệp vụ và tài liệu gốc, rồi viết các ca còn thiếu ở tầng phù hợp.",
+    "accentColor": "#6D28D9",
+    "steps": [
+      {
+        "id": "st_test_inventory",
+        "title": "Kiểm kê các ca test và bất biến nghiệp vụ",
+        "stage": "prep",
+        "tool": "cargo test -- --list / Playwright",
+        "doneGate": "Phân biệt unit, HTTP và E2E; ghi rõ ca đã có, đầu vào, kết quả mong đợi và phần còn thiếu."
+      },
+      {
+        "id": "st_test_sources",
+        "title": "Rà soát kế hoạch bằng nguồn gốc",
+        "stage": "prep",
+        "tool": "Perplexity Search / tài liệu chính thức",
+        "doneGate": "Gửi danh sách ca hiện có và yêu cầu Perplexity mở tài liệu gốc. Mỗi đề xuất thiếu test có link hỗ trợ và ghi rõ giả định."
+      },
+      {
+        "id": "st_test_implement",
+        "title": "Viết ca còn thiếu ở tầng tương ứng",
+        "stage": "code",
+        "tool": "Rust unit / Axum in-process / Playwright",
+        "doneGate": "Ưu tiên ca tranh chấp, lượt chạy cũ, dữ liệu lỗi và đường tích hợp thật. Dùng test data cô lập."
+      },
+      {
+        "id": "st_test_browser_worker",
+        "title": "Kiểm tra lượt rà soát chạy trong server",
+        "stage": "check",
+        "tool": "Axum / Playwright / Chrome",
+        "doneGate": "Server dùng phiên Chrome đã đăng nhập, mở tab mới cho từng lượt, thu câu trả lời cùng nguồn rồi chỉ đóng tab của lượt đó."
+      },
+      {
+        "id": "st_test_regression",
+        "title": "Chạy hồi quy và kiểm luồng người dùng",
+        "stage": "check",
+        "tool": "cargo test / npm run lint / npm run test:e2e",
+        "doneGate": "Có kết quả từng nhóm, gồm bản ghi chỉ có trên API và trạng thái sau reload nếu liên quan."
+      },
+      {
+        "id": "st_test_evidence",
+        "title": "Lưu bằng chứng và phạm vi chưa kiểm",
+        "stage": "ship",
+        "tool": "Bộ nhớ dự án / log test",
+        "doneGate": "Lưu số ca pass/fail, lệnh chạy, link tài liệu và ca còn chờ xác minh."
+      }
+    ]
+  },
+  {
+    "id": "wf_project_memory",
+    "name": "Chuyển kho memory theo project",
+    "description": "Đưa dữ liệu từ kho cũ sang kho ngoài repo, kiểm phạm vi project và khả năng đọc lại qua API.",
+    "accentColor": "#047857",
+    "steps": [
+      {
+        "id": "st_memory_scope",
+        "title": "Xác định workspace và nguồn dữ liệu thật",
+        "stage": "prep",
+        "tool": "API memory / cấu hình server",
+        "doneGate": "Xác định project root chuẩn hoá, kho JSON API, file cũ và cấu hình lưu trữ đang có hiệu lực."
+      },
+      {
+        "id": "st_memory_migrate",
+        "title": "Chuyển dữ liệu có thể chạy lại",
+        "stage": "code",
+        "tool": "Rust / ghi file nguyên tử",
+        "doneGate": "Chỉ nhập kho cũ khi đích chưa có; lỗi đọc/ghi được báo rõ và giữ được dữ liệu nguồn."
+      },
+      {
+        "id": "st_memory_verify",
+        "title": "Kiểm tra cách ly và đọc lại sau restart",
+        "stage": "check",
+        "tool": "cargo test / GET /api/memory",
+        "doneGate": "Hai workspace cùng tên có kho riêng. Bản ghi cũ, mới và bản ghi lỗi được xử lý đúng như kỳ vọng."
+      },
+      {
+        "id": "st_memory_ui",
+        "title": "Đối chiếu dữ liệu giữa API và Redux",
+        "stage": "check",
+        "tool": "Redux selector / Playwright",
+        "doneGate": "UI hiện cả bản ghi chỉ có trên API, gộp theo taskId và điều hướng đúng thẻ nếu có liên kết."
+      },
+      {
+        "id": "st_memory_cutover",
+        "title": "Chuyển kho đang dùng và lưu tóm tắt",
+        "stage": "ship",
+        "tool": "API memory / smoke test",
+        "doneGate": "Kiểm tra phiên đang chạy trước khi chuyển; đối chiếu số bản ghi cũ và lưu bản tóm tắt qua API."
+      }
+    ]
+  },
+  {
+    "id": "wf_web_api_debug",
+    "name": "Điều tra lỗi Web ↔ API qua Redux",
+    "description": "Theo dấu một thao tác từ trình duyệt tới API, kiểm dữ liệu trong Redux và chứng minh bản sửa bằng ca hồi quy.",
+    "accentColor": "#C2410C",
+    "steps": [
+      {
+        "id": "st_web_repro",
+        "title": "Tái hiện trên đúng URL và cổng người dùng",
+        "stage": "prep",
+        "tool": "Trình duyệt / API trực tiếp",
+        "doneGate": "Ghi rõ thao tác, dữ liệu API thực trả và trạng thái hiển thị tại cùng thời điểm."
+      },
+      {
+        "id": "st_web_trace",
+        "title": "Lần theo request, reducer và selector",
+        "stage": "prep",
+        "tool": "Network / trace ID / Redux",
+        "doneGate": "Chỉ ra dữ liệu bị thiếu hoặc bị ghi đè ở request, action, slice, selector hay render."
+      },
+      {
+        "id": "st_web_fix",
+        "title": "Sửa tại lớp chịu trách nhiệm",
+        "stage": "code",
+        "tool": "Redux Toolkit / Axum",
+        "doneGate": "Tách trạng thái API khỏi lịch sử workspace khi cần; giữ cách hợp nhất theo ID và chống ghi đè bản mới."
+      },
+      {
+        "id": "st_web_regression",
+        "title": "Kiểm lại dữ liệu từ đầu tới cuối",
+        "stage": "check",
+        "tool": "Playwright / test API",
+        "doneGate": "Ca tái hiện pass trên web đang chạy, có kiểm reload, Undo/Redo và không trùng bản ghi nếu liên quan."
+      },
+      {
+        "id": "st_web_handoff",
+        "title": "Bàn giao lỗi, cách sửa và URL đã xác minh",
+        "stage": "ship",
+        "tool": "Diff / Bộ nhớ dự án",
+        "doneGate": "Ghi nguồn dữ liệu, nguyên nhân, bằng chứng trước–sau và trạng thái web cho người kiểm thử."
+      }
+    ]
+  }
+]

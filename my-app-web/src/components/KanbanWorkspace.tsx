@@ -1617,7 +1617,7 @@ function KanbanWorkspaceInner() {
             }
             onResetDefaults={() => {
               dispatch(resetDefaultWorkflows());
-              showToast('Đã khôi phục 4 quy trình mặc định.');
+              showToast('Đã khôi phục các mẫu quy trình mặc định.');
             }}
           />
         )}

@@ -51,7 +51,7 @@
 │   │   ├── shared/               # Component dùng chung (Avatar, LabelTag, Toast, ConfirmDialog...)
 │   │   ├── views/                # ListView, CalendarView
 │   │   └── workflows/            # Canvas quản lý quy trình mẫu (kiểu n8n)
-│   ├── data/                     # Dữ liệu mẫu ban đầu & 4 quy trình mặc định
+│   ├── data/                     # Dữ liệu mẫu ban đầu và quy trình dùng khi khởi tạo thẻ
 │   ├── lib/                      # Phân tích độ phức tạp, parser JSON/CSV, storage, date
 │   ├── pages/
 │   │   ├── index.astro           # Trang ứng dụng chính
@@ -67,7 +67,7 @@
 
 ## Cài đặt & chạy dự án
 
-Workspace Rust nằm trong `../my-flow-server`. Crate `app-server` chứa phần khởi động, HTTP transport và các bộ xử lý queue/memory. Crate `app-server-protocol` định nghĩa dữ liệu JSON trả về cho web và worker.
+Workspace Rust nằm trong `../my-flow-server`. Crate `app-server` chứa phần khởi động, HTTP transport và các bộ xử lý queue, memory và quy trình. Crate `app-server-protocol` định nghĩa dữ liệu JSON trả về cho web và worker.
 
 ### Yêu cầu
 
@@ -109,13 +109,13 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | Biến | Bắt buộc | Mô tả |
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
-| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint queue và memory. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
 | `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
 | `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |
 | `BANGVIEC_HOME` | Không | Thư mục dữ liệu BảngViệc, mặc định `~/.bangviec`. |
-| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho memory. Mặc định server suy ra từ workspace hiện tại. |
-| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. Có thể dùng khi di chuyển workspace và muốn tiếp tục dùng file cũ. |
+| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho memory và quy trình. Mặc định server suy ra từ workspace hiện tại. |
+| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File quy trình nằm cùng thư mục. |
 | `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
 
@@ -136,12 +136,18 @@ Bạn có thể bật/tắt mức độ phức tạp và nhãn ưu tiên của t
 
 ## Quy trình mặc định (Workflow Templates)
 
-Code xong chưa phải là xong task — mỗi thẻ sẽ tự gắn một trong 4 quy trình mặc định dựa trên nhãn và tiêu đề (hoặc bạn tự đổi trong chi tiết thẻ):
+Khi tạo thẻ, ứng dụng chọn một trong bốn quy trình theo nhãn và tiêu đề. Trong chi tiết thẻ, bạn có thể chọn bất kỳ mẫu nào thuộc danh mục project.
 
 1. **Triển khai tính năng mới (`wf_feature`)**: Phân tích → Thiết kế contract → Code → Lint/Typecheck/Build → Unit/Integration Test → Tự review diff → Tạo PR & Chờ duyệt.
 2. **Sửa lỗi (`wf_bugfix`)**: Tái hiện lỗi → Xác định root cause → Patch tối thiểu → Test chống tái phát → Kiểm tra hồi quy → Tạo PR.
 3. **Refactor & Tối ưu (`wf_refactor`)**: Đo hiện trạng → Tái cấu trúc → Kiểm tra tương thích ngược & dọn code thừa → Full lint/test/build → Đối chiếu số liệu & mở PR.
 4. **Hotfix khẩn cấp (`wf_hotfix`)**: Xác minh phạm vi & tạo nhánh → Vá khẩn cấp → Smoke test & build → Review nhanh & phát hành.
+5. **Chuyển backend & tương thích API** đi từ đối chiếu cấu trúc Codex và kiểm kê contract đến chuyển đổi, kiểm tra tương thích và bàn giao.
+6. **Rà soát kiểm thử có dẫn nguồn** kiểm kê ca hiện có, dùng Perplexity đối chiếu tài liệu gốc rồi bổ sung test theo rủi ro nghiệp vụ.
+7. **Chuyển kho memory theo project** xác định kho hiện tại, chuyển dữ liệu và đối chiếu kết quả sau khi khởi động lại, qua cả API và Redux.
+8. **Điều tra lỗi Web ↔ API qua Redux** tái hiện ở đúng cổng, lần theo request và selector, rồi kiểm thử hồi quy trên trình duyệt.
+
+Axum cung cấp danh mục qua `GET /api/workflows`. `PUT /api/workflows` nhận `projectId`, `revision` và `workflows` từ danh mục hiện tại. Server trả `409` nếu project hoặc phiên bản đã đổi. Các thay đổi được lưu vào `~/.bangviec/projects/<tên-project>-<id>/workflows.json` theo cấu hình mặc định. Khi client có bản chỉnh sửa cũ trong trình duyệt, Redux nhập bản đó và bổ sung các mẫu mới nếu project chưa lưu danh mục. Nếu project đã lưu danh mục, Redux nhập thêm các mẫu tự tạo chưa có trên server.
 
 ---
 

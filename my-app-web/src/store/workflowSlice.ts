@@ -3,46 +3,106 @@ import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateStep } from '@/ty
 import { DEFAULT_WORKFLOWS } from '@/data/workflows';
 import { createId } from '@/lib/storage';
 
-const WORKFLOW_STORAGE_KEY = 'bangviec_workflows_v1';
+const WORKFLOW_STORAGE_KEY = 'bangviec_workflows_v2';
+const LEGACY_WORKFLOW_STORAGE_KEY = 'bangviec_workflows_v1';
 
-export interface WorkflowSliceState {
+export interface WorkflowCache {
   workflows: WorkflowTemplate[];
+  revision: number | null;
+  projectId: string | null;
+  pending: boolean;
 }
 
-export function loadWorkflowState(): WorkflowTemplate[] {
-  if (typeof window === 'undefined') return DEFAULT_WORKFLOWS;
+export interface WorkflowCatalog {
+  projectId: string;
+  revision: number;
+  workflows: WorkflowTemplate[];
+  defaults: WorkflowTemplate[];
+}
+
+export interface WorkflowSliceState extends WorkflowCache {
+  defaults: WorkflowTemplate[];
+  syncStatus: 'loading' | 'ready' | 'saving' | 'offline' | 'conflict';
+}
+
+const defaultCache: WorkflowCache = {
+  workflows: DEFAULT_WORKFLOWS,
+  revision: null,
+  projectId: null,
+  pending: false,
+};
+
+export function loadWorkflowState(): WorkflowCache {
+  if (typeof window === 'undefined') return defaultCache;
   try {
-    const raw = window.localStorage.getItem(WORKFLOW_STORAGE_KEY);
-    if (!raw) return DEFAULT_WORKFLOWS;
-    const parsed = JSON.parse(raw);
-    if (!Array.isArray(parsed) || parsed.length === 0) return DEFAULT_WORKFLOWS;
-    return parsed as WorkflowTemplate[];
+    const raw = window.localStorage.getItem(WORKFLOW_STORAGE_KEY)
+      ?? window.localStorage.getItem(LEGACY_WORKFLOW_STORAGE_KEY);
+    if (!raw) return defaultCache;
+
+    const saved = JSON.parse(raw);
+    if (Array.isArray(saved) && saved.length > 0) {
+      return { workflows: saved, revision: null, projectId: null, pending: true };
+    }
+    if (saved && Array.isArray(saved.workflows) && saved.workflows.length > 0) {
+      return {
+        workflows: saved.workflows,
+        revision: Number.isSafeInteger(saved.revision) && saved.revision >= 0 ? saved.revision : null,
+        projectId: typeof saved.projectId === 'string' ? saved.projectId : null,
+        pending: saved.pending === true,
+      };
+    }
   } catch {
-    return DEFAULT_WORKFLOWS;
+    // Fall back to the built-in templates if browser storage is unavailable.
   }
+  return defaultCache;
 }
 
-export function saveWorkflowState(workflows: WorkflowTemplate[]): void {
+export function saveWorkflowState({ workflows, revision, projectId, pending }: WorkflowCache): void {
   if (typeof window === 'undefined') return;
   try {
-    window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify(workflows));
+    window.localStorage.setItem(WORKFLOW_STORAGE_KEY, JSON.stringify({ workflows, revision, projectId, pending }));
   } catch {
-    // Ignore storage quota errors
+    // Ignore storage quota errors.
   }
 }
 
 const initialState: WorkflowSliceState = {
-  workflows: DEFAULT_WORKFLOWS,
+  ...defaultCache,
+  defaults: DEFAULT_WORKFLOWS,
+  syncStatus: 'loading',
 };
 
 export const workflowSlice = createSlice({
   name: 'workflows',
   initialState,
   reducers: {
-    hydrateWorkflows(state, action: PayloadAction<WorkflowTemplate[]>) {
-      if (action.payload.length > 0) {
-        state.workflows = action.payload;
-      }
+    hydrateWorkflows(state, action: PayloadAction<WorkflowCache>) {
+      state.workflows = action.payload.workflows;
+      state.revision = action.payload.revision;
+      state.projectId = action.payload.projectId;
+      state.pending = action.payload.pending;
+      state.syncStatus = 'loading';
+    },
+
+    markWorkflowsPending(state) {
+      state.pending = true;
+    },
+
+    workflowSyncStatusChanged(state, action: PayloadAction<WorkflowSliceState['syncStatus']>) {
+      state.syncStatus = action.payload;
+    },
+
+    catalogReceived(
+      state,
+      action: PayloadAction<{ catalog: WorkflowCatalog; draft?: WorkflowTemplate[] }>
+    ) {
+      const { catalog, draft } = action.payload;
+      state.defaults = catalog.defaults;
+      state.workflows = draft ?? catalog.workflows;
+      state.revision = catalog.revision;
+      state.projectId = catalog.projectId;
+      state.pending = draft !== undefined;
+      state.syncStatus = draft ? 'saving' : 'ready';
     },
 
     createWorkflow(
@@ -169,13 +229,16 @@ export const workflowSlice = createSlice({
     },
 
     resetDefaultWorkflows(state) {
-      state.workflows = DEFAULT_WORKFLOWS;
+      state.workflows = state.defaults;
     },
   },
 });
 
 export const {
   hydrateWorkflows,
+  markWorkflowsPending,
+  workflowSyncStatusChanged,
+  catalogReceived,
   createWorkflow,
   updateWorkflowMeta,
   deleteWorkflow,

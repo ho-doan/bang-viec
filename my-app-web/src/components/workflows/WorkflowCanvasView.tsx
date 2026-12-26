@@ -14,6 +14,9 @@ import type {
   WorkflowTemplateStep,
 } from '@/types/kanban';
 import { WORKFLOW_STAGE_META } from '@/types/kanban';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { selectWorkflowSyncStatus } from '@/store/selectors';
+import { retryWorkflowSync, useServerWorkflows } from '@/store/workflowSync';
 
 interface WorkflowCanvasViewProps {
   board: Board;
@@ -50,6 +53,8 @@ export function WorkflowCanvasView({
   onMoveStep,
   onResetDefaults,
 }: WorkflowCanvasViewProps) {
+  const dispatch = useAppDispatch();
+  const syncStatus = useAppSelector(selectWorkflowSyncStatus);
   const [activeId, setActiveId] = useState(workflows[0]?.id || '');
   const [editingStepId, setEditingStepId] = useState<string | null>(null);
   const [creatingWf, setCreatingWf] = useState(false);
@@ -117,6 +122,27 @@ export function WorkflowCanvasView({
               <span>Tạo mới</span>
             </button>
           </div>
+
+          {(syncStatus === 'offline' || syncStatus === 'conflict') && (
+            <div role="status" className="rounded-lg bg-amber-50 dark:bg-amber-950/30 px-3 py-2 text-[12px] text-amber-900 dark:text-amber-200">
+              <p>{syncStatus === 'conflict'
+                ? 'Quy trình trên server đã thay đổi. Bản của bạn vẫn được giữ trong trình duyệt.'
+                : 'Chưa đồng bộ được quy trình với server.'}</p>
+              <button
+                type="button"
+                className="mt-1 font-medium underline"
+                onClick={() => {
+                  if (syncStatus === 'offline') {
+                    dispatch(retryWorkflowSync());
+                  } else if (window.confirm('Tải quy trình từ server và bỏ bản chỉnh sửa trong trình duyệt?')) {
+                    dispatch(useServerWorkflows());
+                  }
+                }}
+              >
+                {syncStatus === 'conflict' ? 'Tải bản trên server' : 'Thử đồng bộ lại'}
+              </button>
+            </div>
+          )}
 
           {creatingWf && (
             <form onSubmit={handleCreateWf} className="p-2.5 rounded-lg bg-slate-50 dark:bg-slate-900/70 border border-slate-200 dark:border-slate-700 space-y-2">
@@ -193,7 +219,7 @@ export function WorkflowCanvasView({
             className="w-full flex items-center justify-center gap-1.5 py-2 rounded-lg text-[12px] text-slate-500 hover:text-slate-800 dark:text-slate-400 dark:hover:text-slate-200 hover:bg-slate-100 dark:hover:bg-slate-800 border-t border-slate-100 dark:border-slate-800 pt-3"
           >
             <RotateCcw className="w-3.5 h-3.5" />
-            <span>Khôi phục 4 luồng mặc định</span>
+            <span>Khôi phục các mẫu mặc định</span>
           </button>
         </aside>
 

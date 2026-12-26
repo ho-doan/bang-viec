@@ -1,6 +1,7 @@
 pub(crate) mod memory;
 pub(crate) mod queue;
 pub(crate) mod research;
+pub(crate) mod workflows;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -37,6 +38,13 @@ impl ApiError {
 
     pub(crate) fn memory_read_failed() -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "Không thể đọc memory.")
+    }
+
+    pub(crate) fn workflow_storage_failed() -> Self {
+        Self(
+            StatusCode::INTERNAL_SERVER_ERROR,
+            "Không thể đọc hoặc lưu quy trình.",
+        )
     }
 
     pub(crate) fn memory_write_failed() -> Self {

@@ -13,6 +13,7 @@ export const selectAgents = (state: RootState) => state.agents.agents;
 export const selectAgentQueueOrder = (state: RootState) => state.agents.queueOrder;
 export const selectAutoDispatch = (state: RootState) => state.agents.autoDispatch;
 export const selectWorkflows = (state: RootState) => state.workflows.workflows;
+export const selectWorkflowSyncStatus = (state: RootState) => state.workflows.syncStatus;
 
 export const selectFilters = (state: RootState) => state.ui.filters;
 export const selectActiveCardId = (state: RootState) => state.ui.activeCardId;
