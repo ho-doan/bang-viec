@@ -1,3 +1,4 @@
+mod agent_settings;
 mod app_server_tracing;
 pub mod in_process;
 mod memory_store;

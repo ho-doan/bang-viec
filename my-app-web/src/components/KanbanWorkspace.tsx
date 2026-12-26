@@ -27,6 +27,7 @@ import {
 } from '@/lib/storage';
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { retryAgentSettings } from '@/store/agentSettingsSync';
 import { refreshWorkspace, retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
 import {
   addCard,
@@ -1629,7 +1630,10 @@ function KanbanWorkspaceInner() {
               dispatch(toggleAgentComplexityLevel({ agentId, level }))
             }
             onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
-            onSyncBridge={() => void syncWithBridge(true)}
+            onSyncBridge={() => {
+              dispatch(retryAgentSettings());
+              void syncWithBridge(true);
+            }}
             onCopyNotice={showToast}
           />
         )}

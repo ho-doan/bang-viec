@@ -24,10 +24,12 @@ use tower_http::services::ServeFile;
 use tracing::info;
 use tracing::warn;
 
+use crate::agent_settings::AgentSettingsStore;
 use crate::app_server_tracing::trace_request;
 use crate::memory_store::MemoryStore;
 use crate::queue::Queue;
 use crate::request_processors::ApiError;
+use crate::request_processors::agents;
 use crate::request_processors::memory;
 use crate::request_processors::overview;
 use crate::request_processors::queue;
@@ -47,6 +49,7 @@ struct SharedState {
     memory: Mutex<MemoryStore>,
     workflows: Mutex<WorkflowStore>,
     workspace: WorkspaceStore,
+    agents: AgentSettingsStore,
 }
 
 impl AppState {
@@ -72,6 +75,10 @@ impl AppState {
 
     pub(crate) fn workspace(&self) -> &WorkspaceStore {
         &self.0.workspace
+    }
+
+    pub(crate) fn agents(&self) -> &AgentSettingsStore {
+        &self.0.agents
     }
 }
 
@@ -106,6 +113,7 @@ pub(crate) fn api_router(
         memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
         workspace: WorkspaceStore::new(memory_file),
+        agents: AgentSettingsStore::new(memory_file),
     }));
     let mut routes = Router::new();
     let methods: [(&str, MethodRouter<AppState>); 11] = [
@@ -136,10 +144,16 @@ pub(crate) fn api_router(
         .route("/api/workspace", workspace_methods.clone())
         .route("/api/workspace/", workspace_methods)
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
+    let agent_methods = get(agents::read).put(agents::replace);
+    let agent_routes = Router::new()
+        .route("/api/agents", agent_methods.clone())
+        .route("/api/agents/", agent_methods)
+        .layer(DefaultBodyLimit::max(128 * 1024));
     let bridge = routes
         .layer(DefaultBodyLimit::disable())
         .merge(workflow_routes)
         .merge(workspace_routes)
+        .merge(agent_routes)
         .layer(middleware::from_fn_with_state(
             token.map(|token| format!("Bearer {token}")),
             authorize,

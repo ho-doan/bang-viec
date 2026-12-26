@@ -1,3 +1,4 @@
+pub(crate) mod agents;
 pub(crate) mod memory;
 pub(crate) mod overview;
 pub(crate) mod queue;

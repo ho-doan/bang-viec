@@ -99,6 +99,8 @@ export interface CliAgent {
   name: string;
   cliBin: string;
   commandTemplate: string;
+  model?: string | null;
+  paused?: boolean;
   preferredLabels: string[];
   complexityLevels?: Complexity[];
   roleHint?: string;

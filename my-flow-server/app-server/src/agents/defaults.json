@@ -1,0 +1,46 @@
+{
+  "autoDispatch": true,
+  "queueOrder": ["codex", "cursor", "kiro", "claude", "antigravity"],
+  "agents": [
+    {
+      "id": "codex",
+      "commandTemplate": "codex exec --model gpt-6-luna \"{{prompt}}\"",
+      "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
+      "complexityLevels": ["medium", "complex"],
+      "paused": false,
+      "model": "gpt-6-luna"
+    },
+    {
+      "id": "cursor",
+      "commandTemplate": "cursor-agent -p \"{{prompt}}\"",
+      "preferredLabels": ["Giao diện", "Lỗi cần sửa"],
+      "complexityLevels": ["trivial", "simple", "medium"],
+      "paused": false,
+      "model": null
+    },
+    {
+      "id": "kiro",
+      "commandTemplate": "kiro-cli chat --no-interactive \"{{prompt}}\"",
+      "preferredLabels": ["Tài liệu", "Kiểm thử"],
+      "complexityLevels": ["trivial", "simple"],
+      "paused": false,
+      "model": null
+    },
+    {
+      "id": "claude",
+      "commandTemplate": "claude -p \"{{prompt}}\"",
+      "preferredLabels": ["Kiểm thử", "Tài liệu", "Backend"],
+      "complexityLevels": ["simple", "medium", "complex"],
+      "paused": false,
+      "model": null
+    },
+    {
+      "id": "antigravity",
+      "commandTemplate": "antigravity run \"{{prompt}}\"",
+      "preferredLabels": ["Giao diện", "Hiệu năng"],
+      "complexityLevels": ["simple", "medium"],
+      "paused": false,
+      "model": null
+    }
+  ]
+}

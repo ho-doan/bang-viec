@@ -1,3 +1,4 @@
+pub mod agents;
 pub mod memory;
 pub mod overview;
 pub mod queue;

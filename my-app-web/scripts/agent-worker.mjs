@@ -9,11 +9,20 @@
  *   node scripts/agent-worker.mjs --url http://localhost:3000 --agent codex
  */
 
-import { spawn } from 'node:child_process';
+import { spawn, spawnSync } from 'node:child_process';
 import { readFileSync } from 'node:fs';
+import { homedir } from 'node:os';
+import { delimiter, join } from 'node:path';
 
+const DEFAULT_CODEX_MODEL = 'gpt-6-luna';
+const cliPaths = new Set([
+  ...(process.env.PATH ?? '').split(delimiter).filter(Boolean),
+  join(homedir(), '.local', 'bin'),
+  join(homedir(), '.cursor', 'bin'),
+]);
+const cliEnv = { ...process.env, PATH: [...cliPaths].join(delimiter) };
 const COMMAND_MAP = {
-  codex: (prompt) => ({ cmd: 'codex', args: ['exec', prompt] }),
+  codex: (prompt, model) => ({ cmd: 'codex', args: ['exec', '--model', model, '--', prompt] }),
   claude: (prompt) => ({ cmd: 'claude', args: ['-p', prompt] }),
   antigravity: (prompt) => ({ cmd: 'antigravity', args: ['run', prompt] }),
   kiro: (prompt) => ({ cmd: 'kiro-cli', args: ['chat', '--no-interactive', prompt] }),
@@ -27,6 +36,7 @@ function getArg(name, fallback = '') {
 
 const baseUrl = getArg('url', process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const agentId = getArg('agent', 'codex');
+const modelOverride = getArg('model');
 const intervalMs = Number(getArg('interval', '4000')) || 4000;
 const labelsRaw = getArg('labels', '');
 const preferredLabels = labelsRaw
@@ -84,6 +94,18 @@ async function postJson(path, body, traceId = createTraceId()) {
     runId: body?.runId,
   });
   return res.json();
+}
+
+async function loadAgentProfile() {
+  const response = await fetch(
+    baseUrl + '/api/agents',
+    { headers: baseHeaders, signal: AbortSignal.timeout(5000) }
+  );
+  // Older servers still support the same worker claim protocol.
+  if (response.status === 404) return null;
+  if (!response.ok) throw new Error(`Không đọc được cấu hình Agent CLI (HTTP ${response.status}).`);
+  const { settings } = await response.json();
+  return settings.agents.find(({ id }) => id === agentId) ?? null;
 }
 
 function buildPrompt(task, memories = []) {
@@ -184,20 +206,16 @@ async function checkShouldStop(cardId) {
   }
 }
 
-async function runCli(task) {
-  const factory = COMMAND_MAP[agentId];
-  if (!factory) {
-    throw new Error(`Không hỗ trợ agent "${agentId}". Chọn: ${Object.keys(COMMAND_MAP).join(', ')}`);
-  }
+async function runCli(task, factory, model) {
   const memories = await fetchRelevantMemories(task);
-  const { cmd, args } = factory(buildPrompt(task, memories));
+  const { cmd, args } = factory(buildPrompt(task, memories), model);
   const timeoutMs = Math.max(1, Number(task.guardrails?.timeoutMinutes || 30)) * 60_000;
 
   return new Promise((resolve) => {
     let lastReportAt = 0;
     let outputTail = '';
     let stoppedReason = '';
-    const child = spawn(cmd, args, { stdio: ['ignore', 'pipe', 'pipe'] });
+    const child = spawn(cmd, args, { env: cliEnv, stdio: ['ignore', 'pipe', 'pipe'] });
 
     const timeoutTimer = setTimeout(() => {
       stoppedReason = `Quá giới hạn thời gian (${task.guardrails?.timeoutMinutes || 30} phút), đã dừng tự động.`;
@@ -255,16 +273,30 @@ async function runCli(task) {
 }
 
 async function loop() {
+  const factory = Object.hasOwn(COMMAND_MAP, agentId) ? COMMAND_MAP[agentId] : null;
+  if (!factory) throw new Error(`Không hỗ trợ agent "${agentId}". Chọn: ${Object.keys(COMMAND_MAP).join(', ')}`);
+  if (modelOverride && (agentId !== 'codex' || !/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(modelOverride))) {
+    throw new Error('Tham số --model dùng cho Codex và phải là tên model hợp lệ.');
+  }
+  const { cmd } = factory('', DEFAULT_CODEX_MODEL);
+  const probe = spawnSync(cmd, ['--version'], { env: cliEnv, stdio: 'ignore', timeout: 4000 });
+  if (probe.error?.code === 'ENOENT') throw new Error(`Không tìm thấy ${cmd} trong PATH của worker.`);
   logWorker('info', 'worker.started', { baseUrl, intervalMs, preferredLabels, preferredComplexities });
   while (true) {
     try {
+      const profile = await loadAgentProfile();
+      if (profile?.paused) {
+        await new Promise((resolve) => setTimeout(resolve, intervalMs));
+        continue;
+      }
+      const model = agentId === 'codex' ? modelOverride || profile?.model || DEFAULT_CODEX_MODEL : undefined;
       const claimTraceId = createTraceId();
       const { task } = await postJson(
         '/api/queue/claim',
         {
           agentId,
-          preferredLabels,
-          preferredComplexities,
+          preferredLabels: process.argv.includes('--labels') ? preferredLabels : profile?.preferredLabels ?? preferredLabels,
+          preferredComplexities: process.argv.includes('--complexity') ? preferredComplexities : profile?.complexityLevels ?? preferredComplexities,
         },
         claimTraceId
       );
@@ -276,8 +308,9 @@ async function loop() {
           ticketKey: task.ticketKey,
           runId: task.runId,
           branch: task.taskBranch || task.branch,
+          model,
         });
-        const result = await runCli(task);
+        const result = await runCli(task, factory, model);
         const doneTraceId = createTraceId();
         await postJson(
           '/api/queue/complete',
@@ -336,6 +369,9 @@ if (pushFile) {
     process.exit(1);
   });
 } else {
-  loop();
+  loop().catch((error) => {
+    logWorker('error', 'worker.start_failed', { message: error.message });
+    process.exitCode = 1;
+  });
 }
 

@@ -125,13 +125,13 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | Biến | Bắt buộc | Mô tả |
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
-| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API tổng quan, workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API Agent CLI, tổng quan, workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
 | `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
 | `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |
 | `BANGVIEC_HOME` | Không | Thư mục dữ liệu BảngViệc, mặc định `~/.bangviec`. |
-| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho workspace, memory và quy trình. Mặc định server suy ra từ workspace hiện tại. |
-| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File workspace và quy trình nằm cùng thư mục. |
+| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho workspace, memory, quy trình và cấu hình Agent CLI. Mặc định server suy ra từ workspace hiện tại. |
+| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File workspace, quy trình và cấu hình Agent CLI nằm cùng thư mục. |
 | `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
 
@@ -167,28 +167,39 @@ Axum cung cấp danh mục qua `GET /api/workflows`. `PUT /api/workflows` nhận
 
 ---
 
+## API cấu hình Agent CLI
+
+`GET /api/agents` trả về cấu hình của project. `PUT /api/agents` nhận `projectId`, `revision` và `settings`. Hồ sơ lưu chế độ tự động nhận việc, thứ tự chờ, trạng thái tạm dừng, nhãn, độ phức tạp, lệnh sao chép và model Codex. Thay đổi lưu vào `~/.bangviec/projects/<tên-project>-<id>/agents.json` theo cấu hình mặc định. `409` báo phiên bản hoặc project đã đổi.
+
+Thứ tự mặc định ưu tiên Codex, Cursor và Kiro. Claude Code và Antigravity vẫn dùng được qua cùng worker. Worker lấy nhãn, độ phức tạp, model Codex và trạng thái tạm dừng từ hồ sơ trước khi nhận việc. Lệnh tùy chỉnh trong giao diện dùng khi sao chép để chạy thủ công. Worker gọi chương trình CLI tương ứng với từng agent và tiếp tục gửi tiến độ qua `/api/queue/*`.
+
 ## Kết nối CLI Agent cục bộ (`scripts/agent-worker.mjs`)
 
 ### 1. Chạy worker chờ nhận việc
 Mở terminal tại thư mục dự án trên máy cá nhân:
 
 ```bash
-node scripts/agent-worker.mjs --url http://localhost:3000 --agent codex --complexity medium,complex
+node scripts/agent-worker.mjs --url http://localhost:3000 --agent codex --model gpt-6-luna
+node scripts/agent-worker.mjs --url http://localhost:3000 --agent cursor
+node scripts/agent-worker.mjs --url http://localhost:3000 --agent kiro
 ```
 
 Các tham số hỗ trợ:
 - `--url`: URL của **BảngViệc** (mặc định `APP_URL` hoặc `http://localhost:3000`).
 - `--agent`: `codex`, `claude`, `antigravity`, `kiro`, hoặc `cursor`.
+- `--model` chọn model cho Codex. Hồ sơ mặc định dùng `gpt-6-luna`.
 - `--complexity`: danh sách mức ưu tiên nhận việc, cách nhau dấu phẩy (`trivial,simple,medium,complex`).
 - `--labels`: danh sách nhãn ưu tiên, cách nhau dấu phẩy (ví dụ `Backend,API`).
 - `--interval`: chu kỳ hỏi hàng đợi tính bằng mili-giây (mặc định `4000`).
 
 Lệnh CLI thực thi tương ứng của worker:
-- `codex` → `codex exec "<prompt>"`
+- `codex` → `codex exec --model gpt-6-luna "<prompt>"` theo cấu hình mặc định
 - `claude` → `claude -p "<prompt>"`
 - `antigravity` → `antigravity run "<prompt>"`
 - `kiro` → `kiro-cli chat --no-interactive "<prompt>"`
 - `cursor` → `cursor-agent -p "<prompt>"`
+
+Worker tìm lệnh trong PATH của tiến trình và các thư mục cài CLI thông dụng của người dùng. Cursor Agent CLI dùng phiên đăng nhập CLI của Cursor.
 
 ### 2. Đẩy danh sách task từ file JSON vào bảng
 ```bash

@@ -1,6 +1,5 @@
 use std::collections::HashSet;
 use std::fs;
-use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -58,16 +57,7 @@ impl WorkspaceStore {
             return Err(WorkspaceWriteError::Invalid);
         }
 
-        // The sidecar stays in place when the JSON file is atomically replaced.
-        fs::create_dir_all(project_document::parent(&self.file))
-            .map_err(WorkspaceWriteError::Storage)?;
-        let lock = OpenOptions::new()
-            .write(true)
-            .create(true)
-            .truncate(false)
-            .open(self.file.with_extension("lock"))
-            .map_err(WorkspaceWriteError::Storage)?;
-        lock.lock().map_err(WorkspaceWriteError::Storage)?;
+        let _lock = project_document::lock(&self.file).map_err(WorkspaceWriteError::Storage)?;
         let stored = self.load().map_err(WorkspaceWriteError::Storage)?;
         let revision = stored.as_ref().map_or(0, |stored| stored.revision);
         let resumes_own_write = stored

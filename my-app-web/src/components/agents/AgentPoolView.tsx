@@ -14,6 +14,8 @@ import type { AgentCliKey, Board, Card, CliAgent, Complexity } from '@/types/kan
 import { COMPLEXITY_META } from '@/types/kanban';
 import { COMPLEXITY_ORDER, getAgentMatchScore } from '@/lib/complexity';
 import { buildAgentCommand } from '@/lib/jiraParser';
+import { retryAgentSettings, useServerAgentSettings } from '@/store/agentSettingsSync';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { PriorityIndicator } from '@/components/shared';
 import { ResearchReviewPanel } from './ResearchReviewPanel';
 
@@ -62,6 +64,8 @@ export function AgentPoolView({
   onSyncBridge,
   onCopyNotice,
 }: AgentPoolViewProps) {
+  const dispatch = useAppDispatch();
+  const settingsStatus = useAppSelector((state) => state.agents.settingsSync.status);
   const [editingAgentId, setEditingAgentId] = useState<AgentCliKey | null>(null);
   const [progressDrafts, setProgressDrafts] = useState<Record<string, string>>({});
   const [summaryDrafts, setSummaryDrafts] = useState<Record<string, string>>({});
@@ -137,6 +141,23 @@ export function AgentPoolView({
           </div>
         </div>
 
+        {(settingsStatus === 'offline' || settingsStatus === 'conflict') && (
+          <div role="status" className="flex flex-wrap items-center gap-3 rounded-lg bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>{settingsStatus === 'conflict'
+              ? 'Cấu hình Agent trên server đã thay đổi. Bản chỉnh sửa của bạn vẫn nằm trong trình duyệt.'
+              : 'Chưa đồng bộ được cấu hình Agent với server.'}</span>
+            <button type="button" className="font-medium underline" onClick={() => {
+              if (settingsStatus === 'offline') {
+                dispatch(retryAgentSettings());
+              } else if (window.confirm('Tải cấu hình Agent từ server và bỏ bản chỉnh sửa chưa lưu?')) {
+                dispatch(useServerAgentSettings());
+              }
+            }}>
+              {settingsStatus === 'conflict' ? 'Tải cấu hình trên server' : 'Thử lưu lại'}
+            </button>
+          </div>
+        )}
+
         <ResearchReviewPanel />
 
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 items-start">
@@ -159,7 +180,8 @@ export function AgentPoolView({
                   agent.complexityLevels && agent.complexityLevels.length > 0
                     ? ` --complexity ${agent.complexityLevels.join(',')}`
                     : '';
-                const workerCmd = `node scripts/agent-worker.mjs --url ${origin} --agent ${agent.id}${complexityFlag}`;
+                const modelFlag = agent.model ? ` --model ${agent.model}` : '';
+                const workerCmd = `node scripts/agent-worker.mjs --url ${origin} --agent ${agent.id}${modelFlag}${complexityFlag}`;
                 const cmdForCard = currentCard
                   ? buildAgentCommand(
                       agent.commandTemplate,
@@ -183,7 +205,7 @@ export function AgentPoolView({
                             {agent.name}
                           </span>
                           <span className="text-[12px] font-mono text-slate-400">
-                            {agent.cliBin}
+                            {agent.cliBin}{agent.model ? ` · ${agent.model}` : ''}
                           </span>
                           <span aria-hidden="true" className="text-slate-300 dark:text-slate-700">
                             ·

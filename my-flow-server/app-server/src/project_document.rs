@@ -1,4 +1,6 @@
 use std::fs;
+use std::fs::File;
+use std::fs::OpenOptions;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -27,6 +29,18 @@ pub(crate) fn parent(file: &Path) -> &Path {
     file.parent()
         .filter(|path| !path.as_os_str().is_empty())
         .unwrap_or(Path::new("."))
+}
+
+pub(crate) fn lock(file: &Path) -> io::Result<File> {
+    // The sidecar stays in place when the data file is atomically replaced.
+    fs::create_dir_all(parent(file))?;
+    let lock = OpenOptions::new()
+        .write(true)
+        .create(true)
+        .truncate(false)
+        .open(file.with_extension("lock"))?;
+    lock.lock()?;
+    Ok(lock)
 }
 
 pub(crate) fn write(file: &Path, document: &impl Serialize) -> io::Result<()> {

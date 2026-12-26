@@ -780,12 +780,21 @@ async function run() {
     }
   });
 
-  await step('41. AgentPoolView edit CLI command template', async () => {
+  await step('41. AgentPoolView saves CLI configuration with the project defaults', async () => {
+    await page.getByText(/codex · gpt-6-luna/).waitFor();
+    await page.locator('span').filter({ hasText: /^Cursor Agent$/ }).waitFor();
+    await page.locator('span').filter({ hasText: /^Kiro CLI$/ }).waitFor();
     await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
     const cmdInput = page.locator('input.font-mono').first();
     const orig = await cmdInput.inputValue();
     await cmdInput.fill(`${orig} --e2e`);
     assert((await cmdInput.inputValue()).endsWith('--e2e'), 'CLI template edit failed');
+    await page.waitForFunction(() => {
+      const cached = JSON.parse(localStorage.getItem('bangviec_agents_v2') || 'null');
+      return cached?.settingsSync.revision > 0 && !cached.settingsSync.dirty;
+    });
+    const { json } = await apiJson('/api/agents');
+    assert(json.settings.agents.some(({ commandTemplate }) => commandTemplate.endsWith('--e2e')), 'CLI template was not saved through the API');
     await cmdInput.fill(orig);
     await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
   });

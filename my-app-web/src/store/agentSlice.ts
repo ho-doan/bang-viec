@@ -8,14 +8,38 @@ export interface AgentSliceState {
   bridgeRevision: number;
   bridgeConnected: boolean;
   lastSyncAt: string | null;
+  settingsSync: AgentSettingsSync;
 }
+
+export interface AgentSettings {
+  autoDispatch: boolean;
+  queueOrder: AgentCliKey[];
+  agents: Array<Pick<CliAgent, 'id' | 'commandTemplate' | 'preferredLabels'> & {
+    complexityLevels: Complexity[];
+    paused: boolean;
+    model: string | null;
+  }>;
+}
+
+export interface AgentSettingsSync {
+  projectId: string | null;
+  revision: number | null;
+  dirty: boolean;
+  importPending: boolean;
+  status: 'loading' | 'ready' | 'saving' | 'offline' | 'conflict';
+}
+
+const initialSync: AgentSettingsSync = {
+  projectId: null, revision: null, dirty: false, importPending: false, status: 'loading',
+};
 
 const DEFAULT_AGENTS: CliAgent[] = [
   {
     id: 'codex',
     name: 'Codex CLI',
     cliBin: 'codex',
-    commandTemplate: 'codex exec "{{prompt}}"',
+    commandTemplate: 'codex exec --model gpt-6-luna "{{prompt}}"',
+    model: 'gpt-6-luna',
     preferredLabels: ['Backend', 'Hiệu năng', 'Lỗi cần sửa'],
     complexityLevels: ['medium', 'complex'],
     roleHint: 'Mạnh về logic sâu, backend, refactor & test',
@@ -83,43 +107,69 @@ const DEFAULT_AGENTS: CliAgent[] = [
   },
 ];
 
-const AGENT_STORAGE_KEY = 'bangviec_agents_v1';
+const DEFAULT_ORDER: AgentCliKey[] = ['codex', 'cursor', 'kiro', 'claude', 'antigravity'];
+const AGENT_STORAGE_KEY = 'bangviec_agents_v2';
+const LEGACY_AGENT_STORAGE_KEY = 'bangviec_agents_v1';
+
+export function getAgentSettings(state: AgentSliceState): AgentSettings {
+  const agents = state.agents.map((agent) => ({
+    id: agent.id,
+    commandTemplate: agent.commandTemplate,
+    preferredLabels: agent.preferredLabels,
+    complexityLevels: agent.complexityLevels ?? ['medium'],
+    paused: agent.paused ?? agent.status === 'paused',
+    model: agent.model ?? null,
+  }));
+  const enabled = agents.filter((agent) => !agent.paused).map((agent) => agent.id);
+  const queueOrder = [...new Set([...state.queueOrder, ...enabled])].filter((id) => enabled.includes(id));
+  return { autoDispatch: state.autoDispatch, queueOrder, agents };
+}
 
 export function loadAgentState(): AgentSliceState {
   const fallback: AgentSliceState = {
     agents: DEFAULT_AGENTS,
-    queueOrder: DEFAULT_AGENTS.map((a) => a.id),
+    queueOrder: DEFAULT_ORDER,
     autoDispatch: true,
     bridgeRevision: 0,
     bridgeConnected: false,
     lastSyncAt: null,
+    settingsSync: initialSync,
   };
   if (typeof window === 'undefined') return fallback;
   try {
-    const raw = window.localStorage.getItem(AGENT_STORAGE_KEY);
+    const saved = window.localStorage.getItem(AGENT_STORAGE_KEY);
+    const raw = saved ?? window.localStorage.getItem(LEGACY_AGENT_STORAGE_KEY);
     if (!raw) return fallback;
     const parsed = JSON.parse(raw) as Partial<AgentSliceState>;
     if (!Array.isArray(parsed.agents) || parsed.agents.length === 0) return fallback;
-    const mergedAgents = parsed.agents.map((a) => {
-      const def = DEFAULT_AGENTS.find((d) => d.id === a.id);
+    const persistedAgents = parsed.agents;
+    const mergedAgents = DEFAULT_AGENTS.map((def) => {
+      const a = persistedAgents.find((profile) => profile.id === def.id);
+      if (!a) return def;
       return {
+        ...def,
         ...a,
+        commandTemplate: a.id === 'codex' && a.commandTemplate === 'codex exec "{{prompt}}"'
+          ? def.commandTemplate : a.commandTemplate,
+        paused: a.paused ?? a.status === 'paused',
         complexityLevels:
           Array.isArray(a.complexityLevels) && a.complexityLevels.length > 0
             ? a.complexityLevels
-            : def?.complexityLevels ?? ['simple', 'medium'],
-        roleHint: a.roleHint || def?.roleHint || '',
+            : def.complexityLevels,
+        roleHint: a.roleHint || def.roleHint,
       };
     });
+    const queue = parsed.queueOrder?.join(',') === 'codex,claude,antigravity,kiro,cursor' && !saved
+      ? DEFAULT_ORDER : parsed.queueOrder;
     return {
       agents: mergedAgents,
-      queueOrder: Array.isArray(parsed.queueOrder)
-        ? parsed.queueOrder
-        : mergedAgents.filter((a) => a.status === 'queued').map((a) => a.id),
+      queueOrder: [...new Set([...(Array.isArray(queue) ? queue : DEFAULT_ORDER), ...DEFAULT_ORDER])]
+        .filter((id) => mergedAgents.some((agent) => agent.id === id && agent.status === 'queued')),
       autoDispatch: typeof parsed.autoDispatch === 'boolean' ? parsed.autoDispatch : true,
       bridgeRevision: 0,
       bridgeConnected: false,
       lastSyncAt: null,
+      settingsSync: { ...initialSync, importPending: !saved, ...parsed.settingsSync, status: 'loading' },
     };
   } catch {
     return fallback;
@@ -135,6 +185,7 @@ export function saveAgentState(state: AgentSliceState): void {
         agents: state.agents,
         queueOrder: state.queueOrder,
         autoDispatch: state.autoDispatch,
+        settingsSync: state.settingsSync,
       })
     );
   } catch {
@@ -144,11 +195,12 @@ export function saveAgentState(state: AgentSliceState): void {
 
 const initialState: AgentSliceState = {
   agents: DEFAULT_AGENTS,
-  queueOrder: DEFAULT_AGENTS.map((a) => a.id),
+  queueOrder: DEFAULT_ORDER,
   autoDispatch: true,
   bridgeRevision: 0,
   bridgeConnected: false,
   lastSyncAt: null,
+  settingsSync: initialSync,
 };
 
 export const agentSlice = createSlice({
@@ -159,6 +211,23 @@ export const agentSlice = createSlice({
       state.agents = action.payload.agents;
       state.queueOrder = action.payload.queueOrder;
       state.autoDispatch = action.payload.autoDispatch;
+      state.settingsSync = action.payload.settingsSync;
+    },
+
+    agentSettingsSyncChanged(state, action: PayloadAction<Partial<AgentSettingsSync>>) {
+      Object.assign(state.settingsSync, action.payload);
+    },
+
+    agentSettingsReceived(state, action: PayloadAction<AgentSettings>) {
+      const { autoDispatch, agents, queueOrder } = action.payload;
+      state.autoDispatch = autoDispatch;
+      for (const profile of agents) {
+        const agent = state.agents.find(({ id }) => id === profile.id);
+        if (!agent) continue;
+        Object.assign(agent, profile);
+        if (agent.status !== 'running') agent.status = profile.paused ? 'paused' : 'queued';
+      }
+      state.queueOrder = queueOrder.filter((id) => state.agents.some((agent) => agent.id === id && agent.status === 'queued'));
     },
 
     setAutoDispatch(state, action: PayloadAction<boolean>) {
@@ -188,11 +257,9 @@ export const agentSlice = createSlice({
       if (action.payload.completed) {
         agent.completedCount += 1;
       }
-      if (agent.status !== 'paused') {
-        agent.status = 'queued';
-        state.queueOrder = state.queueOrder.filter((id) => id !== agent.id);
-        state.queueOrder.push(agent.id);
-      }
+      agent.status = agent.paused || agent.status === 'paused' ? 'paused' : 'queued';
+      state.queueOrder = state.queueOrder.filter((id) => id !== agent.id);
+      if (agent.status === 'queued') state.queueOrder.push(agent.id);
     },
 
     toggleAgentPaused(state, action: PayloadAction<AgentCliKey>) {
@@ -201,11 +268,13 @@ export const agentSlice = createSlice({
       if (agent.status === 'running') return; // Release current task first
       if (agent.status === 'paused') {
         agent.status = 'queued';
+        agent.paused = false;
         if (!state.queueOrder.includes(agent.id)) {
           state.queueOrder.push(agent.id);
         }
       } else {
         agent.status = 'paused';
+        agent.paused = true;
         state.queueOrder = state.queueOrder.filter((id) => id !== agent.id);
       }
     },
@@ -272,6 +341,8 @@ export const agentSlice = createSlice({
 
 export const {
   hydrateAgents,
+  agentSettingsSyncChanged,
+  agentSettingsReceived,
   setAutoDispatch,
   assignAgentToCard,
   releaseAgentAndRequeue,

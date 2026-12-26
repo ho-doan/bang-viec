@@ -17,7 +17,10 @@ import workspaceSyncReducer, {
   workspaceVersionChanged,
 } from './workspaceSync';
 import agentReducer, {
+  agentSettingsSyncChanged,
   assignAgentToCard,
+  getAgentSettings,
+  hydrateAgents,
   moveAgentInQueue,
   releaseAgentAndRequeue,
   saveAgentState,
@@ -27,6 +30,7 @@ import agentReducer, {
   toggleAgentPreferredLabel,
   updateAgentCommand,
 } from './agentSlice';
+import { retryAgentSettings, sameAgentSettings, syncAgentSettings, useServerAgentSettings } from './agentSettingsSync';
 import workflowReducer, {
   addWorkflowStep,
   createWorkflow,
@@ -74,20 +78,34 @@ persistenceMiddleware.startListening({
   },
 });
 
+const agentSettingsChanged = isAnyOf(
+  setAutoDispatch, releaseAgentAndRequeue, toggleAgentPaused, moveAgentInQueue,
+  updateAgentCommand, toggleAgentPreferredLabel, toggleAgentComplexityLevel
+);
+let agentSettingsSync = Promise.resolve();
+
 persistenceMiddleware.startListening({
-  matcher: isAnyOf(
-    setAutoDispatch,
-    assignAgentToCard,
-    releaseAgentAndRequeue,
-    toggleAgentPaused,
-    moveAgentInQueue,
-    updateAgentCommand,
-    toggleAgentPreferredLabel,
-    toggleAgentComplexityLevel
-  ),
-  effect: (_action, listenerApi) => {
-    const state = listenerApi.getState() as RootState;
-    saveAgentState(state.agents);
+  matcher: isAnyOf(agentSettingsChanged, assignAgentToCard, hydrateAgents, retryAgentSettings, useServerAgentSettings),
+  effect: (action, listenerApi) => {
+    const getState = () => (listenerApi.getState() as RootState).agents;
+    let mode: 'save' | 'load' | 'replace' = 'load';
+    if (assignAgentToCard.match(action)) {
+      saveAgentState(getState());
+      return;
+    }
+    if (agentSettingsChanged(action)) {
+      const before = (listenerApi.getOriginalState() as RootState).agents;
+      if (sameAgentSettings(getAgentSettings(before), getAgentSettings(getState()))) {
+        saveAgentState(getState());
+        return;
+      }
+      listenerApi.dispatch(agentSettingsSyncChanged({ dirty: true }));
+      saveAgentState(getState());
+      mode = 'save';
+    } else if (useServerAgentSettings.match(action)) {
+      mode = 'replace';
+    }
+    agentSettingsSync = agentSettingsSync.then(() => syncAgentSettings(getState, listenerApi.dispatch, mode));
   },
 });
 
