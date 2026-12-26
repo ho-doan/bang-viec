@@ -16,7 +16,7 @@ use crate::transport::AppState;
 use crate::wire::js_string;
 use crate::wire::nonempty;
 
-pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuery) -> Json<Value> {
+pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuery) -> ApiResult {
     let params = QueryParams::parse(query);
     let limit = params
         .get("limit")
@@ -25,13 +25,18 @@ pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuer
         .ok()
         .filter(|value| *value != 0.0 && !value.is_nan())
         .unwrap_or(50.0);
-    let memories = state.memory().list(
-        params.get("q"),
-        params.get("repo"),
-        params.get("label"),
-        limit.clamp(1.0, 100.0) as usize,
-    );
-    Json(json!({ "memories": memories }))
+    let memories = tokio::task::spawn_blocking(move || {
+        state.memory().list(
+            params.get("q"),
+            params.get("repo"),
+            params.get("label"),
+            limit.clamp(1.0, 100.0) as usize,
+        )
+    })
+    .await
+    .map_err(memory_read_failed)?
+    .map_err(memory_read_failed)?;
+    Ok(Json(json!({ "memories": memories })))
 }
 
 pub(crate) async fn upsert(
@@ -101,6 +106,11 @@ pub(super) fn completion_memory(task: &QueueTask, agent_id: &str, input: &Value)
         evidence: json!(task.evidence),
         ..MemoryInput::default()
     }
+}
+
+fn memory_read_failed(error: impl std::fmt::Display) -> ApiError {
+    warn!(event = "memory.load_failed", %error);
+    ApiError::memory_read_failed()
 }
 
 pub(super) fn memory_write_failed(error: impl std::fmt::Display) -> ApiError {

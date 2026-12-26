@@ -21,9 +21,10 @@ use crate::wire::truncate;
 pub(crate) struct MemoryStore {
     file: PathBuf,
     records: IndexMap<String, TaskMemory>,
+    load_failed: bool,
 }
 
-#[derive(Default, Deserialize)]
+#[derive(Deserialize)]
 struct StoredRecords {
     memories: Vec<Value>,
 }
@@ -58,29 +59,40 @@ pub(crate) struct MemoryInput {
 
 impl MemoryStore {
     pub(crate) fn load(file: PathBuf) -> Self {
-        let mut records = IndexMap::new();
-        match fs::read(&file).and_then(|bytes| {
-            serde_json::from_slice::<StoredRecords>(&bytes).map_err(io::Error::other)
-        }) {
-            Ok(data) => {
-                for item in data.memories {
-                    if item["taskId"].is_string() {
-                        match serde_json::from_value::<TaskMemory>(item) {
-                            Ok(record) => {
-                                records.insert(record.task_id.clone(), record);
-                            }
-                            Err(error) => warn!(event = "memory.load_failed", %error),
-                        }
-                    }
+        match read_records(&file) {
+            Ok(records) => Self {
+                file,
+                records,
+                load_failed: false,
+            },
+            Err(error) => {
+                warn!(event = "memory.load_failed", %error);
+                Self {
+                    file,
+                    records: IndexMap::new(),
+                    load_failed: true,
                 }
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => warn!(event = "memory.load_failed", %error),
         }
-        Self { file, records }
     }
 
-    pub(crate) fn list(&self, q: &str, repo: &str, label: &str, limit: usize) -> Vec<TaskMemory> {
+    fn ensure_loaded(&mut self) -> io::Result<()> {
+        if self.load_failed {
+            // Retry after repair, and never replace an unreadable file with an empty store.
+            self.records = read_records(&self.file)?;
+            self.load_failed = false;
+        }
+        Ok(())
+    }
+
+    pub(crate) fn list(
+        &mut self,
+        q: &str,
+        repo: &str,
+        label: &str,
+        limit: usize,
+    ) -> io::Result<Vec<TaskMemory>> {
+        self.ensure_loaded()?;
         let q = q.trim().to_lowercase();
         let repo = repo.trim().to_lowercase();
         let label = label.trim().to_lowercase();
@@ -132,14 +144,15 @@ impl MemoryStore {
                 .cmp(left_score)
                 .then_with(|| timestamp(right).cmp(timestamp(left)))
         });
-        items
+        Ok(items
             .into_iter()
             .take(limit)
             .map(|(_, record)| record.clone())
-            .collect()
+            .collect())
     }
 
     pub(crate) fn upsert(&mut self, input: MemoryInput) -> io::Result<TaskMemory> {
+        self.ensure_loaded()?;
         let now = now();
         let task_id = truncate(input.task_id.trim(), 120);
         let existing = self.records.get(&task_id).cloned().unwrap_or_default();
@@ -250,6 +263,27 @@ impl MemoryStore {
     }
 }
 
+fn read_records(file: &Path) -> io::Result<IndexMap<String, TaskMemory>> {
+    let bytes = match fs::read(file) {
+        Ok(bytes) => bytes,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(IndexMap::new()),
+        Err(error) => return Err(error),
+    };
+    let data = serde_json::from_slice::<StoredRecords>(&bytes).map_err(io::Error::other)?;
+    let mut records = IndexMap::new();
+    for item in data.memories {
+        if !item["taskId"].is_string() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "Memory record is missing taskId",
+            ));
+        }
+        let record = serde_json::from_value::<TaskMemory>(item).map_err(io::Error::other)?;
+        records.insert(record.task_id.clone(), record);
+    }
+    Ok(records)
+}
+
 fn timestamp(record: &TaskMemory) -> &str {
     nonempty(&record.updated_at).unwrap_or(&record.approved_at)
 }
@@ -263,49 +297,4 @@ fn evidence_field(input: &Value, existing: &str, limit: usize) -> String {
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn loads_and_updates_the_typescript_memory_file() {
-        let directory = tempfile::tempdir().unwrap();
-        let path = directory.path().join("memories.json");
-        fs::write(
-            &path,
-            r#"{
-          "updatedAt": "2026-12-26T00:00:00.000Z",
-          "memories": [{
-            "id": "mem_existing", "taskId": "existing", "runId": "run_original",
-            "ticketKey": "BV-104", "title": "Công việc", "repoUrl": "https://example.com/app",
-            "taskBranch": null, "labels": ["Workflow"], "agentId": "codex",
-            "approach": "Single-flight", "decisionCriteria": "", "flowBefore": "",
-            "flowAfter": "", "lessons": "", "evidence": {
-              "prUrl": "", "diffSummary": "", "testLog": "Passed"
-            }, "revisionCount": 2, "approvedAt": "2026-12-26T00:00:00.000Z",
-            "updatedAt": "2026-12-26T00:00:00.000Z"
-          }]
-        }"#,
-        )
-        .unwrap();
-
-        let mut store = MemoryStore::load(path.clone());
-        let found = store.list("SINGLE-FLIGHT", "example.com", "workflow", 1);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].evidence.test_log, "Passed");
-        store
-            .upsert(MemoryInput {
-                task_id: "existing".into(),
-                title: "Công việc".into(),
-                lessons: Some("Bài học".into()),
-                ..MemoryInput::default()
-            })
-            .unwrap();
-
-        let reloaded = MemoryStore::load(path);
-        let found = reloaded.list("bài học", "", "workflow", 1);
-        assert_eq!(found.len(), 1);
-        assert_eq!(found[0].run_id.as_deref(), Some("run_original"));
-        assert_eq!(found[0].approved_at, "2026-12-26T00:00:00.000Z");
-        assert_eq!(found[0].revision_count, 2.0);
-    }
-}
+mod tests;

@@ -10,7 +10,8 @@
     "preview": "npm start",
     "clean": "rm -rf dist .astro",
     "lint": "tsc --noEmit",
-    "test:e2e": "node scripts/e2e-playwright.mjs"
+    "test:e2e": "node scripts/e2e-playwright.mjs",
+    "test:server:review": "node scripts/review-server-tests.mjs"
   },
   "dependencies": {
     "@astrojs/react": "^7.1.11",

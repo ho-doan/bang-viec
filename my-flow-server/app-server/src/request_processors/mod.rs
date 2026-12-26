@@ -26,6 +26,10 @@ impl ApiError {
         Self(StatusCode::UNAUTHORIZED, "Unauthorized agent bridge token")
     }
 
+    pub(crate) fn memory_read_failed() -> Self {
+        Self(StatusCode::INTERNAL_SERVER_ERROR, "Không thể đọc memory.")
+    }
+
     pub(crate) fn memory_write_failed() -> Self {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "Không thể lưu memory.")
     }

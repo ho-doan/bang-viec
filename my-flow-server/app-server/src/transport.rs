@@ -54,14 +54,10 @@ impl AppState {
     }
 }
 
-pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
+pub(crate) async fn serve(config: StartupConfig, api: Router) -> io::Result<()> {
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
-    let state = AppState(Arc::new(SharedState {
-        queue: Mutex::new(Queue::default()),
-        memory: Mutex::new(MemoryStore::load(config.memory_file)),
-    }));
     let dist = config.dist_dir;
-    let app = api_router(config.token, state)
+    let app = api
         .route_service("/about", ServeFile::new(dist.join("about/index.html")))
         .fallback_service(ServeDir::new(dist));
     let addr = listener.local_addr()?;
@@ -76,7 +72,11 @@ pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
         .await
 }
 
-fn api_router(token: Option<String>, state: AppState) -> Router {
+pub(crate) fn api_router(memory_file: &std::path::Path, token: Option<&str>) -> Router {
+    let state = AppState(Arc::new(SharedState {
+        queue: Mutex::new(Queue::default()),
+        memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
+    }));
     let mut routes = Router::new();
     let methods: [(&str, MethodRouter<AppState>); 10] = [
         ("/api/queue", get(queue::snapshot)),

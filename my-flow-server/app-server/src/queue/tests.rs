@@ -79,3 +79,263 @@ fn stopped_run_cannot_release_a_newer_task_the_worker_has_claimed() {
         second.run_id
     );
 }
+
+#[test]
+fn ingest_normalizes_input_and_only_queues_ready_tasks() {
+    use bangviec_app_server_protocol::protocol::queue::TargetRole;
+
+    let mut queue = Queue::default();
+    let (items, revision) = queue.ingest(
+        &[
+            json!(null),
+            json!({"title": "  "}),
+            json!({
+                "summary": " Triage backlog ", "key": " T-12 ", "priority": "Critical blocker",
+                "labels": [" UI ", "", null], "url": "file:///tmp/private",
+            }),
+            json!({
+                "title": "Ready", "status": "ready", "complexity": "SIMPLE",
+                "externalUrl": " HTTP://example.test/task ", "priority": "unknown",
+            }),
+        ],
+        " intake ",
+        TargetRole::Backlog,
+    );
+    assert_eq!(revision, 1);
+    assert_eq!(items.len(), 2);
+    let backlog = &items[0].task;
+    assert_eq!(backlog.target_role, TargetRole::Backlog);
+    assert_eq!(backlog.details.title, "Triage backlog");
+    assert_eq!(backlog.details.ticket_key.as_deref(), Some("T-12"));
+    assert!(matches!(backlog.details.priority, Priority::Urgent));
+    assert_eq!(backlog.details.labels, ["UI"]);
+    assert_eq!(backlog.external_url, None);
+    assert_eq!(backlog.source, "intake");
+    assert_eq!(
+        items[1].task.external_url.as_deref(),
+        Some("http://example.test/task")
+    );
+
+    let snapshot = queue.snapshot(0.0);
+    assert_eq!(snapshot.tasks.len(), 1);
+    assert_eq!(snapshot.tasks[0].card_id, items[1].card_id);
+    assert!(matches!(items[1].task.details.priority, Priority::Medium));
+    assert_eq!(snapshot.tasks[0].complexity, Complexity::Simple);
+    assert_eq!(snapshot.events.len(), 2);
+    assert!(matches!(
+        snapshot.events[0].kind,
+        QueueEventKind::Ingested { .. }
+    ));
+}
+
+#[test]
+fn ingest_caps_batch_size_and_invalid_batches_do_not_advance_revision() {
+    use bangviec_app_server_protocol::protocol::queue::TargetRole;
+
+    let mut queue = Queue::default();
+    let (empty, revision) = queue.ingest(&[json!({})], "intake", TargetRole::Backlog);
+    assert!(empty.is_empty());
+    assert_eq!(revision, 0);
+    let items = (0..51)
+        .map(|index| json!({"title": format!("Task {index}")}))
+        .collect::<Vec<_>>();
+    let mut exact_queue = Queue::default();
+    let (exact, _) = exact_queue.ingest(&items[..50], "intake", TargetRole::Backlog);
+    assert_eq!(exact.len(), 50);
+    let (accepted, revision) = queue.ingest(&items, "intake", TargetRole::Backlog);
+    assert_eq!(accepted.len(), 50);
+    assert_eq!(revision, 1);
+    assert_eq!(accepted.last().unwrap().task.details.title, "Task 49");
+}
+
+#[test]
+fn claim_prefers_score_then_fifo_and_reuses_an_active_run() {
+    let mut queue = Queue::default();
+    queue.sync(&[
+        json!({"cardId": "old-label", "title": "Label only", "labels": ["QA"], "complexity": "simple", "queuedAt": "2026-12-01"}),
+        json!({"cardId": "old-both", "title": "Both", "labels": ["QA"], "complexity": "complex", "queuedAt": "2026-12-02"}),
+        json!({"cardId": "next-both", "title": "Both", "labels": ["QA"], "complexity": "complex", "queuedAt": "2026-12-02"}),
+        json!({"cardId": "just-complex", "title": "Complexity only", "complexity": "complex", "queuedAt": "2026-12-01"}),
+    ], &[], 0.0);
+    let preferences = (["qa".into()], ["COMPLEX".into()]);
+    let first = queue
+        .claim("codex", &preferences.0, &preferences.1)
+        .unwrap();
+    assert_eq!(first.card_id, "old-both");
+    let revision = queue.revision;
+    assert_eq!(queue.claim("codex", &[], &[]).unwrap().run_id, first.run_id);
+    assert_eq!(queue.revision, revision);
+    for (agent, expected) in [
+        ("claude", "next-both"),
+        ("cursor", "just-complex"),
+        ("kiro", "old-label"),
+    ] {
+        assert_eq!(
+            queue
+                .claim(agent, &preferences.0, &preferences.1)
+                .unwrap()
+                .card_id,
+            expected
+        );
+    }
+    assert!(queue.claim("antigravity", &[], &[]).is_none());
+}
+
+#[test]
+fn sync_protects_unacknowledged_ingest_and_preserves_running_tasks() {
+    use bangviec_app_server_protocol::protocol::queue::TargetRole;
+
+    let mut queue = Queue::default();
+    let (items, revision) =
+        queue.ingest(&[json!({"title": "Imported"})], "intake", TargetRole::Ready);
+    let card_id = &items[0].card_id;
+    let stale = queue.sync(&[], &[], revision as f64);
+    assert_eq!(stale.tasks[0].card_id, *card_id);
+    assert!(!stale.has_updates);
+
+    let ready = json!({"cardId": card_id, "title": "Imported"});
+    let running = json!({"cardId": "running", "title": "Running", "queuedAt": "2026-01-01"});
+    let acknowledged = queue.sync(&[ready.clone(), running.clone()], &[], revision as f64);
+    let imported = acknowledged
+        .tasks
+        .iter()
+        .find(|task| &task.card_id == card_id)
+        .unwrap();
+    assert_eq!(imported.pending_client_ack, Some(false));
+    assert_eq!(imported.protected_until, None);
+    let repeated = queue.sync(
+        &[ready.clone(), running.clone()],
+        &[],
+        acknowledged.revision as f64,
+    );
+    assert_eq!(repeated.tasks.len(), 2);
+    assert_eq!(repeated.revision, acknowledged.revision);
+    assert!(!repeated.has_updates);
+    let repeat = queue.sync(
+        std::slice::from_ref(&ready),
+        &[],
+        acknowledged.revision as f64,
+    );
+    assert_eq!(repeat.tasks.len(), 1);
+    assert_eq!(repeat.revision, acknowledged.revision + 1);
+
+    queue.sync(&[ready, running], &[], repeat.revision as f64);
+    let claim = queue.claim("codex", &[], &[]).unwrap();
+    assert_eq!(claim.card_id, "running");
+    let snapshot = queue.sync(
+        &[json!({"cardId": "running", "title": "Overwritten"})],
+        &[],
+        0.0,
+    );
+    assert_eq!(snapshot.tasks.len(), 1);
+    assert_eq!(snapshot.tasks[0].details.title, "Running");
+    assert_eq!(snapshot.tasks[0].run_id, claim.run_id);
+    assert_eq!(snapshot.tasks[0].status, TaskStatus::Running);
+}
+
+#[test]
+fn decision_without_resume_waits_and_resuming_creates_a_new_run() {
+    let mut queue = Queue::default();
+    queue.sync(&[json!({"cardId": "task", "title": "Decision"})], &[], 0.0);
+    let first = queue.claim("codex", &[], &[]).unwrap();
+    let asked = queue.ask("task", "codex", first.run_id.as_deref(), " Use option A? ");
+    assert!(
+        matches!(&asked.kind, QueueEventKind::Decision { question } if question == "Use option A?")
+    );
+    let answered = queue.answer("task", " Option A ", false).unwrap();
+    assert_eq!(answered.status, TaskStatus::NeedsDecision);
+    assert_eq!(answered.decision_question, Some(None));
+    assert_eq!(answered.decision_answer, Some(Some("Option A".into())));
+    assert!(queue.claim("claude", &[], &[]).is_none());
+
+    assert_eq!(
+        queue.answer("task", "Option A", true).unwrap().status,
+        TaskStatus::Ready
+    );
+    let snapshot = queue.sync(&[], &[], 0.0);
+    assert_eq!(snapshot.tasks.len(), 1);
+    let second = queue.claim("claude", &[], &[]).unwrap();
+    assert_ne!(first.run_id, second.run_id);
+    assert!(
+        queue
+            .progress("task", "claude", first.run_id.as_deref(), "Old run")
+            .is_none()
+    );
+    assert!(
+        queue
+            .progress("task", "codex", second.run_id.as_deref(), "Wrong agent")
+            .is_none()
+    );
+    let updated = queue
+        .progress("task", "claude", second.run_id.as_deref(), " Progress ")
+        .unwrap();
+    assert_eq!(updated.last_log.as_deref(), Some("Progress"));
+    assert!(matches!(
+        queue.snapshot(0.0).events[0].kind,
+        QueueEventKind::Progress
+    ));
+}
+
+#[test]
+fn workflow_step_id_wins_over_index_and_invalid_indices_do_not_update_steps() {
+    let mut queue = Queue::default();
+    queue.sync(
+        &[json!({
+            "cardId": "task", "title": "Steps",
+            "steps": [
+                {"id": "build", "title": "Build", "status": "pending"},
+                {"id": "check", "title": "Check", "status": "pending"}
+            ]
+        })],
+        &[],
+        0.0,
+    );
+    let update = |step_id, step_index, status| StepUpdate {
+        card_id: "task",
+        agent_id: "codex",
+        run_id: None,
+        step_id,
+        step_index,
+        status,
+        note: Some(" proof "),
+        evidence: None,
+    };
+    let selected = queue.update_step(update(Some("check"), Some(0.into()), StepStatus::Done));
+    assert!(selected.message.contains("Check"));
+    for invalid in [json!(-1), json!(0.5), json!(10)] {
+        queue.update_step(update(
+            None,
+            serde_json::from_value(invalid).unwrap(),
+            StepStatus::Failed,
+        ));
+    }
+    let fallback = queue.update_step(update(Some("missing"), Some(0.into()), StepStatus::Running));
+    assert!(fallback.message.contains("Build"));
+    let snapshot = queue.snapshot(0.0);
+    let steps = snapshot.tasks[0].steps.as_ref().unwrap();
+    assert_eq!(steps[0]["status"], "running");
+    assert_eq!(steps[1]["status"], "done");
+    assert_eq!(steps[1]["note"], "proof");
+}
+
+#[test]
+fn snapshot_revisions_and_event_window_are_bounded() {
+    let mut queue = Queue::default();
+    for index in 0..(MAX_EVENTS + 3) {
+        queue.stop(&format!("task-{index}"), None, None);
+    }
+    let snapshot = queue.snapshot((MAX_EVENTS + 2) as f64);
+    assert!(snapshot.has_updates);
+    assert_eq!(snapshot.revision, (MAX_EVENTS + 3) as u64);
+    assert_eq!(queue.events.len(), MAX_EVENTS);
+    assert_eq!(snapshot.events.len(), 60);
+    assert_eq!(
+        snapshot.events[0].card_id,
+        format!("task-{}", MAX_EVENTS + 2)
+    );
+    assert_eq!(
+        snapshot.events[59].card_id,
+        format!("task-{}", MAX_EVENTS + 2 - 59)
+    );
+    assert!(!queue.snapshot(snapshot.revision as f64).has_updates);
+}

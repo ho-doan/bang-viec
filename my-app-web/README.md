@@ -90,6 +90,17 @@ npm start        # Axum phục vụ web và API tại cổng 3000
 
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. Memory lưu tại `.bangviec-data/memories.json` và đọc được dữ liệu do server TypeScript đã ghi.
 
+### Kiểm thử server
+
+Từ thư mục `my-app-web`:
+
+```bash
+cargo test --locked --workspace --manifest-path ../my-flow-server/Cargo.toml
+npm run test:server:review
+```
+
+Lệnh rà soát dùng Playwright để gửi `../my-flow-server/SERVER-TEST-REVIEW.md` tới Perplexity qua Chrome chạy nền. Có thể chỉ định Chromium bằng `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Nếu Perplexity yêu cầu đăng nhập, chạy `npm run test:server:review -- --login`, đăng nhập trong cửa sổ Chrome riêng rồi đóng cửa sổ và chạy lại lệnh rà soát. Hồ sơ này được lưu tại `~/.bangviec-perplexity-profile`.
+
 ### Biến môi trường
 
 Sao chép `.env.example` sang `.env` nếu cần cấu hình:
