@@ -4,7 +4,7 @@ import {
   isAnyOf,
 } from '@reduxjs/toolkit';
 import { saveTheme } from '@/lib/storage';
-import workspaceReducer, { hydrateWorkspace } from './workspaceSlice';
+import workspaceReducer, { hydrateWorkspace, rememberBridgeEvents } from './workspaceSlice';
 import workspaceSyncReducer, {
   loadWorkspaceCache,
   retryWorkspaceSync,
@@ -57,6 +57,7 @@ let workspaceSync = Promise.resolve();
 persistenceMiddleware.startListening({
   predicate: (action, current, previous) => workspaceSyncRequested(action) || (
     (previous as RootState).workspace.hydrated
+    && !(current as RootState).workspaceSync.bridgeBatch
     && !hydrateWorkspace.match(action)
     && workspaceChanged((previous as RootState).workspace, (current as RootState).workspace)
   ),
@@ -71,7 +72,11 @@ persistenceMiddleware.startListening({
     const mode = useServerWorkspace.match(action) ? 'replace'
       : startWorkspaceSync.match(action) || retryWorkspaceSync.match(action) ? 'load' : 'save';
     if (mode === 'save') {
-      listenerApi.dispatch(workspaceVersionChanged({ dirty: true }));
+      const { dirty, bridgeDraftIds } = getState().workspaceSync;
+      const projection = rememberBridgeEvents.match(action) && (!dirty || bridgeDraftIds !== null)
+        ? [...new Set([...(bridgeDraftIds ?? []), ...action.payload])]
+        : null;
+      listenerApi.dispatch(workspaceVersionChanged({ dirty: true, bridgeDraftIds: projection }));
       saveWorkspaceCache(getState());
     }
     workspaceSync = workspaceSync.then(() => syncWorkspace(getState, listenerApi.dispatch, mode));

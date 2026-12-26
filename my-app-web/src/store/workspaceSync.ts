@@ -14,6 +14,7 @@ interface WorkspaceVersion {
   dirty: boolean;
   importPending: boolean;
   writeIds: string[];
+  bridgeDraftIds: string[] | null;
 }
 
 interface WorkspaceCache extends WorkspaceVersion {
@@ -31,12 +32,13 @@ interface WorkspaceResponse {
 interface WorkspaceSyncState extends WorkspaceVersion {
   status: 'loading' | 'ready' | 'saving' | 'offline' | 'conflict' | 'invalid';
   etag: string | null;
+  bridgeBatch: boolean;
 }
 
 const emptyVersion: WorkspaceVersion = {
-  projectId: null, revision: null, dirty: false, importPending: false, writeIds: [],
+  projectId: null, revision: null, dirty: false, importPending: false, writeIds: [], bridgeDraftIds: null,
 };
-const initialState: WorkspaceSyncState = { ...emptyVersion, status: 'loading', etag: null };
+const initialState: WorkspaceSyncState = { ...emptyVersion, status: 'loading', etag: null, bridgeBatch: false };
 
 const workspaceSyncSlice = createSlice({
   name: 'workspaceSync',
@@ -48,10 +50,16 @@ const workspaceSyncSlice = createSlice({
     workspaceSyncStatusChanged(state, action: PayloadAction<WorkspaceSyncState['status']>) {
       state.status = action.payload;
     },
+    bridgeBatchStarted(state) {
+      state.bridgeBatch = true;
+    },
+    bridgeBatchEnded(state) {
+      state.bridgeBatch = false;
+    },
   },
 });
 
-export const { workspaceVersionChanged } = workspaceSyncSlice.actions;
+export const { workspaceVersionChanged, bridgeBatchStarted, bridgeBatchEnded } = workspaceSyncSlice.actions;
 const { workspaceSyncStatusChanged } = workspaceSyncSlice.actions;
 export const startWorkspaceSync = createAction('workspaceSync/start');
 export const saveWorkspaceDraft = createAction('workspaceSync/saveDraft');
@@ -80,9 +88,9 @@ function snapshot({ version, activeBoardId, boards, members, bridgeEventIds }: W
 }
 
 export function saveWorkspaceCache({ workspace, workspaceSync }: RootState) {
-  const { projectId, revision, dirty, importPending, writeIds } = workspaceSync;
+  const { projectId, revision, dirty, importPending, writeIds, bridgeDraftIds } = workspaceSync;
   try {
-    window.localStorage.setItem(CACHE_KEY, JSON.stringify({ projectId, revision, dirty, importPending, writeIds, workspace: snapshot(workspace) }));
+    window.localStorage.setItem(CACHE_KEY, JSON.stringify({ projectId, revision, dirty, importPending, writeIds, bridgeDraftIds, workspace: snapshot(workspace) }));
   } catch {
     // Server synchronization can still proceed when the browser cache is unavailable.
   }
@@ -179,10 +187,17 @@ export async function syncWorkspace(
   if (mode === 'save' && (!meta().dirty || meta().status === 'conflict')) return;
 
   const remember = (remote: WorkspaceResponse, dirty: boolean, importPending = false, writeIds: string[] = []) => {
-    dispatch(workspaceVersionChanged({ projectId: remote.projectId, revision: remote.revision, dirty, importPending, writeIds, etag: remote.etag }));
+    const alreadySaved = remote.workspace?.bridgeEventIds ?? [];
+    const bridgeDraftIds = dirty ? meta().bridgeDraftIds?.filter((id) => !alreadySaved.includes(id)) ?? null : null;
+    dispatch(workspaceVersionChanged({ projectId: remote.projectId, revision: remote.revision, dirty, importPending, writeIds, bridgeDraftIds, etag: remote.etag }));
     saveWorkspaceCache(getState());
   };
   const acknowledged = (remote: WorkspaceResponse) => remote.writeId !== undefined && meta().writeIds.includes(remote.writeId);
+  const projectedByAnotherTab = (remote: WorkspaceResponse) => {
+    const ids = meta().bridgeDraftIds;
+    const saved = remote.workspace?.bridgeEventIds;
+    return ids !== null && ids.length > 0 && ids.every((id) => saved?.includes(id));
+  };
 
   try {
     let initialize = false;
@@ -198,6 +213,9 @@ export async function syncWorkspace(
       if (remote.workspace) {
         if (dirty && mode !== 'replace') {
           if (sameProject && fingerprint(remote.workspace) === fingerprint(current)) {
+            remember(remote, false);
+          } else if (sameProject && projectedByAnotherTab(remote)) {
+            dispatch(hydrateWorkspace(remote.workspace));
             remember(remote, false);
           } else if (sameProject && acknowledged(remote)) {
             remember(remote, true);
@@ -232,6 +250,11 @@ export async function syncWorkspace(
         if (!(error instanceof WorkspaceConflict)) throw error;
         remote = await requestWorkspace();
         if (remote.projectId !== projectId || !remote.workspace) throw error;
+        if (projectedByAnotherTab(remote)) {
+          dispatch(hydrateWorkspace(remote.workspace));
+          remember(remote, false);
+          break;
+        }
         if (fingerprint(remote.workspace) !== fingerprint(before)) {
           // A request from before a reload can finish while the new page is saving its draft.
           if (acknowledged(remote)) {

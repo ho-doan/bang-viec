@@ -1,0 +1,835 @@
+[
+  {
+    "method": "GET",
+    "path": "/api/overview",
+    "definition": {
+      "name": "get_overview",
+      "description": "Read the card counts and task groups for the active board or a specified board.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/workspace",
+    "definition": {
+      "name": "get_workspace",
+      "description": "Read the project workspace, including boards, cards, dates and the current revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/workspace",
+    "definition": {
+      "name": "save_workspace",
+      "description": "Replace the workspace using the project ID and revision from get_workspace. Send all boards and cards.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "workspace": {
+            "type": "object"
+          },
+          "writeId": {
+            "type": "string"
+          },
+          "previousWriteIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "revision",
+          "workspace"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/workflows",
+    "definition": {
+      "name": "get_workflows",
+      "description": "Read the project workflows, defaults and current revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/workflows",
+    "definition": {
+      "name": "save_workflows",
+      "description": "Replace the workflow catalog using the project ID and revision from get_workflows.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "workflows": {
+            "type": "array",
+            "items": {
+              "type": "object"
+            }
+          }
+        },
+        "required": [
+          "projectId",
+          "revision",
+          "workflows"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/agents",
+    "definition": {
+      "name": "get_agent_settings",
+      "description": "Read CLI agent models, preferences, pause state and queue order for the project.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "PUT",
+    "path": "/api/agents",
+    "definition": {
+      "name": "save_agent_settings",
+      "description": "Replace all CLI agent settings using the project ID and revision from get_agent_settings.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "projectId": {
+            "type": "string"
+          },
+          "revision": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "settings": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "projectId",
+          "revision",
+          "settings"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/queue",
+    "definition": {
+      "name": "get_queue",
+      "description": "Read the queue, agent assignments and recent run events. Optionally provide a prior revision.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "since": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/sync",
+    "definition": {
+      "name": "sync_queue",
+      "description": "Publish the complete Ready task list from the workspace and read queue events. An empty task array clears client-managed Ready tasks.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "tasks": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "required": [
+                "cardId",
+                "title"
+              ],
+              "properties": {
+                "cardId": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                }
+              }
+            }
+          },
+          "agentIds": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "sinceRevision": {
+            "type": "integer",
+            "minimum": 0
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/ingest",
+    "definition": {
+      "name": "ingest_tasks",
+      "description": "Add task specifications to Backlog or Ready. Each entry needs a title; retain labels, repository and acceptance criteria when supplied.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "sourceAgent": {
+            "type": "string"
+          },
+          "targetRole": {
+            "type": "string",
+            "enum": [
+              "backlog",
+              "ready"
+            ]
+          },
+          "tasks": {
+            "type": "array",
+            "minItems": 1,
+            "items": {
+              "type": "object",
+              "required": [
+                "title"
+              ],
+              "properties": {
+                "title": {
+                  "type": "string"
+                },
+                "ticketKey": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "description": {
+                  "type": "string"
+                },
+                "labels": {
+                  "type": "array",
+                  "items": {
+                    "type": "string"
+                  }
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "low",
+                    "medium",
+                    "high",
+                    "urgent"
+                  ]
+                },
+                "complexity": {
+                  "type": "string",
+                  "enum": [
+                    "trivial",
+                    "simple",
+                    "medium",
+                    "complex"
+                  ]
+                },
+                "targetRole": {
+                  "type": "string",
+                  "enum": [
+                    "backlog",
+                    "ready"
+                  ]
+                },
+                "repoUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "taskBranch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "baseBranch": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "acceptanceCriteria": {
+                  "type": "string"
+                },
+                "externalUrl": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              }
+            }
+          }
+        },
+        "required": [
+          "tasks"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/claim",
+    "definition": {
+      "name": "claim_task",
+      "description": "Claim the next matching Ready task for a CLI agent, or return its already running task.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "agentId": {
+            "type": "string"
+          },
+          "preferredLabels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "preferredComplexities": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          }
+        },
+        "required": [
+          "agentId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/progress",
+    "definition": {
+      "name": "report_progress",
+      "description": "Report progress for a claimed task. Use the runId from claim_task.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "message": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cardId",
+          "agentId",
+          "message"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/step",
+    "definition": {
+      "name": "update_task_step",
+      "description": "Update one workflow step by ID or zero-based index and record evidence for the run.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "stepId": {
+            "type": "string"
+          },
+          "stepIndex": {
+            "type": "integer",
+            "minimum": 0
+          },
+          "status": {
+            "type": "string",
+            "enum": [
+              "pending",
+              "running",
+              "done",
+              "skipped",
+              "failed"
+            ]
+          },
+          "note": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cardId",
+          "agentId"
+        ],
+        "additionalProperties": false,
+        "anyOf": [
+          {
+            "required": [
+              "stepId"
+            ]
+          },
+          {
+            "required": [
+              "stepIndex"
+            ]
+          }
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/decision",
+    "definition": {
+      "name": "update_decision",
+      "description": "Ask for a coordinator decision or submit an answer and optionally return the card to Ready.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "question": {
+            "type": "string"
+          },
+          "answer": {
+            "type": "string"
+          },
+          "resumeToReady": {
+            "type": "boolean"
+          }
+        },
+        "required": [
+          "cardId"
+        ],
+        "additionalProperties": false,
+        "oneOf": [
+          {
+            "required": [
+              "question"
+            ]
+          },
+          {
+            "required": [
+              "answer"
+            ]
+          }
+        ]
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/queue/stop",
+    "definition": {
+      "name": "get_stop_request",
+      "description": "Check whether a task has received a stop request.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cardId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/stop",
+    "definition": {
+      "name": "stop_task",
+      "description": "Request that the current agent stop a task.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "reason": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "cardId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/queue/complete",
+    "definition": {
+      "name": "complete_task",
+      "description": "Report the result of a claimed run and optionally save its evidence and project memory.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "cardId": {
+            "type": "string"
+          },
+          "agentId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "outcome": {
+            "type": "string",
+            "enum": [
+              "done",
+              "failed"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "branch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "exitCode": {
+            "type": "integer"
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "memory": {
+            "type": "object"
+          }
+        },
+        "required": [
+          "cardId",
+          "agentId"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/memory",
+    "definition": {
+      "name": "list_memories",
+      "description": "Search saved project memory by text, repository or label.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "q": {
+            "type": "string"
+          },
+          "repo": {
+            "type": "string"
+          },
+          "label": {
+            "type": "string"
+          },
+          "limit": {
+            "type": "integer",
+            "minimum": 1,
+            "maximum": 100
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/memory",
+    "definition": {
+      "name": "save_memory",
+      "description": "Save or update a project memory by taskId. Use ifMissing to seed a missing record only.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "taskId": {
+            "type": "string"
+          },
+          "title": {
+            "type": "string"
+          },
+          "id": {
+            "type": "string"
+          },
+          "ifMissing": {
+            "type": "boolean"
+          },
+          "runId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "ticketKey": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "repoUrl": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "taskBranch": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "labels": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "agentId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "approach": {
+            "type": "string"
+          },
+          "decisionCriteria": {
+            "type": "string"
+          },
+          "flowBefore": {
+            "type": "string"
+          },
+          "flowAfter": {
+            "type": "string"
+          },
+          "lessons": {
+            "type": "string"
+          },
+          "evidence": {
+            "type": "object"
+          },
+          "revisionCount": {
+            "type": "integer"
+          },
+          "approvedAt": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "taskId",
+          "title"
+        ],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/research/review",
+    "definition": {
+      "name": "get_research_review",
+      "description": "Read the latest Perplexity review, status and citations from the local BảngViệc server.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {},
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "POST",
+    "path": "/api/research/review",
+    "definition": {
+      "name": "start_research_review",
+      "description": "Send a question to Perplexity in the local Chrome session through the existing background review worker. Omit the question to use the project test plan.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "question": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 16384
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": false
+      }
+    }
+  }
+]

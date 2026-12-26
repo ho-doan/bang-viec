@@ -83,6 +83,36 @@ npm run dev
 ```
 Ứng dụng chạy tại `http://localhost:3000`. Astro chuyển tiếp các yêu cầu `/api/...` sang Axum trên một cổng loopback trống trong chế độ phát triển.
 
+### Cập nhật realtime
+
+Web mở WebSocket tại `/api/events`. Axum báo khi workspace, queue, memory, quy trình, cấu hình agent hoặc lượt rà soát thay đổi. Web nhận thông báo rồi đọc dữ liệu mới qua API tương ứng. Luồng polling hiện có tiếp tục hoạt động khi mất kết nối socket. Khi kết nối lại, web kiểm tra lại dữ liệu đang hiển thị và giữ các chỉnh sửa chưa lưu.
+
+### MCP cho các API hiện có
+
+`bangviec-mcp` là chương trình Rust giao tiếp MCP qua stdio. Chương trình cung cấp 21 tool cho Tổng quan, workspace, quy trình, cấu hình Agent CLI, queue, memory và rà soát Perplexity. Tool đọc và ghi qua Axum đang chạy nên dùng cùng project với web ở `http://localhost:3000`.
+
+Từ thư mục gốc, build chương trình:
+
+```bash
+cargo build --locked --manifest-path my-flow-server/Cargo.toml -p bangviec-mcp
+```
+
+Đặt cấu hình MCP trong `.codex/config.toml` của project sử dụng BảngViệc. Thay đường dẫn binary và URL trong ví dụ bằng đường dẫn cài đặt và phiên Axum dành cho project đó.
+
+```toml
+[mcp_servers.bangviec]
+command = "/duong-dan/my-flow/my-flow-server/target/debug/bangviec-mcp"
+
+[mcp_servers.bangviec.env]
+BANGVIEC_MCP_URL = "http://127.0.0.1:3010"
+```
+
+Với client MCP khác, chọn stdio và đặt command là đường dẫn tuyệt đối tới `bangviec-mcp`. Chương trình lấy `AGENT_BRIDGE_TOKEN` từ môi trường hoặc `my-app-web/.env` nếu đã cấu hình. Tool Perplexity cần server cục bộ có phiên Chrome đã đăng nhập.
+
+### Dùng BảngViệc từ project khác
+
+Skill [bangviec](../skills/bangviec/SKILL.md) hướng dẫn chọn đúng workspace, dùng MCP và ghi kết quả vào Bộ nhớ. `my-flow` là một project sử dụng BảngViệc. Với project khác, chạy server từ bản cài ứng dụng và đặt `BANGVIEC_PROJECT_ROOT` thành đường dẫn tuyệt đối của project đó. Có thể dùng cổng riêng cho từng phiên đang chạy và đặt `BANGVIEC_MCP_URL` theo cổng tương ứng.
+
 ### Kiểm tra type, build và chạy production
 ```bash
 npm run lint     # tsc --noEmit

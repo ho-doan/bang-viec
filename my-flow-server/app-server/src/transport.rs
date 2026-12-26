@@ -28,6 +28,8 @@ use crate::agent_settings::AgentSettingsStore;
 use crate::app_server_tracing::trace_request;
 use crate::memory_store::MemoryStore;
 use crate::queue::Queue;
+use crate::realtime;
+use crate::realtime::Realtime;
 use crate::request_processors::ApiError;
 use crate::request_processors::agents;
 use crate::request_processors::memory;
@@ -50,6 +52,7 @@ struct SharedState {
     workflows: Mutex<WorkflowStore>,
     workspace: WorkspaceStore,
     agents: AgentSettingsStore,
+    realtime: Realtime,
 }
 
 impl AppState {
@@ -79,6 +82,10 @@ impl AppState {
 
     pub(crate) fn agents(&self) -> &AgentSettingsStore {
         &self.0.agents
+    }
+
+    pub(crate) fn realtime(&self) -> &Realtime {
+        &self.0.realtime
     }
 }
 
@@ -114,6 +121,7 @@ pub(crate) fn api_router(
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
         workspace: WorkspaceStore::new(memory_file),
         agents: AgentSettingsStore::new(memory_file),
+        realtime: Realtime::new(),
     }));
     let mut routes = Router::new();
     let methods: [(&str, MethodRouter<AppState>); 11] = [
@@ -154,14 +162,22 @@ pub(crate) fn api_router(
         .merge(workflow_routes)
         .merge(workspace_routes)
         .merge(agent_routes)
+        .route("/api/events", get(realtime::upgrade))
+        .layer(middleware::from_fn_with_state(
+            state.clone(),
+            realtime::publish_mutation,
+        ))
         .layer(middleware::from_fn_with_state(
             token.map(|token| format!("Bearer {token}")),
             authorize,
         ))
         .layer(middleware::from_fn(trace_request))
-        .with_state(state);
+        .with_state(state.clone());
     match worker {
-        Some(worker) => bridge.merge(research::router(Arc::new(Research::new(worker)))),
+        Some(worker) => bridge.merge(research::router(Arc::new(Research::new(
+            worker,
+            state.realtime().clone(),
+        )))),
         None => bridge,
     }
 }

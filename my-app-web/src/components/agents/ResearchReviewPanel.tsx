@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react';
 import type { FormEvent } from 'react';
 import { ExternalLink, Search } from 'lucide-react';
+import { subscribeRealtime } from '@/lib/realtime';
 
 interface ReviewSource {
   id: string;
@@ -41,6 +42,13 @@ export function ResearchReviewPanel() {
   const [checked, setChecked] = useState(false);
   const [statusError, setStatusError] = useState('');
   const [submitError, setSubmitError] = useState('');
+  const [refreshVersion, setRefreshVersion] = useState(0);
+
+  useEffect(() => subscribeRealtime((resource) => {
+    if (resource === 'research' || resource === 'all') {
+      setRefreshVersion((version) => version + 1);
+    }
+  }), []);
 
   useEffect(() => {
     if (submitting) return;
@@ -71,7 +79,7 @@ export function ResearchReviewPanel() {
       controller.abort();
       window.clearTimeout(timer);
     };
-  }, [submitting]);
+  }, [submitting, refreshVersion]);
 
   const start = async (event: FormEvent<HTMLFormElement>) => {
     event.preventDefault();

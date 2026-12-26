@@ -81,6 +81,10 @@ impl Default for Queue {
 }
 
 impl Queue {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(crate) fn snapshot(&self, since_revision: f64) -> QueueSnapshot {
         let mut tasks = self.tasks.values().cloned().collect::<Vec<_>>();
         tasks.sort_by(|left, right| left.queued_at.cmp(&right.queued_at));

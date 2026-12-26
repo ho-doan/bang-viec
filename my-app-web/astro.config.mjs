@@ -22,6 +22,7 @@ export default defineConfig({
     server: {
       allowedHosts: true,
       proxy: {
+        '^/api/events$': { target: apiTarget, ws: true },
         '^/api/research(?:/|$)': { target: apiTarget, xfwd: true },
         '^/api(?:/|$)': apiTarget,
       },

@@ -101,10 +101,16 @@ async function run() {
   const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
   const page = await context.newPage();
 
+  const realtimeEvents = [];
   const consoleErrors = [];
   const pageErrors = [];
   const failedRequests = [];
   const results = [];
+
+  page.on('websocket', (socket) => {
+    if (!socket.url().endsWith('/api/events')) return;
+    socket.on('framereceived', ({ payload }) => realtimeEvents.push(JSON.parse(payload.toString()).resource));
+  });
 
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
@@ -1366,7 +1372,7 @@ async function run() {
     await page.evaluate(() => window.__bvDebug?.disable());
   });
 
-  await step('56a. Completed column updates in an open tab after a Workspace API write', async () => {
+  await step('56a. WebSocket refreshes the Completed column after a Workspace API write', async () => {
     await waitForWorkspaceSave(page);
     const { json: current } = await apiJson('/api/workspace');
     const board = current.workspace.boards.find(({ id }) => id === current.workspace.activeBoardId);
@@ -1381,12 +1387,14 @@ async function run() {
     done.cardIds.unshift(card.id);
     card.columnId = done.id;
     card.completed = true;
+    const startOfWrite = realtimeEvents.length;
     const { status } = await apiJson('/api/workspace', {
       method: 'PUT',
       body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
     });
     assert(status === 200, 'External workspace write failed');
     await completedCard.waitFor({ timeout: 12000 });
+    assert(realtimeEvents.slice(startOfWrite).includes('workspace'), 'Workspace change did not arrive through WebSocket');
   });
 
   await step('56b. Overview renders its API response for the loaded workspace revision', async () => {
@@ -1409,6 +1417,20 @@ async function run() {
       await page.unroute(path);
       await openTab(page, 'Bảng');
     }
+  });
+
+  await step('56c. Open Memory tab refreshes when a note is saved through the API', async () => {
+    await openTab(page, 'Bộ nhớ');
+    await page.getByRole('heading', { name: 'Bộ nhớ dài hạn' }).waitFor();
+    const startOfWrite = realtimeEvents.length;
+    const title = 'E2E note delivered through WebSocket';
+    const { status } = await apiJson('/api/memory', {
+      method: 'POST', body: JSON.stringify({ taskId: `realtime_${testRunTag}`, title, lessons: 'Refresh after save' }),
+    });
+    assert(status === 200, 'External memory write failed');
+    await page.getByText(title, { exact: true }).waitFor({ timeout: 8000 });
+    assert(realtimeEvents.slice(startOfWrite).includes('memory'), 'Memory change did not arrive through WebSocket');
+    await openTab(page, 'Bảng');
   });
 
   await step('57. Backup & restore rejects invalid JSON cleanly without crashing', async () => {

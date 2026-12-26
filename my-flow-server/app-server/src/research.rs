@@ -5,6 +5,7 @@ use std::process::Stdio;
 use std::sync::Mutex;
 use std::time::Duration;
 
+use bangviec_app_server_protocol::protocol::realtime::Resource;
 use bangviec_app_server_protocol::protocol::research::ReviewError;
 use bangviec_app_server_protocol::protocol::research::ReviewErrorCode;
 use bangviec_app_server_protocol::protocol::research::ReviewJob;
@@ -18,6 +19,7 @@ use tokio::process::Command;
 use tokio::time::timeout;
 use tracing::warn;
 
+use crate::realtime::Realtime;
 use crate::wire::new_id;
 
 const WORKER_TIMEOUT: Duration = Duration::from_secs(300);
@@ -26,13 +28,15 @@ const MAX_OUTPUT_BYTES: usize = 128 * 1024;
 pub(crate) struct Research {
     worker: PathBuf,
     current: Mutex<Option<ReviewJob>>,
+    realtime: Realtime,
 }
 
 impl Research {
-    pub(crate) fn new(worker: PathBuf) -> Self {
+    pub(crate) fn new(worker: PathBuf, realtime: Realtime) -> Self {
         Self {
             worker,
             current: Mutex::new(None),
+            realtime,
         }
     }
 
@@ -59,6 +63,8 @@ impl Research {
             state: ReviewState::Running,
         };
         *current = Some(job.clone());
+        drop(current);
+        self.realtime.publish(Resource::Research);
         let research = self.clone();
         let id = job.id.clone();
         tokio::spawn(async move {
@@ -75,6 +81,7 @@ impl Research {
                 .current
                 .lock()
                 .unwrap_or_else(|error| error.into_inner()) = Some(ReviewJob { id, state });
+            research.realtime.publish(Resource::Research);
         });
         Some(job)
     }

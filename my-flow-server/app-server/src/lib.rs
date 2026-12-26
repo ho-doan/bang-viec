@@ -4,6 +4,7 @@ pub mod in_process;
 mod memory_store;
 mod project_document;
 mod queue;
+mod realtime;
 mod request_processors;
 mod research;
 mod startup_config;

@@ -28,7 +28,10 @@ import {
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { retryAgentSettings } from '@/store/agentSettingsSync';
-import { refreshWorkspace, retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
+import { fetchProjectMemories } from '@/store/memorySlice';
+import { retryWorkflowSync } from '@/store/workflowSync';
+import { subscribeRealtime } from '@/lib/realtime';
+import { bridgeBatchEnded, bridgeBatchStarted, refreshWorkspace, retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
 import {
   addCard,
   addCardAgentLog,
@@ -560,234 +563,240 @@ function KanbanWorkspaceInner() {
 
         const appliedIds: string[] = [];
         const persistedIds = new Set(store.getState().workspace.bridgeEventIds);
-        for (const ev of events) {
-          if (!ev?.id || persistedIds.has(ev.id) || processedEventIdsRef.current.has(ev.id)) continue;
-          processedEventIdsRef.current.add(ev.id);
+        if (events.length) {
+          dispatch(bridgeBatchStarted());
+          try {
+            for (const ev of events) {
+              if (!ev?.id || persistedIds.has(ev.id) || processedEventIdsRef.current.has(ev.id)) continue;
+              processedEventIdsRef.current.add(ev.id);
 
-          const latest = store.getState();
-          const curBoard =
-            latest.workspace.boards.find((b) => b.id === latest.workspace.activeBoardId) ||
-            latest.workspace.boards[0];
-          const card = curBoard?.cards[ev.cardId];
-          if (!curBoard) continue;
-          if (ev.type === 'ingested' && ev.task) {
-            const targetCol =
-              curBoard.columns.find((c) => c.role === ev.task!.targetRole) ||
-              curBoard.columns.find((c) => c.role === 'backlog') ||
-              curBoard.columns[0];
-            if (targetCol && !curBoard.cards[ev.cardId]) {
-              dispatch(
-                importJiraTickets({
-                  targetColumnId: targetCol.id,
-                  sourceAgent: ev.agentId,
-                  tickets: [
-                    {
-                      cardId: ev.cardId,
-                      ticketKey: ev.task.ticketKey,
-                      title: ev.task.title,
-                      description: ev.task.externalUrl
-                        ? `${ev.task.description}\n\nNguồn: ${ev.task.externalUrl}`.trim()
-                        : ev.task.description,
-                      repoUrl: ev.task.repoUrl ?? null,
-                      baseBranch: ev.task.baseBranch ?? 'main',
-                      taskBranch: ev.task.taskBranch ?? null,
-                      acceptanceCriteria: ev.task.acceptanceCriteria ?? '',
-                      labels: ev.task.labels,
-                      priority: ev.task.priority,
-                      complexity: ev.task.complexity,
-                      source: 'agent',
-                    },
-                  ],
-                })
-              );
-              if (targetCol.role === 'ready') {
-                tryAutoDispatchForCard(ev.cardId);
+              const latest = store.getState();
+              const curBoard =
+                latest.workspace.boards.find((b) => b.id === latest.workspace.activeBoardId) ||
+                latest.workspace.boards[0];
+              const card = curBoard?.cards[ev.cardId];
+              if (!curBoard) continue;
+              if (ev.type === 'ingested' && ev.task) {
+                const targetCol =
+                  curBoard.columns.find((c) => c.role === ev.task!.targetRole) ||
+                  curBoard.columns.find((c) => c.role === 'backlog') ||
+                  curBoard.columns[0];
+                if (targetCol && !curBoard.cards[ev.cardId]) {
+                  dispatch(
+                    importJiraTickets({
+                      targetColumnId: targetCol.id,
+                      sourceAgent: ev.agentId,
+                      tickets: [
+                        {
+                          cardId: ev.cardId,
+                          ticketKey: ev.task.ticketKey,
+                          title: ev.task.title,
+                          description: ev.task.externalUrl
+                            ? `${ev.task.description}\n\nNguồn: ${ev.task.externalUrl}`.trim()
+                            : ev.task.description,
+                          repoUrl: ev.task.repoUrl ?? null,
+                          baseBranch: ev.task.baseBranch ?? 'main',
+                          taskBranch: ev.task.taskBranch ?? null,
+                          acceptanceCriteria: ev.task.acceptanceCriteria ?? '',
+                          labels: ev.task.labels,
+                          priority: ev.task.priority,
+                          complexity: ev.task.complexity,
+                          source: 'agent',
+                        },
+                      ],
+                    })
+                  );
+                  if (targetCol.role === 'ready') {
+                    tryAutoDispatchForCard(ev.cardId);
+                  }
+                  appliedIds.push(ev.id);
+                }
+                continue;
               }
-              appliedIds.push(ev.id);
-            }
-            continue;
-          }
 
-          if (!card) continue;
+              if (!card) continue;
 
-          const validAgentId = isKnownAgentId(ev.agentId, latest.agents.agents)
-            ? ev.agentId
-            : null;
-          const agentName =
-            latest.agents.agents.find((a) => a.id === ev.agentId)?.name || ev.agentId;
+              const validAgentId = isKnownAgentId(ev.agentId, latest.agents.agents)
+                ? ev.agentId
+                : null;
+              const agentName =
+                latest.agents.agents.find((a) => a.id === ev.agentId)?.name || ev.agentId;
 
-          if (ev.type === 'claimed') {
-            if (validAgentId) {
-              dispatchCardToAgent(ev.cardId, validAgentId, 'Worker CLI:', ev.runId);
+              if (ev.type === 'claimed') {
+                if (validAgentId) {
+                  dispatchCardToAgent(ev.cardId, validAgentId, 'Worker CLI:', ev.runId);
+                }
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'progress') {
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'running',
+                    text: `${agentName}: ${ev.message}`,
+                  })
+                );
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'step') {
+                dispatch(
+                  updateCardWorkflowStep({
+                    cardId: ev.cardId,
+                    stepId: ev.stepId,
+                    stepIndex: ev.stepIndex,
+                    status: ev.stepStatus,
+                    note: ev.stepNote,
+                    evidence: ev.stepEvidence,
+                    updatedBy: agentName,
+                  })
+                );
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'running',
+                    text: `${agentName}: ${ev.message}`,
+                  })
+                );
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'decision') {
+                const q = ev.question || ev.message;
+                dispatch(
+                  updateCard({
+                    cardId: ev.cardId,
+                    patch: {
+                      agentStatus: 'needs_decision',
+                      decisionQuestion: q,
+                    },
+                  })
+                );
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'needs_decision',
+                    text: `${agentName} cần quyết định: ${q}`,
+                  })
+                );
+                pushCardNotification(card, 'decision', q);
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'stopped') {
+                const msg = ev.summary || ev.message || 'Đã dừng giữa chừng.';
+                dispatch(
+                  updateCard({
+                    cardId: ev.cardId,
+                    patch: {
+                      agentStatus: 'stopped',
+                      agentSummary: msg,
+                    },
+                  })
+                );
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'stopped',
+                    text: msg,
+                  })
+                );
+                if (validAgentId) {
+                  dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
+                }
+                pushCardNotification(card, 'stopped', msg);
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'completed') {
+                const reviewCol =
+                  curBoard.columns.find((c) => c.role === 'review') ||
+                  curBoard.columns.find((c) => c.role === 'done');
+                if (reviewCol && card.columnId !== reviewCol.id) {
+                  dispatch(
+                    moveCard({
+                      cardId: ev.cardId,
+                      fromColumnId: card.columnId,
+                      toColumnId: reviewCol.id,
+                      targetIndex: 0,
+                      skipHistory: true,
+                    })
+                  );
+                }
+                const nextEvidence = {
+                  prUrl: ev.evidence?.prUrl || card.evidence?.prUrl || '',
+                  diffSummary: ev.evidence?.diffSummary || card.evidence?.diffSummary || '',
+                  testLog: ev.evidence?.testLog || card.evidence?.testLog || '',
+                };
+                dispatch(
+                  updateCard({
+                    cardId: ev.cardId,
+                    patch: {
+                      agentStatus: 'review',
+                      agentSummary: ev.summary || ev.message,
+                      agentBranch: ev.branch ?? card.agentBranch ?? null,
+                      evidence: nextEvidence,
+                    },
+                  })
+                );
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'review',
+                    text: `${agentName}: ${ev.summary || ev.message}`,
+                  })
+                );
+                if (validAgentId) {
+                  dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: true }));
+                }
+                pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
+                appliedIds.push(ev.id);
+              } else if (ev.type === 'failed') {
+                const readyDest = curBoard.columns.find((c) => c.role === 'ready');
+                if (readyDest && card.columnId !== readyDest.id) {
+                  dispatch(
+                    moveCard({
+                      cardId: ev.cardId,
+                      fromColumnId: card.columnId,
+                      toColumnId: readyDest.id,
+                      targetIndex: readyDest.cardIds.length,
+                      skipHistory: true,
+                    })
+                  );
+                }
+                const nextRetry = (card.guardrails?.retryCount ?? 0) + 1;
+                dispatch(
+                  updateCard({
+                    cardId: ev.cardId,
+                    patch: {
+                      agentStatus: 'failed',
+                      assignedAgentId: null,
+                      agentSummary: ev.summary || ev.message,
+                      guardrails: {
+                        timeoutMinutes: card.guardrails?.timeoutMinutes ?? 30,
+                        maxCostUsd: card.guardrails?.maxCostUsd ?? 2,
+                        maxRetries: card.guardrails?.maxRetries ?? 2,
+                        retryCount: nextRetry,
+                      },
+                    },
+                  })
+                );
+                dispatch(
+                  addCardAgentLog({
+                    cardId: ev.cardId,
+                    runId: ev.runId ?? card.currentRunId ?? null,
+                    status: 'failed',
+                    text: `${agentName}: ${ev.summary || ev.message}`,
+                  })
+                );
+                if (validAgentId) {
+                  dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
+                }
+                pushCardNotification(card, 'error', ev.summary || ev.message);
+                appliedIds.push(ev.id);
+              }
             }
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'progress') {
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'running',
-                text: `${agentName}: ${ev.message}`,
-              })
-            );
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'step') {
-            dispatch(
-              updateCardWorkflowStep({
-                cardId: ev.cardId,
-                stepId: ev.stepId,
-                stepIndex: ev.stepIndex,
-                status: ev.stepStatus,
-                note: ev.stepNote,
-                evidence: ev.stepEvidence,
-                updatedBy: agentName,
-              })
-            );
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'running',
-                text: `${agentName}: ${ev.message}`,
-              })
-            );
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'decision') {
-            const q = ev.question || ev.message;
-            dispatch(
-              updateCard({
-                cardId: ev.cardId,
-                patch: {
-                  agentStatus: 'needs_decision',
-                  decisionQuestion: q,
-                },
-              })
-            );
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'needs_decision',
-                text: `${agentName} cần quyết định: ${q}`,
-              })
-            );
-            pushCardNotification(card, 'decision', q);
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'stopped') {
-            const msg = ev.summary || ev.message || 'Đã dừng giữa chừng.';
-            dispatch(
-              updateCard({
-                cardId: ev.cardId,
-                patch: {
-                  agentStatus: 'stopped',
-                  agentSummary: msg,
-                },
-              })
-            );
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'stopped',
-                text: msg,
-              })
-            );
-            if (validAgentId) {
-              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
-            }
-            pushCardNotification(card, 'stopped', msg);
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'completed') {
-            const reviewCol =
-              curBoard.columns.find((c) => c.role === 'review') ||
-              curBoard.columns.find((c) => c.role === 'done');
-            if (reviewCol && card.columnId !== reviewCol.id) {
-              dispatch(
-                moveCard({
-                  cardId: ev.cardId,
-                  fromColumnId: card.columnId,
-                  toColumnId: reviewCol.id,
-                  targetIndex: 0,
-                  skipHistory: true,
-                })
-              );
-            }
-            const nextEvidence = {
-              prUrl: ev.evidence?.prUrl || card.evidence?.prUrl || '',
-              diffSummary: ev.evidence?.diffSummary || card.evidence?.diffSummary || '',
-              testLog: ev.evidence?.testLog || card.evidence?.testLog || '',
-            };
-            dispatch(
-              updateCard({
-                cardId: ev.cardId,
-                patch: {
-                  agentStatus: 'review',
-                  agentSummary: ev.summary || ev.message,
-                  agentBranch: ev.branch ?? card.agentBranch ?? null,
-                  evidence: nextEvidence,
-                },
-              })
-            );
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'review',
-                text: `${agentName}: ${ev.summary || ev.message}`,
-              })
-            );
-            if (validAgentId) {
-              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: true }));
-            }
-            pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
-            appliedIds.push(ev.id);
-          } else if (ev.type === 'failed') {
-            const readyDest = curBoard.columns.find((c) => c.role === 'ready');
-            if (readyDest && card.columnId !== readyDest.id) {
-              dispatch(
-                moveCard({
-                  cardId: ev.cardId,
-                  fromColumnId: card.columnId,
-                  toColumnId: readyDest.id,
-                  targetIndex: readyDest.cardIds.length,
-                  skipHistory: true,
-                })
-              );
-            }
-            const nextRetry = (card.guardrails?.retryCount ?? 0) + 1;
-            dispatch(
-              updateCard({
-                cardId: ev.cardId,
-                patch: {
-                  agentStatus: 'failed',
-                  assignedAgentId: null,
-                  agentSummary: ev.summary || ev.message,
-                  guardrails: {
-                    timeoutMinutes: card.guardrails?.timeoutMinutes ?? 30,
-                    maxCostUsd: card.guardrails?.maxCostUsd ?? 2,
-                    maxRetries: card.guardrails?.maxRetries ?? 2,
-                    retryCount: nextRetry,
-                  },
-                },
-              })
-            );
-            dispatch(
-              addCardAgentLog({
-                cardId: ev.cardId,
-                runId: ev.runId ?? card.currentRunId ?? null,
-                status: 'failed',
-                text: `${agentName}: ${ev.summary || ev.message}`,
-              })
-            );
-            if (validAgentId) {
-              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
-            }
-            pushCardNotification(card, 'error', ev.summary || ev.message);
-            appliedIds.push(ev.id);
+          } finally {
+            dispatch(bridgeBatchEnded());
+            if (appliedIds.length) dispatch(rememberBridgeEvents(appliedIds));
           }
         }
-
-        if (appliedIds.length) dispatch(rememberBridgeEvents(appliedIds));
         if (manual) {
           showToast(
             appliedIds.length > 0
@@ -808,24 +817,52 @@ function KanbanWorkspaceInner() {
     if (!canSyncBridge) return;
     let active = true;
     let polling = false;
-    const poll = async () => {
+    let refreshRequested = false;
+    let queueRequested = false;
+    const poll = async (syncQueue: boolean) => {
+      refreshRequested = true;
+      queueRequested ||= syncQueue;
       if (polling) return;
       polling = true;
       try {
-        if (await dispatch(refreshWorkspace()) && active) await syncWithBridge(false);
+        while (active && refreshRequested) {
+          const sync = queueRequested;
+          refreshRequested = false;
+          queueRequested = false;
+          if (await dispatch(refreshWorkspace()) && active && sync) await syncWithBridge(false);
+        }
       } finally {
         polling = false;
       }
     };
-    void poll();
-    const id = window.setInterval(poll, 6000);
-    window.addEventListener('focus', poll);
+    const pollQueue = () => void poll(true);
+    pollQueue();
+    const id = window.setInterval(pollQueue, 6000);
+    window.addEventListener('focus', pollQueue);
+    const unsubscribe = subscribeRealtime((resource) => {
+      if (resource === 'queue' || resource === 'all') pollQueue();
+      if (resource === 'workspace') void poll(false);
+    });
     return () => {
       active = false;
       window.clearInterval(id);
-      window.removeEventListener('focus', poll);
+      window.removeEventListener('focus', pollQueue);
+      unsubscribe();
     };
   }, [canSyncBridge, dispatch, syncWithBridge]);
+
+  useEffect(() => subscribeRealtime((resource) => {
+    const { agents, workflows, ui } = store.getState();
+    if ((resource === 'agents' || resource === 'all') && agents.settingsSync.status === 'ready' && !agents.settingsSync.dirty) {
+      dispatch(retryAgentSettings());
+    }
+    if ((resource === 'workflows' || resource === 'all') && workflows.syncStatus === 'ready' && !workflows.pending) {
+      dispatch(retryWorkflowSync());
+    }
+    if ((resource === 'memory' || resource === 'all') && ui.viewMode === 'memory') {
+      dispatch(fetchProjectMemories());
+    }
+  }), [dispatch]);
 
   const handleOpenNewCardModal = (dueDate: string | null = null) => {
     const firstCol = activeBoard.columns[0];
