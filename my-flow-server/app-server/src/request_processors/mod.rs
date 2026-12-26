@@ -1,5 +1,6 @@
 pub(crate) mod memory;
 pub(crate) mod queue;
+pub(crate) mod research;
 
 use axum::Json;
 use axum::body::Bytes;
@@ -16,6 +17,14 @@ pub(crate) struct ApiError(StatusCode, &'static str);
 impl ApiError {
     pub(crate) fn bad_request(message: &'static str) -> Self {
         Self(StatusCode::BAD_REQUEST, message)
+    }
+
+    pub(crate) fn forbidden(message: &'static str) -> Self {
+        Self(StatusCode::FORBIDDEN, message)
+    }
+
+    pub(crate) fn conflict(message: &'static str) -> Self {
+        Self(StatusCode::CONFLICT, message)
     }
 
     pub(crate) fn not_found(message: &'static str) -> Self {

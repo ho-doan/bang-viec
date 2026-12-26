@@ -1,5 +1,7 @@
 use std::io;
 use std::io::Write;
+use std::net::SocketAddr;
+use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -28,6 +30,8 @@ use crate::queue::Queue;
 use crate::request_processors::ApiError;
 use crate::request_processors::memory;
 use crate::request_processors::queue;
+use crate::request_processors::research;
+use crate::research::Research;
 use crate::startup_config::StartupConfig;
 
 #[derive(Clone)]
@@ -67,12 +71,19 @@ pub(crate) async fn serve(config: StartupConfig, api: Router) -> io::Result<()> 
         writeln!(output, "BANGVIEC_READY={}", addr.port())?;
         output.flush()?;
     }
-    axum::serve(listener, app)
-        .with_graceful_shutdown(shutdown_signal())
-        .await
+    axum::serve(
+        listener,
+        app.into_make_service_with_connect_info::<SocketAddr>(),
+    )
+    .with_graceful_shutdown(shutdown_signal())
+    .await
 }
 
-pub(crate) fn api_router(memory_file: &std::path::Path, token: Option<&str>) -> Router {
+pub(crate) fn api_router(
+    memory_file: &std::path::Path,
+    token: Option<&str>,
+    worker: Option<PathBuf>,
+) -> Router {
     let state = AppState(Arc::new(SharedState {
         queue: Mutex::new(Queue::default()),
         memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
@@ -95,14 +106,18 @@ pub(crate) fn api_router(memory_file: &std::path::Path, token: Option<&str>) -> 
             .route(path, method.clone())
             .route(&format!("{path}/"), method);
     }
-    routes
+    let bridge = routes
         .layer(DefaultBodyLimit::disable())
         .layer(middleware::from_fn_with_state(
             token.map(|token| format!("Bearer {token}")),
             authorize,
         ))
         .layer(middleware::from_fn(trace_request))
-        .with_state(state)
+        .with_state(state);
+    match worker {
+        Some(worker) => bridge.merge(research::router(Arc::new(Research::new(worker)))),
+        None => bridge,
+    }
 }
 
 async fn authorize(

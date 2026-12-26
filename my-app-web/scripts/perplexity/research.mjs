@@ -1,7 +1,7 @@
 const answerMarker = 'BANGVIEC_AUDIT_START';
 const sourcesMarker = 'BANGVIEC_AUDIT_SOURCES';
 const endMarker = 'BANGVIEC_AUDIT_END';
-const loginHint = 'Mở Perplexity trong profile Chrome đang dùng, đăng nhập rồi chạy lại.';
+export class PerplexityLoginError extends Error {}
 
 function researchPrompt(question) {
   const markers = [answerMarker, sourcesMarker, endMarker];
@@ -37,7 +37,7 @@ export async function askPerplexity(page, question) {
   const composer = page.getByRole('textbox', { name: 'Ask anything…' });
   await composer.waitFor({ timeout: 20_000 });
   if (await page.getByRole('button', { name: 'Sign In', exact: true }).isVisible()) {
-    throw new Error(`Perplexity yêu cầu đăng nhập. ${loginHint}`);
+    throw new PerplexityLoginError();
   }
 
   const search = page.getByRole('button', { name: 'Search', exact: true });
@@ -71,6 +71,6 @@ export async function askPerplexity(page, question) {
     return false;
   }, { answerMarker, sourcesMarker, endMarker }, { timeout: 120_000 });
   const output = await result.jsonValue();
-  if (output.loginRequired) throw new Error(`Phiên Perplexity đã hết hạn. ${loginHint}`);
+  if (output.loginRequired) throw new PerplexityLoginError();
   return parseResult(output.answer, output.sources);
 }

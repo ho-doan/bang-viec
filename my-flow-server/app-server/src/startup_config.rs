@@ -6,6 +6,7 @@ pub(crate) struct StartupConfig {
     pub(crate) host: String,
     pub(crate) port: u16,
     pub(crate) dist_dir: PathBuf,
+    pub(crate) review_worker: PathBuf,
     pub(crate) memory_file: PathBuf,
     pub(crate) notify_dev_ready: bool,
     pub(crate) log_level: String,
@@ -44,6 +45,9 @@ impl StartupConfig {
             memory_file: setting("BANGVIEC_MEMORY_FILE")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join(".bangviec-data").join("memories.json")),
+            review_worker: setting("BANGVIEC_REVIEW_WORKER")
+                .map(PathBuf::from)
+                .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),
             notify_dev_ready: env::var_os("BANGVIEC_DEV_READY").is_some(),
             log_level: setting("LOG_LEVEL").unwrap_or_default(),
             token: setting("AGENT_BRIDGE_TOKEN")

@@ -15,6 +15,7 @@ import { COMPLEXITY_META } from '@/types/kanban';
 import { COMPLEXITY_ORDER, getAgentMatchScore } from '@/lib/complexity';
 import { buildAgentCommand } from '@/lib/jiraParser';
 import { PriorityIndicator } from '@/components/shared';
+import { ResearchReviewPanel } from './ResearchReviewPanel';
 
 interface AgentPoolViewProps {
   board: Board;
@@ -135,6 +136,8 @@ export function AgentPoolView({
             </button>
           </div>
         </div>
+
+        <ResearchReviewPanel />
 
         <div className="grid grid-cols-1 lg:grid-cols-[1fr_360px] gap-6 items-start">
           {/* Left: CLI Agent Pool & Queue */}

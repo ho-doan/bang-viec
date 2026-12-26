@@ -3,6 +3,7 @@ pub mod in_process;
 mod memory_store;
 mod queue;
 mod request_processors;
+mod research;
 mod startup_config;
 mod transport;
 mod wire;
@@ -14,6 +15,10 @@ use startup_config::StartupConfig;
 pub async fn run_main() -> io::Result<()> {
     let config = StartupConfig::load()?;
     app_server_tracing::init(&config.log_level);
-    let api = in_process::start(&config.memory_file, config.token.as_deref());
+    let api = in_process::start_with_research(
+        &config.memory_file,
+        config.token.as_deref(),
+        &config.review_worker,
+    );
     transport::serve(config, api).await
 }

@@ -90,21 +90,16 @@ npm start        # Axum phục vụ web và API tại cổng 3000
 
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. Memory lưu tại `.bangviec-data/memories.json` và đọc được dữ liệu do server TypeScript đã ghi.
 
-### Kiểm thử server
+### Rà soát kiểm thử với Perplexity
 
-Từ thư mục `my-app-web`:
+Mở web qua `http://localhost:3000`, vào **Agent CLI**, nhập câu hỏi rồi chọn **Gửi rà soát**. Có thể để trống để dùng [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Axum chạy worker Playwright ở nền và trả kết quả kèm nguồn ngay trong giao diện. Lượt rà soát tiếp tục khi bạn chuyển sang màn hình khác.
+
+Tính năng dùng phiên Perplexity trong Chrome 144+ trên cùng máy. Bật Remote Debugging tại `chrome://inspect/#remote-debugging`, và chọn **Allow** nếu Chrome hỏi quyền kết nối. Worker mở rồi đóng tab riêng cho từng lượt. [Hướng dẫn của Chrome](https://developer.chrome.com/docs/devtools/agents/get-started/configuration/#connect-to-an-existing-browser-session).
+
+Kiểm thử server từ thư mục `my-app-web`:
 
 ```bash
 cargo test --locked --workspace --manifest-path ../my-flow-server/Cargo.toml
-npm run test:server:review
-```
-
-Lệnh rà soát dùng Node và Playwright để kết nối **Chrome 144+ đang chạy**, dùng phiên Perplexity đã đăng nhập trong Chrome. Bật Remote Debugging tại `chrome://inspect/#remote-debugging` và chọn **Allow** khi Chrome hỏi. Mỗi lần chạy mở một tab nền mới, bật Search, gửi câu hỏi, xuất JSON gồm `answer`, `sources` và `sessionUrl`, rồi đóng tab đó. [Hướng dẫn kết nối Chrome đang chạy](https://developer.chrome.com/docs/devtools/agents/get-started/configuration/#connect-to-an-existing-browser-session).
-
-Mặc định script đọc [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Dùng `--input question.md` để chọn file khác hoặc `--input -` để đọc stdin. Ví dụ lưu kết quả vào file:
-
-```bash
-npm run --silent test:server:review -- --input question.md > review.json
 ```
 
 ### Biến môi trường
