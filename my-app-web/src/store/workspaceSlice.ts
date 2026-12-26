@@ -141,9 +141,15 @@ export const workspaceSlice = createSlice({
       state.activeBoardId = action.payload.activeBoardId;
       state.boards = action.payload.boards;
       state.members = action.payload.members;
+      state.bridgeEventIds = action.payload.bridgeEventIds;
       state.hydrated = true;
       state.past = [];
       state.future = [];
+    },
+
+    rememberBridgeEvents(state, action: PayloadAction<string[]>) {
+      const ids = new Set([...(state.bridgeEventIds ?? []), ...action.payload]);
+      state.bridgeEventIds = [...ids].slice(-300);
     },
 
     undo(state) {
@@ -851,6 +857,7 @@ export const workspaceSlice = createSlice({
 
 export const {
   hydrateWorkspace,
+  rememberBridgeEvents,
   undo,
   redo,
   selectBoard,

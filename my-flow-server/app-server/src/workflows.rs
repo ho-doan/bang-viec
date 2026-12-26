@@ -5,12 +5,11 @@ use std::path::Path;
 use std::path::PathBuf;
 use std::sync::OnceLock;
 
+use crate::project_document;
 use bangviec_app_server_protocol::protocol::workflows::WorkflowCatalog;
 use bangviec_app_server_protocol::protocol::workflows::WorkflowCatalogResponse;
 use bangviec_app_server_protocol::protocol::workflows::WorkflowCatalogUpdate;
 use bangviec_app_server_protocol::protocol::workflows::WorkflowTemplate;
-use tempfile::NamedTempFile;
-use uuid::Uuid;
 
 static DEFAULTS: OnceLock<Vec<WorkflowTemplate>> = OnceLock::new();
 
@@ -28,18 +27,7 @@ pub(crate) enum WorkflowWriteError {
 
 impl WorkflowStore {
     pub(crate) fn new(memory_file: &Path) -> Self {
-        let file = if memory_file
-            .file_name()
-            .is_some_and(|name| name == "memories.json")
-        {
-            memory_file.with_file_name("workflows.json")
-        } else {
-            memory_file.with_extension("workflows.json")
-        };
-        let file = std::path::absolute(&file).unwrap_or(file);
-        let project_id = Uuid::new_v5(&Uuid::NAMESPACE_URL, file.as_os_str().as_encoded_bytes())
-            .simple()
-            .to_string();
+        let (file, project_id) = project_document::path_and_id(memory_file, "workflows");
         Self {
             file,
             catalog: None,
@@ -78,7 +66,7 @@ impl WorkflowStore {
             })?,
             workflows: input.workflows,
         };
-        persist(&self.file, &catalog).map_err(WorkflowWriteError::Storage)?;
+        project_document::write(&self.file, &catalog).map_err(WorkflowWriteError::Storage)?;
         self.catalog = Some(catalog);
         Ok(self.response())
     }
@@ -143,17 +131,4 @@ fn valid_catalog(workflows: &[WorkflowTemplate]) -> bool {
                     .iter()
                     .all(|step| !step.id.trim().is_empty() && step_ids.insert(&step.id))
         })
-}
-
-fn persist(file: &Path, catalog: &WorkflowCatalog) -> io::Result<()> {
-    let directory = file
-        .parent()
-        .filter(|path| !path.as_os_str().is_empty())
-        .unwrap_or(Path::new("."));
-    fs::create_dir_all(directory)?;
-    let temp = NamedTempFile::new_in(directory)?;
-    serde_json::to_writer_pretty(temp.as_file(), catalog).map_err(io::Error::other)?;
-    temp.as_file().sync_all()?;
-    temp.persist(file).map_err(|error| error.error)?;
-    Ok(())
 }

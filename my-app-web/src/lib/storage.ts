@@ -1,5 +1,4 @@
 import type { Card, ColumnRole, WorkspaceState } from '@/types/kanban';
-import { createSeedWorkspace } from '@/data/seed';
 import {
   DEFAULT_WORKFLOWS,
   inferWorkflowIdFromCard,
@@ -79,35 +78,12 @@ function normalizeWorkspace(state: WorkspaceState): WorkspaceState {
   };
 }
 
-export function loadWorkspace(): WorkspaceState {
-  if (typeof window === 'undefined') {
-    return createSeedWorkspace();
-  }
+export function loadLegacyWorkspace(): WorkspaceState | null {
   try {
-    const raw = window.localStorage.getItem(STORAGE_KEY);
-    if (!raw) {
-      const seed = createSeedWorkspace();
-      saveWorkspace(seed);
-      return seed;
-    }
-    const parsed = JSON.parse(raw) as WorkspaceState;
-    if (!parsed || !Array.isArray(parsed.boards) || parsed.boards.length === 0) {
-      const seed = createSeedWorkspace();
-      saveWorkspace(seed);
-      return seed;
-    }
-    return normalizeWorkspace(parsed);
+    const raw = typeof window === 'undefined' ? null : window.localStorage.getItem(STORAGE_KEY);
+    return raw ? validateImportedWorkspace(JSON.parse(raw)) : null;
   } catch {
-    return createSeedWorkspace();
-  }
-}
-
-export function saveWorkspace(state: WorkspaceState): void {
-  if (typeof window === 'undefined') return;
-  try {
-    window.localStorage.setItem(STORAGE_KEY, JSON.stringify(state));
-  } catch {
-    // Ignore storage quota errors gracefully
+    return null;
   }
 }
 
@@ -169,5 +145,8 @@ export function validateImportedWorkspace(data: unknown): WorkspaceState | null 
         : candidate.boards[0].id,
     boards: candidate.boards,
     members: candidate.members,
+    bridgeEventIds: Array.isArray(candidate.bridgeEventIds)
+      ? candidate.bridgeEventIds.filter((id): id is string => typeof id === 'string').slice(-300)
+      : undefined,
   });
 }

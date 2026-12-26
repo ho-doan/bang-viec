@@ -23,12 +23,11 @@ import {
   createId,
   exportWorkspaceJSON,
   loadTheme,
-  loadWorkspace,
-  saveWorkspace,
   validateImportedWorkspace,
 } from '@/lib/storage';
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
 import {
   addCard,
   addCardAgentLog,
@@ -46,6 +45,7 @@ import {
   duplicateCard,
   editBoard,
   hydrateWorkspace,
+  rememberBridgeEvents,
   importJiraTickets,
   moveCard,
   moveColumn,
@@ -195,6 +195,8 @@ function KanbanWorkspaceInner() {
   const dispatch = useAppDispatch();
 
   const workspace = useAppSelector((s) => s.workspace);
+  const workspaceStatus = useAppSelector((s) => s.workspaceSync.status);
+  const canSyncBridge = workspaceStatus !== 'loading' && workspaceStatus !== 'conflict';
   const boards = useAppSelector(selectBoards);
   const members = useAppSelector(selectMembers);
   const activeBoard = useAppSelector(selectActiveBoard);
@@ -231,6 +233,7 @@ function KanbanWorkspaceInner() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const processedEventIdsRef = useRef<Set<string>>(new Set());
+  const initializedWorkspaceRef = useRef(false);
 
   const showToast = useCallback(
     (msg: string) => {
@@ -260,12 +263,30 @@ function KanbanWorkspaceInner() {
   );
 
   useEffect(() => {
-    const loaded = loadWorkspace();
-    dispatch(hydrateWorkspace(loaded));
+    dispatch(startWorkspaceSync());
     dispatch(hydrateAgents(loadAgentState()));
     dispatch(hydrateWorkflows(loadWorkflowState()));
     dispatch(setTheme(loadTheme()));
 
+    const syncSidebarViewport = () => {
+      if (window.innerWidth < 1024) {
+        dispatch(setSidebarOpen(false));
+      }
+    };
+    const reconnectWorkspace = () => dispatch(retryWorkspaceSync());
+    syncSidebarViewport();
+    window.addEventListener('resize', syncSidebarViewport);
+    window.addEventListener('online', reconnectWorkspace);
+    return () => {
+      window.removeEventListener('resize', syncSidebarViewport);
+      window.removeEventListener('online', reconnectWorkspace);
+    };
+  }, [dispatch]);
+
+  useEffect(() => {
+    if (workspaceStatus === 'loading' || initializedWorkspaceRef.current) return;
+    initializedWorkspaceRef.current = true;
+    const loaded = store.getState().workspace;
     const active =
       loaded.boards.find((b) => b.id === loaded.activeBoardId) || loaded.boards[0];
     if (active) {
@@ -323,15 +344,7 @@ function KanbanWorkspaceInner() {
       }
     }
 
-    const syncSidebarViewport = () => {
-      if (window.innerWidth < 1024) {
-        dispatch(setSidebarOpen(false));
-      }
-    };
-    syncSidebarViewport();
-    window.addEventListener('resize', syncSidebarViewport);
-    return () => window.removeEventListener('resize', syncSidebarViewport);
-  }, [dispatch]);
+  }, [dispatch, workspaceStatus]);
 
   const currentMemberId = members[0]?.id || 'm_ha';
 
@@ -460,6 +473,7 @@ function KanbanWorkspaceInner() {
     async (manual = false) => {
       try {
         const state = store.getState();
+        if (state.workspaceSync.status === 'loading' || state.workspaceSync.status === 'conflict') return;
         const board =
           state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
           state.workspace.boards[0];
@@ -549,9 +563,10 @@ function KanbanWorkspaceInner() {
           ? ([...(data.events as BridgeEvent[])].reverse())
           : [];
 
-        let appliedCount = 0;
+        const appliedIds: string[] = [];
+        const persistedIds = new Set(store.getState().workspace.bridgeEventIds);
         for (const ev of events) {
-          if (!ev?.id || processedEventIdsRef.current.has(ev.id)) continue;
+          if (!ev?.id || persistedIds.has(ev.id) || processedEventIdsRef.current.has(ev.id)) continue;
           processedEventIdsRef.current.add(ev.id);
 
           const latest = store.getState();
@@ -593,7 +608,7 @@ function KanbanWorkspaceInner() {
               if (targetCol.role === 'ready') {
                 tryAutoDispatchForCard(ev.cardId);
               }
-              appliedCount += 1;
+              appliedIds.push(ev.id);
             }
             continue;
           }
@@ -610,7 +625,7 @@ function KanbanWorkspaceInner() {
             if (validAgentId) {
               dispatchCardToAgent(ev.cardId, validAgentId, 'Worker CLI:', ev.runId);
             }
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'progress') {
             dispatch(
               addCardAgentLog({
@@ -620,7 +635,7 @@ function KanbanWorkspaceInner() {
                 text: `${agentName}: ${ev.message}`,
               })
             );
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'step') {
             dispatch(
               updateCardWorkflowStep({
@@ -641,7 +656,7 @@ function KanbanWorkspaceInner() {
                 text: `${agentName}: ${ev.message}`,
               })
             );
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'decision') {
             const q = ev.question || ev.message;
             dispatch(
@@ -662,7 +677,7 @@ function KanbanWorkspaceInner() {
               })
             );
             pushCardNotification(card, 'decision', q);
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'stopped') {
             const msg = ev.summary || ev.message || 'Đã dừng giữa chừng.';
             dispatch(
@@ -686,7 +701,7 @@ function KanbanWorkspaceInner() {
               dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
             }
             pushCardNotification(card, 'stopped', msg);
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'completed') {
             const reviewCol =
               curBoard.columns.find((c) => c.role === 'review') ||
@@ -730,7 +745,7 @@ function KanbanWorkspaceInner() {
               dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: true }));
             }
             pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           } else if (ev.type === 'failed') {
             const readyDest = curBoard.columns.find((c) => c.role === 'ready');
             if (readyDest && card.columnId !== readyDest.id) {
@@ -773,14 +788,15 @@ function KanbanWorkspaceInner() {
               dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
             }
             pushCardNotification(card, 'error', ev.summary || ev.message);
-            appliedCount += 1;
+            appliedIds.push(ev.id);
           }
         }
 
+        if (appliedIds.length) dispatch(rememberBridgeEvents(appliedIds));
         if (manual) {
           showToast(
-            appliedCount > 0
-              ? `Đã đồng bộ ${appliedCount} cập nhật mới từ Agent CLI.`
+            appliedIds.length > 0
+              ? `Đã đồng bộ ${appliedIds.length} cập nhật mới từ Agent CLI.`
               : 'Đã đồng bộ hàng đợi với API /api/queue.'
           );
         }
@@ -794,12 +810,13 @@ function KanbanWorkspaceInner() {
 
   // Poll lightly so tasks pushed by external AI agents or CLI worker updates appear live
   useEffect(() => {
+    if (!canSyncBridge) return;
     void syncWithBridge(false);
     const id = window.setInterval(() => {
       void syncWithBridge(false);
     }, 6000);
     return () => window.clearInterval(id);
-  }, [syncWithBridge]);
+  }, [canSyncBridge, syncWithBridge]);
 
   const handleOpenNewCardModal = (dueDate: string | null = null) => {
     const firstCol = activeBoard.columns[0];
@@ -1048,8 +1065,8 @@ function KanbanWorkspaceInner() {
         showToast('Tệp sao lưu không hợp lệ.');
         return;
       }
-      saveWorkspace(validated);
       dispatch(hydrateWorkspace(validated));
+      dispatch(saveWorkspaceDraft());
       dispatch(resetFilters());
       showToast('Đã khôi phục dữ liệu thành công.');
     } catch {
@@ -1417,6 +1434,7 @@ function KanbanWorkspaceInner() {
             activeBoardId: workspace.activeBoardId,
             boards: workspace.boards,
             members: workspace.members,
+            bridgeEventIds: workspace.bridgeEventIds,
           });
           showToast('Đã tải tệp sao lưu JSON.');
         }}
@@ -1441,6 +1459,29 @@ function KanbanWorkspaceInner() {
           onOpenJiraImport={() => dispatch(setJiraModalOpen(true))}
           onNewCard={() => handleOpenNewCardModal()}
         />
+
+        {(workspaceStatus === 'offline' || workspaceStatus === 'conflict' || workspaceStatus === 'invalid') && (
+          <div role="status" className="flex flex-wrap items-center gap-x-3 gap-y-1 bg-amber-50 px-4 py-2 text-xs text-amber-900 dark:bg-amber-950/40 dark:text-amber-200">
+            <span>{workspaceStatus === 'conflict'
+              ? 'Workspace trên server đã thay đổi. Bạn có thể sao lưu bản đang xem trước khi tải lại.'
+              : workspaceStatus === 'invalid'
+                ? 'Server từ chối dữ liệu workspace. Hãy kiểm tra dữ liệu hoặc kích thước tệp sao lưu.'
+                : 'Chưa đồng bộ được bảng, danh sách và lịch với server.'}</span>
+            <button
+              type="button"
+              className="font-medium underline"
+              onClick={() => {
+                if (workspaceStatus !== 'conflict') {
+                  dispatch(retryWorkspaceSync());
+                } else if (window.confirm('Tải workspace từ server và bỏ bản chỉnh sửa chưa đồng bộ?')) {
+                  dispatch(useServerWorkspace());
+                }
+              }}
+            >
+              {workspaceStatus === 'conflict' ? 'Tải bản trên server' : 'Thử đồng bộ lại'}
+            </button>
+          </div>
+        )}
 
         <WorkspaceToolbar
           board={activeBoard}

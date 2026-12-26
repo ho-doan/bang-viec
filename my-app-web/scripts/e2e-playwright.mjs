@@ -55,6 +55,13 @@ async function openTab(page, label) {
   await page.getByRole('button', { name: label, exact: true }).click();
 }
 
+async function waitForWorkspaceSave(page) {
+  await page.waitForFunction(() => {
+    const cached = JSON.parse(localStorage.getItem('bangviec_workspace_v3') || 'null');
+    return cached?.revision > 0 && !cached.dirty;
+  });
+}
+
 async function closeCardModal(page) {
   const closeBtn = page.getByRole('button', { name: 'Đóng chi tiết công việc' });
   if (await closeBtn.count()) {
@@ -483,6 +490,9 @@ async function run() {
     await dialog.getByRole('button', { name: /Tạo bảng/ }).click();
     await dialog.waitFor({ state: 'hidden' });
     assert((await page.locator('header').first().locator('h1').innerText()).trim() === customBoardTitle, 'Active board header did not switch');
+    await waitForWorkspaceSave(page);
+    const { json } = await apiJson('/api/workspace');
+    assert(json.workspace.boards.some(({ title }) => title === customBoardTitle), 'New board missing from Workspace API');
   });
 
   await step('23. Edit active board title via header edit button', async () => {
@@ -597,6 +607,11 @@ async function run() {
     if (otherVal) {
       await select.selectOption(otherVal);
       assert((await select.inputValue()) === otherVal, 'ListView column select did not move card');
+      await waitForWorkspaceSave(page);
+      const { json } = await apiJson('/api/workspace');
+      const board = json.workspace.boards.find(({ id }) => id === json.workspace.activeBoardId);
+      const card = Object.values(board.cards).find(({ title }) => title === createdTaskTitle);
+      assert(card?.columnId === otherVal, 'ListView move missing from Workspace API');
       await select.selectOption(origVal);
     }
   });
@@ -619,6 +634,21 @@ async function run() {
     await dialog.locator('#card-modal-title').blur();
     assert((await dialog.locator('input[type="date"]').first().inputValue()) === isoOffset(0), 'Calendar task should inherit clicked date');
     await closeCardModal(page);
+    await waitForWorkspaceSave(page);
+    const { json } = await apiJson('/api/workspace');
+    const board = json.workspace.boards.find(({ id }) => id === json.workspace.activeBoardId);
+    const card = Object.values(board.cards).find(({ title }) => title === 'E2E Calendar Scheduled Task');
+    assert(card?.dueDate === isoOffset(0), 'Calendar date missing from Workspace API');
+
+    const freshContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    try {
+      const fresh = await freshContext.newPage();
+      await fresh.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await openTab(fresh, 'Lịch');
+      await fresh.getByText('E2E Calendar Scheduled Task', { exact: true }).waitFor();
+    } finally {
+      await freshContext.close();
+    }
   });
 
   await step('31. FilterPopover dueDate filters (overdue & completed) + reset', async () => {

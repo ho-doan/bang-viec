@@ -2,6 +2,7 @@ pub(crate) mod memory;
 pub(crate) mod queue;
 pub(crate) mod research;
 pub(crate) mod workflows;
+pub(crate) mod workspace;
 
 use axum::Json;
 use axum::body::Bytes;

@@ -32,9 +32,11 @@ use crate::request_processors::memory;
 use crate::request_processors::queue;
 use crate::request_processors::research;
 use crate::request_processors::workflows;
+use crate::request_processors::workspace;
 use crate::research::Research;
 use crate::startup_config::StartupConfig;
 use crate::workflows::WorkflowStore;
+use crate::workspace_store::WorkspaceStore;
 
 #[derive(Clone)]
 pub(crate) struct AppState(Arc<SharedState>);
@@ -43,6 +45,7 @@ struct SharedState {
     queue: Mutex<Queue>,
     memory: Mutex<MemoryStore>,
     workflows: Mutex<WorkflowStore>,
+    workspace: WorkspaceStore,
 }
 
 impl AppState {
@@ -64,6 +67,10 @@ impl AppState {
             .workflows
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn workspace(&self) -> &WorkspaceStore {
+        &self.0.workspace
     }
 }
 
@@ -97,6 +104,7 @@ pub(crate) fn api_router(
         queue: Mutex::new(Queue::default()),
         memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
+        workspace: WorkspaceStore::new(memory_file),
     }));
     let mut routes = Router::new();
     let methods: [(&str, MethodRouter<AppState>); 10] = [
@@ -121,9 +129,15 @@ pub(crate) fn api_router(
         .route("/api/workflows", workflow_methods.clone())
         .route("/api/workflows/", workflow_methods)
         .layer(DefaultBodyLimit::max(512 * 1024));
+    let workspace_methods = get(workspace::read).put(workspace::replace);
+    let workspace_routes = Router::new()
+        .route("/api/workspace", workspace_methods.clone())
+        .route("/api/workspace/", workspace_methods)
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024));
     let bridge = routes
         .layer(DefaultBodyLimit::disable())
         .merge(workflow_routes)
+        .merge(workspace_routes)
         .layer(middleware::from_fn_with_state(
             token.map(|token| format!("Bearer {token}")),
             authorize,

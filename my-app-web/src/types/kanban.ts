@@ -233,6 +233,7 @@ export interface WorkspaceState {
   activeBoardId: string;
   boards: Board[];
   members: Member[];
+  bridgeEventIds?: string[];
 }
 
 export interface FilterState {

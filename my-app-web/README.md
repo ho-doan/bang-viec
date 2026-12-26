@@ -67,7 +67,7 @@
 
 ## Cài đặt & chạy dự án
 
-Workspace Rust nằm trong `../my-flow-server`. Crate `app-server` chứa phần khởi động, HTTP transport và các bộ xử lý queue, memory và quy trình. Crate `app-server-protocol` định nghĩa dữ liệu JSON trả về cho web và worker.
+Workspace Rust nằm trong `../my-flow-server`. Crate `app-server` chứa phần khởi động, HTTP transport và các bộ xử lý workspace, queue, memory và quy trình. Crate `app-server-protocol` định nghĩa dữ liệu JSON trả về cho web và worker.
 
 ### Yêu cầu
 
@@ -90,6 +90,14 @@ npm start        # Axum phục vụ web và API tại cổng 3000
 
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
+### API cho Bảng, Danh sách và Lịch
+
+Ba màn hình dùng chung workspace qua `GET /api/workspace`. Phản hồi có `projectId`, `revision` và `workspace`. Workspace chứa bảng, thứ tự cột và thẻ, nhãn, thành viên và hạn dạng `YYYY-MM-DD`. Project mới trả `revision: 0` và `workspace: null` cho đến lần lưu đầu tiên.
+
+`PUT /api/workspace` nhận cùng cấu trúc với `workspace` đầy đủ và lưu vào `~/.bangviec/projects/<tên-project>-<id>/workspace.json` theo cấu hình mặc định. Dùng `projectId` và `revision` từ lần đọc hoặc ghi gần nhất. Server trả `409` khi phiên bản không còn đúng hoặc project đã đổi. Client có thể gửi `writeId` riêng cho mỗi lần lưu và `previousWriteIds` chứa ID của các lần lưu còn chờ phản hồi khi tải lại trang.
+
+Ở lần mở đầu tiên, web nhập bản lưu cũ trong trình duyệt nếu project chưa có workspace trên server. Trình duyệt mới hiển thị dữ liệu mẫu và chỉ lưu khi người dùng chỉnh sửa. Redux tiếp tục xử lý thao tác trên giao diện, đồng bộ qua API và lưu bản nháp trong trình duyệt khi mất kết nối. Khi gặp xung đột, bạn có thể xuất bản nháp qua nút sao lưu trước khi tải bản từ server.
+
 ### Rà soát kiểm thử với Perplexity
 
 Mở web qua `http://localhost:3000`, vào **Agent CLI**, nhập câu hỏi rồi chọn **Gửi rà soát**. Có thể để trống để dùng [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Axum chạy worker Playwright ở nền và trả kết quả kèm nguồn ngay trong giao diện. Lượt rà soát tiếp tục khi bạn chuyển sang màn hình khác.
@@ -109,13 +117,13 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | Biến | Bắt buộc | Mô tả |
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
-| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
 | `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
 | `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |
 | `BANGVIEC_HOME` | Không | Thư mục dữ liệu BảngViệc, mặc định `~/.bangviec`. |
-| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho memory và quy trình. Mặc định server suy ra từ workspace hiện tại. |
-| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File quy trình nằm cùng thư mục. |
+| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho workspace, memory và quy trình. Mặc định server suy ra từ workspace hiện tại. |
+| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File workspace và quy trình nằm cùng thư mục. |
 | `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
 

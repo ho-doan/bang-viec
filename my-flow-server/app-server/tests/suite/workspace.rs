@@ -1,0 +1,149 @@
+use axum::Router;
+use axum::http::StatusCode;
+use serde_json::Value;
+use serde_json::json;
+
+use crate::common::call;
+use crate::common::memory_file;
+use crate::common::test_router;
+
+const PATH: &str = "/api/workspace";
+
+async fn get(app: &Router) -> (StatusCode, Value) {
+    let (status, _, body) = call(app, "GET", PATH, "", &[]).await;
+    (status, body)
+}
+
+async fn put(app: &Router, body: &Value) -> (StatusCode, Value) {
+    let (status, _, result) = call(
+        app,
+        "PUT",
+        PATH,
+        &body.to_string(),
+        &[("content-type", "application/json")],
+    )
+    .await;
+    (status, result)
+}
+
+fn board_data() -> Value {
+    const TIME: &str = "2026-12-26T14:00:00.000Z";
+    json!({
+        "version": 2, "activeBoardId": "board", "members": [],
+        "boards": [{
+            "id": "board", "title": "Sprint Rust", "description": "", "theme": "neutral",
+            "starred": false, "createdAt": TIME, "updatedAt": TIME, "labels": [],
+            "columns": [
+                {"id": "backlog", "title": "Backlog", "role": "backlog", "wipLimit": null, "cardIds": ["task"]},
+                {"id": "ready", "title": "Ready", "role": "ready", "wipLimit": 3, "cardIds": []}
+            ],
+            "cards": {"task": {
+                "id": "task", "columnId": "backlog", "title": "Vá lỗi", "description": "",
+                "priority": "high", "labelIds": [], "assigneeIds": [], "dueDate": "2027-01-21",
+                "completed": false, "coverColor": null, "checklist": [], "comments": [],
+                "activities": [], "createdAt": TIME, "updatedAt": TIME,
+                "agentStatus": "needs_decision", "currentRunId": "run-1", "workflowId": "wf_bugfix"
+            }}
+        }]
+    })
+}
+
+#[tokio::test]
+async fn workspace_import_move_and_due_date_persist_per_project() {
+    let project = tempfile::tempdir().unwrap();
+    let path = memory_file(project.path());
+    let app = test_router(path.clone(), None);
+    let (status, mut draft) = get(&app).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(draft["revision"], 0);
+    assert!(draft["workspace"].is_null());
+    draft["workspace"] = board_data();
+    draft["writeId"] = json!("import-1");
+    let (status, mut saved) = put(&app, &draft).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["revision"], 1);
+    assert_eq!(saved["writeId"], "import-1");
+    assert_eq!(saved["workspace"], draft["workspace"]);
+
+    let board = &mut saved["workspace"]["boards"][0];
+    board["columns"][0]["cardIds"] = json!([]);
+    board["columns"][1]["cardIds"] = json!(["task"]);
+    board["cards"]["task"]["columnId"] = json!("ready");
+    board["cards"]["task"]["dueDate"] = json!("2027-02-01");
+    saved["writeId"] = json!("move-2");
+    let (status, updated) = put(&app, &saved).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(updated["revision"], 2);
+    assert_eq!(updated["writeId"], "move-2");
+    assert_eq!(updated["workspace"], saved["workspace"]);
+    assert_eq!(get(&test_router(path, None)).await.1, updated);
+    assert!(project.path().join("workspace.json").exists());
+    assert!(!project.path().join("memories.json").exists());
+
+    let other = tempfile::tempdir().unwrap();
+    let other_app = test_router(memory_file(other.path()), None);
+    assert!(get(&other_app).await.1["workspace"].is_null());
+    assert_eq!(put(&other_app, &draft).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn workspace_rejects_invalid_placement_dates_and_competing_writes() {
+    let project = tempfile::tempdir().unwrap();
+    let path = memory_file(project.path());
+    let app = test_router(path.clone(), None);
+    let second_server = test_router(path, None);
+    let mut draft = get(&app).await.1;
+    draft["workspace"] = board_data();
+    let mut invalid = draft.clone();
+    invalid["workspace"]["boards"][0]["columns"][1]["cardIds"] = json!(["task"]);
+    assert_eq!(put(&app, &invalid).await.0, StatusCode::BAD_REQUEST);
+    invalid = draft.clone();
+    invalid["workspace"]["boards"][0]["cards"]["task"]["dueDate"] = json!("2027-02-30");
+    assert_eq!(put(&app, &invalid).await.0, StatusCode::BAD_REQUEST);
+
+    let mut other = draft.clone();
+    other["workspace"]["boards"][0]["title"] = json!("Sprint API");
+    let (first, second) = tokio::join!(put(&app, &draft), put(&second_server, &other));
+    let (accepted, rejected) = if first.0 == StatusCode::OK {
+        (first, second)
+    } else {
+        (second, first)
+    };
+    assert_eq!(accepted.0, StatusCode::OK);
+    assert_eq!(rejected.0, StatusCode::CONFLICT);
+    assert_eq!(get(&app).await.1, accepted.1);
+    assert_eq!(get(&second_server).await.1, accepted.1);
+}
+
+#[tokio::test]
+async fn reload_can_resume_an_acknowledged_write_but_not_another_sessions_revision() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let mut first = get(&app).await.1;
+    first["workspace"] = board_data();
+    first["writeId"] = json!("lost-response");
+    assert_eq!(put(&app, &first).await.0, StatusCode::OK);
+
+    let mut resumed = first.clone();
+    resumed["writeId"] = json!("after-reload");
+    resumed["previousWriteIds"] = json!(["lost-response"]);
+    resumed["workspace"]["boards"][0]["title"] = json!("Bản mới sau reload");
+    let (status, saved) = put(&app, &resumed).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(saved["revision"], 2);
+    assert_eq!(saved["workspace"], resumed["workspace"]);
+    assert_eq!(put(&app, &resumed).await.0, StatusCode::CONFLICT);
+}
+
+#[tokio::test]
+async fn corrupt_workspace_is_not_overwritten_by_a_browser_import() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let mut draft = get(&app).await.1;
+    draft["workspace"] = board_data();
+    let file = project.path().join("workspace.json");
+    std::fs::write(&file, "{ broken").unwrap();
+    assert_eq!(get(&app).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(put(&app, &draft).await.0, StatusCode::INTERNAL_SERVER_ERROR);
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "{ broken");
+}

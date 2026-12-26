@@ -3,40 +3,19 @@ import {
   createListenerMiddleware,
   isAnyOf,
 } from '@reduxjs/toolkit';
-import { saveTheme, saveWorkspace } from '@/lib/storage';
-import workspaceReducer, {
-  addCard,
-  addCardAgentLog,
-  addChecklistItem,
-  addCardWorkflowStep,
-  addColumn,
-  addComment,
-  applyWorkflowToCard,
-  createBoard,
-  createLabel,
-  deleteBoard,
-  deleteCard,
-  deleteColumn,
-  deleteComment,
-  duplicateCard,
-  editBoard,
-  importJiraTickets,
-  moveCard,
-  moveColumn,
-  redo,
-  removeCardWorkflowStep,
-  removeChecklistItem,
-  renameColumn,
-  selectBoard,
-  sortColumn,
-  toggleCardComplete,
-  toggleChecklistItem,
-  toggleStarBoard,
-  undo,
-  updateCard,
-  updateCardWorkflowStep,
-  updateColumnWip,
-} from './workspaceSlice';
+import { saveTheme } from '@/lib/storage';
+import workspaceReducer, { hydrateWorkspace } from './workspaceSlice';
+import workspaceSyncReducer, {
+  loadWorkspaceCache,
+  retryWorkspaceSync,
+  saveWorkspaceCache,
+  saveWorkspaceDraft,
+  startWorkspaceSync,
+  syncWorkspace,
+  useServerWorkspace,
+  workspaceChanged,
+  workspaceVersionChanged,
+} from './workspaceSync';
 import agentReducer, {
   assignAgentToCard,
   moveAgentInQueue,
@@ -67,49 +46,30 @@ import memoryReducer from './memorySlice';
 
 const persistenceMiddleware = createListenerMiddleware();
 
+const workspaceSyncRequested = isAnyOf(startWorkspaceSync, saveWorkspaceDraft, retryWorkspaceSync, useServerWorkspace);
+let workspaceSync = Promise.resolve();
+
 persistenceMiddleware.startListening({
-  matcher: isAnyOf(
-    undo,
-    redo,
-    selectBoard,
-    createBoard,
-    editBoard,
-    toggleStarBoard,
-    deleteBoard,
-    addColumn,
-    renameColumn,
-    updateColumnWip,
-    sortColumn,
-    deleteColumn,
-    moveColumn,
-    addCard,
-    importJiraTickets,
-    updateCard,
-    addCardAgentLog,
-    toggleCardComplete,
-    moveCard,
-    duplicateCard,
-    deleteCard,
-    createLabel,
-    addChecklistItem,
-    toggleChecklistItem,
-    removeChecklistItem,
-    addComment,
-    deleteComment,
-    applyWorkflowToCard,
-    updateCardWorkflowStep,
-    addCardWorkflowStep,
-    removeCardWorkflowStep
+  predicate: (action, current, previous) => workspaceSyncRequested(action) || (
+    (previous as RootState).workspace.hydrated
+    && !hydrateWorkspace.match(action)
+    && workspaceChanged((previous as RootState).workspace, (current as RootState).workspace)
   ),
-  effect: (_action, listenerApi) => {
-    const state = listenerApi.getState() as RootState;
-    if (!state.workspace.hydrated) return;
-    saveWorkspace({
-      version: state.workspace.version,
-      activeBoardId: state.workspace.activeBoardId,
-      boards: state.workspace.boards,
-      members: state.workspace.members,
-    });
+  effect: (action, listenerApi) => {
+    const getState = () => listenerApi.getState() as RootState;
+    if (startWorkspaceSync.match(action)) {
+      if (getState().workspace.hydrated) return;
+      const { workspace, ...version } = loadWorkspaceCache();
+      listenerApi.dispatch(hydrateWorkspace(workspace));
+      listenerApi.dispatch(workspaceVersionChanged(version));
+    }
+    const mode = useServerWorkspace.match(action) ? 'replace'
+      : startWorkspaceSync.match(action) || retryWorkspaceSync.match(action) ? 'load' : 'save';
+    if (mode === 'save') {
+      listenerApi.dispatch(workspaceVersionChanged({ dirty: true }));
+      saveWorkspaceCache(getState());
+    }
+    workspaceSync = workspaceSync.then(() => syncWorkspace(getState, listenerApi.dispatch, mode));
   },
 });
 
@@ -168,6 +128,7 @@ persistenceMiddleware.startListening({
 export const store = configureStore({
   reducer: {
     workspace: workspaceReducer,
+    workspaceSync: workspaceSyncReducer,
     agents: agentReducer,
     workflows: workflowReducer,
     ui: uiReducer,
