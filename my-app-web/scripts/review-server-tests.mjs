@@ -1,74 +1,67 @@
-import { existsSync } from 'node:fs';
 import { readFile } from 'node:fs/promises';
-import { homedir } from 'node:os';
-import { join } from 'node:path';
+import { parseArgs } from 'node:util';
 import { chromium } from 'playwright-core';
+
+import { openBackgroundTab } from './perplexity/chrome.mjs';
+import { askPerplexity } from './perplexity/research.mjs';
 
 const reviewUrl = 'https://www.perplexity.ai/';
 const planUrl = new URL('../../my-flow-server/SERVER-TEST-REVIEW.md', import.meta.url);
-const profileDir = join(homedir(), '.bangviec-perplexity-profile');
-const startMarker = 'BANGVIEC_AUDIT_START';
-const endMarker = 'BANGVIEC_AUDIT_END';
+
+async function readQuestion(source) {
+  if (source !== '-') return readFile(source ?? planUrl, 'utf8');
+  process.stdin.setEncoding('utf8');
+  let question = '';
+  for await (const chunk of process.stdin) question += chunk;
+  return question;
+}
+
+async function connectChrome() {
+  try {
+    return await chromium.connectOverCDP('remote-debugging://chrome', {
+      isLocal: true,
+      noDefaults: true,
+      timeout: 60_000,
+    });
+  } catch (error) {
+    throw new Error(
+      'Không kết nối được Chrome đang chạy. Bật Remote debugging tại chrome://inspect/#remote-debugging rồi chạy lại và chọn Allow khi Chrome hỏi.',
+      { cause: error },
+    );
+  }
+}
 
 async function review() {
-  const login = process.argv.slice(2).includes('--login');
-  const prompt = (await readFile(planUrl, 'utf8')).trim();
-  if (prompt.length === 0) throw new Error('Kịch bản kiểm thử đang trống.');
+  const { values: { input, help } } = parseArgs({
+    options: { input: { type: 'string' }, help: { type: 'boolean' } },
+  });
+  if (help) {
+    console.log('npm run --silent test:server:review -- [--input <file|->]');
+    return;
+  }
 
-  const executablePath = process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH;
-  const context = await chromium.launchPersistentContext(
-    login || existsSync(profileDir) ? profileDir : '',
-    {
-      headless: !login,
-      locale: 'en-US',
-      acceptDownloads: false,
-      ...(executablePath ? { executablePath } : { channel: 'chrome' }),
-    },
-  );
+  const question = (await readQuestion(input)).trim();
+  if (!question) throw new Error('Nội dung cần rà soát đang trống.');
 
+  const browser = await connectChrome();
   try {
-    const page = context.pages()[0] ?? await context.newPage();
-    const response = await page.goto(reviewUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
-    if (!response?.ok() || new URL(page.url()).origin !== new URL(reviewUrl).origin) {
-      throw new Error(`Không truy cập được Perplexity (HTTP ${response?.status() ?? 'không xác định'}).`);
-    }
-
-    if (login) {
-      console.log('Đăng nhập Perplexity rồi đóng cửa sổ này để lưu phiên cho lần chạy nền sau.');
-      await page.waitForEvent('close', { timeout: 0 });
-      return;
-    }
-
-    const composer = page.getByRole('textbox', { name: 'Ask anything…' });
-    await composer.fill(prompt, { timeout: 20_000 });
-    await page.getByRole('button', { name: 'Submit', exact: true }).click({ timeout: 10_000 });
-
-    const result = await page.waitForFunction(({ startMarker, endMarker }) => {
-      const lines = document.body.innerText.split('\n').map((line) => line.trim());
-      const start = lines.indexOf(startMarker);
-      if (start >= 0) {
-        const end = lines.indexOf(endMarker, start + 1);
-        if (end > start + 1) return { answer: lines.slice(start + 1, end).join('\n').trim() };
+    const page = await openBackgroundTab(browser);
+    try {
+      const response = await page.goto(reviewUrl, { waitUntil: 'domcontentloaded', timeout: 30_000 });
+      if (!response?.ok() || new URL(page.url()).origin !== new URL(reviewUrl).origin) {
+        throw new Error(`Không truy cập được Perplexity (HTTP ${response?.status() ?? 'không xác định'}).`);
       }
-
-      const dialog = [...document.querySelectorAll('[role="dialog"]')]
-        .find((element) => element.getClientRects().length && /sign in|log in|create an account/i.test(element.innerText));
-      if (dialog || lines.some((line) => /^(đăng ký và gửi lại yêu cầu|sign up and resubmit|sign in to continue)/i.test(line))) {
-        return { loginRequired: true };
-      }
-      return false;
-    }, { startMarker, endMarker }, { timeout: 90_000 });
-    const output = await result.jsonValue();
-    if (output.loginRequired) {
-      throw new Error('Perplexity yêu cầu đăng nhập. Chạy npm run test:server:review -- --login để tạo phiên riêng.');
+      const result = await askPerplexity(page, question);
+      console.log(JSON.stringify({ ...result, sessionUrl: page.url() }, null, 2));
+    } finally {
+      await page.close();
     }
-    console.log(output.answer);
   } finally {
-    await context.close();
+    await browser.close();
   }
 }
 
 review().catch((error) => {
-  console.error(`Rà soát kiểm thử qua Perplexity thất bại. ${error.message}`);
+  console.error(`Rà soát qua Perplexity thất bại. ${error.message}`);
   process.exitCode = 1;
 });

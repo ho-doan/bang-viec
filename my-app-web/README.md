@@ -99,7 +99,13 @@ cargo test --locked --workspace --manifest-path ../my-flow-server/Cargo.toml
 npm run test:server:review
 ```
 
-Lệnh rà soát dùng Playwright để gửi `../my-flow-server/SERVER-TEST-REVIEW.md` tới Perplexity qua Chrome chạy nền. Có thể chỉ định Chromium bằng `PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH`. Nếu Perplexity yêu cầu đăng nhập, chạy `npm run test:server:review -- --login`, đăng nhập trong cửa sổ Chrome riêng rồi đóng cửa sổ và chạy lại lệnh rà soát. Hồ sơ này được lưu tại `~/.bangviec-perplexity-profile`.
+Lệnh rà soát dùng Node và Playwright để kết nối **Chrome 144+ đang chạy**, dùng phiên Perplexity đã đăng nhập trong Chrome. Bật Remote Debugging tại `chrome://inspect/#remote-debugging` và chọn **Allow** khi Chrome hỏi. Mỗi lần chạy mở một tab nền mới, bật Search, gửi câu hỏi, xuất JSON gồm `answer`, `sources` và `sessionUrl`, rồi đóng tab đó. [Hướng dẫn kết nối Chrome đang chạy](https://developer.chrome.com/docs/devtools/agents/get-started/configuration/#connect-to-an-existing-browser-session).
+
+Mặc định script đọc [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Dùng `--input question.md` để chọn file khác hoặc `--input -` để đọc stdin. Ví dụ lưu kết quả vào file:
+
+```bash
+npm run --silent test:server:review -- --input question.md > review.json
+```
 
 ### Biến môi trường
 
