@@ -1,0 +1,151 @@
+use std::io;
+use std::io::Write;
+use std::sync::Arc;
+use std::sync::Mutex;
+use std::sync::MutexGuard;
+
+use axum::Router;
+use axum::extract::DefaultBodyLimit;
+use axum::extract::Request;
+use axum::extract::State;
+use axum::http::header::AUTHORIZATION;
+use axum::middleware;
+use axum::middleware::Next;
+use axum::response::Response;
+use axum::routing::MethodRouter;
+use axum::routing::get;
+use axum::routing::post;
+use tokio::net::TcpListener;
+use tokio::signal;
+use tower_http::services::ServeDir;
+use tower_http::services::ServeFile;
+use tracing::info;
+use tracing::warn;
+
+use crate::app_server_tracing::trace_request;
+use crate::memory_store::MemoryStore;
+use crate::queue::Queue;
+use crate::request_processors::ApiError;
+use crate::request_processors::memory;
+use crate::request_processors::queue;
+use crate::startup_config::StartupConfig;
+
+#[derive(Clone)]
+pub(crate) struct AppState(Arc<SharedState>);
+
+struct SharedState {
+    queue: Mutex<Queue>,
+    memory: Mutex<MemoryStore>,
+}
+
+impl AppState {
+    pub(crate) fn queue(&self) -> MutexGuard<'_, Queue> {
+        self.0
+            .queue
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+
+    pub(crate) fn memory(&self) -> MutexGuard<'_, MemoryStore> {
+        self.0
+            .memory
+            .lock()
+            .unwrap_or_else(|error| error.into_inner())
+    }
+}
+
+pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
+    let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
+    let state = AppState(Arc::new(SharedState {
+        queue: Mutex::new(Queue::default()),
+        memory: Mutex::new(MemoryStore::load(config.memory_file)),
+    }));
+    let dist = config.dist_dir;
+    let app = api_router(config.token, state)
+        .route_service("/about", ServeFile::new(dist.join("about/index.html")))
+        .fallback_service(ServeDir::new(dist));
+    let addr = listener.local_addr()?;
+    info!(event = "server.listening", %addr);
+    if config.notify_dev_ready {
+        let mut output = io::stdout().lock();
+        writeln!(output, "BANGVIEC_READY={}", addr.port())?;
+        output.flush()?;
+    }
+    axum::serve(listener, app)
+        .with_graceful_shutdown(shutdown_signal())
+        .await
+}
+
+fn api_router(token: Option<String>, state: AppState) -> Router {
+    let mut routes = Router::new();
+    let methods: [(&str, MethodRouter<AppState>); 10] = [
+        ("/api/queue", get(queue::snapshot)),
+        ("/api/queue/claim", post(queue::claim)),
+        ("/api/queue/complete", post(queue::complete)),
+        ("/api/queue/decision", post(queue::decision)),
+        ("/api/queue/ingest", post(queue::ingest)),
+        ("/api/queue/progress", post(queue::progress)),
+        ("/api/queue/step", post(queue::step)),
+        ("/api/queue/stop", get(queue::stop_poll).post(queue::stop)),
+        ("/api/queue/sync", post(queue::sync)),
+        ("/api/memory", get(memory::list).post(memory::upsert)),
+    ];
+    for (path, method) in methods {
+        routes = routes
+            .route(path, method.clone())
+            .route(&format!("{path}/"), method);
+    }
+    routes
+        .layer(DefaultBodyLimit::disable())
+        .layer(middleware::from_fn_with_state(
+            token.map(|token| format!("Bearer {token}")),
+            authorize,
+        ))
+        .layer(middleware::from_fn(trace_request))
+        .with_state(state)
+}
+
+async fn authorize(
+    State(expected): State<Option<String>>,
+    request: Request,
+    next: Next,
+) -> Result<Response, ApiError> {
+    if let Some(expected) = expected
+        && request
+            .headers()
+            .get(AUTHORIZATION)
+            .and_then(|value| value.to_str().ok())
+            != Some(expected.as_str())
+    {
+        return Err(ApiError::unauthorized());
+    }
+    Ok(next.run(request).await)
+}
+
+async fn shutdown_signal() {
+    let interrupt = async {
+        if let Err(error) = signal::ctrl_c().await {
+            warn!(event = "server.signal_failed", %error);
+            std::future::pending::<()>().await;
+        }
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match signal::unix::signal(signal::unix::SignalKind::terminate()) {
+            Ok(mut signal) => {
+                signal.recv().await;
+            }
+            Err(error) => {
+                warn!(event = "server.signal_failed", %error);
+                std::future::pending::<()>().await;
+            }
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+
+    tokio::select! {
+        _ = interrupt => {}
+        _ = terminate => {}
+    }
+}

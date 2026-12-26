@@ -166,10 +166,18 @@ pub struct QueueEvent {
 }
 
 #[derive(Clone, Debug, Serialize)]
-#[serde(tag = "type", rename_all = "snake_case", rename_all_fields = "camelCase")]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
 pub enum QueueEventKind {
-    Ingested { task: Box<IngestedTask> },
-    Claimed { branch: Option<String> },
+    Ingested {
+        task: Box<IngestedTask>,
+    },
+    Claimed {
+        branch: Option<String>,
+    },
     Progress,
     Step {
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -182,7 +190,9 @@ pub enum QueueEventKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         step_evidence: Option<String>,
     },
-    Decision { question: String },
+    Decision {
+        question: String,
+    },
     Stopped {
         summary: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
@@ -192,8 +202,14 @@ pub enum QueueEventKind {
         #[serde(skip_serializing_if = "Option::is_none")]
         evidence: Option<Evidence>,
     },
-    Completed { #[serde(flatten)] result: Completion },
-    Failed { #[serde(flatten)] result: Completion },
+    Completed {
+        #[serde(flatten)]
+        result: Completion,
+    },
+    Failed {
+        #[serde(flatten)]
+        result: Completion,
+    },
 }
 
 #[derive(Clone, Debug, Serialize)]

@@ -28,10 +28,10 @@
 
 ## Công nghệ sử dụng
 
-- **Framework**: Astro 7 (`output: 'server'`, `@astrojs/node`)
+- **Frontend**: Astro 7 xuất HTML tĩnh
+- **Backend**: Rust và Axum trong `../my-flow-server`
 - **UI**: React 19, Tailwind CSS v4, Lucide React
 - **Quản lý state**: Redux Toolkit (`react-redux`)
-- **Ngôn ngữ**: TypeScript
 
 ---
 
@@ -55,10 +55,7 @@
 │   ├── lib/                      # Phân tích độ phức tạp, parser JSON/CSV, storage, date
 │   ├── pages/
 │   │   ├── index.astro           # Trang ứng dụng chính
-│   │   ├── about.astro           # Trang giới thiệu
-│   │   └── api/queue/            # Các endpoint SSR điều phối Agent CLI
-│   ├── server/
-│   │   └── queueStore.ts         # Hàng đợi & event log trên server (in-memory)
+│   │   └── about.astro           # Trang giới thiệu
 │   ├── store/                    # Redux slices (workspace, agents, workflows, ui) & selectors
 │   └── types/                    # Kiểu dữ liệu TypeScript và metadata hiển thị
 ├── .env.example
@@ -70,31 +67,41 @@
 
 ## Cài đặt & chạy dự án
 
+Workspace Rust nằm trong `../my-flow-server`. Crate `app-server` chứa phần khởi động, HTTP transport và các bộ xử lý queue/memory. Crate `app-server-protocol` định nghĩa dữ liệu JSON trả về cho web và worker.
+
 ### Yêu cầu
-- Node.js >= 20 (khuyến nghị bản LTS)
-- npm
+
+- Node.js >= 22.23.4 và npm
+- Rust và Cargo (đã kiểm tra với Cargo 1.97.1)
 
 ### Cài đặt và chạy phát triển
 ```bash
 npm install
 npm run dev
 ```
-Ứng dụng chạy tại `http://localhost:3000`.
+Ứng dụng chạy tại `http://localhost:3000`. Astro chuyển tiếp các yêu cầu `/api/...` sang Axum trên một cổng loopback trống trong chế độ phát triển.
 
 ### Kiểm tra type, build và chạy production
 ```bash
 npm run lint     # tsc --noEmit
-npm run build    # astro build
-npm start        # HOST=0.0.0.0 PORT=3000 node ./dist/server/entry.mjs
+npm run build    # Build web tĩnh và binary Rust release
+npm start        # Axum phục vụ web và API tại cổng 3000
 ```
 
+Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. Memory lưu tại `.bangviec-data/memories.json` và đọc được dữ liệu do server TypeScript đã ghi.
+
 ### Biến môi trường
+
 Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 
 | Biến | Bắt buộc | Mô tả |
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
-| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint `/api/queue/*`. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint queue và memory. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
+| `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
+| `BANGVIEC_DIST_DIR`, `BANGVIEC_MEMORY_FILE` | Không | Chỉ định thư mục web đã build và file memory khi chạy binary. |
+| `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
 
 ---

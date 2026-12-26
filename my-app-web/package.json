@@ -4,16 +4,15 @@
   "version": "0.0.0",
   "type": "module",
   "scripts": {
-    "dev": "astro dev --port 3000 --host 0.0.0.0",
-    "build": "astro build",
-    "start": "HOST=0.0.0.0 PORT=3000 node ./dist/server/entry.mjs",
-    "preview": "astro preview --port 3000 --host 0.0.0.0",
+    "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
+    "build": "astro build && cargo build --manifest-path ../my-flow-server/Cargo.toml --locked --release",
+    "start": "cargo run --manifest-path ../my-flow-server/Cargo.toml --locked --release",
+    "preview": "npm start",
     "clean": "rm -rf dist .astro",
     "lint": "tsc --noEmit",
     "test:e2e": "node scripts/e2e-playwright.mjs"
   },
   "dependencies": {
-    "@astrojs/node": "^11.2.2",
     "@astrojs/react": "^7.1.11",
     "@google/genai": "^2.4.0",
     "@reduxjs/toolkit": "^2.17.0",
