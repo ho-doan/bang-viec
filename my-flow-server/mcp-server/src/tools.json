@@ -224,6 +224,13 @@
                 },
                 "title": {
                   "type": "string"
+                },
+                "previousRunId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Most recent run observed on this card, or null if it has never been observed to run."
                 }
               }
             }
@@ -559,11 +566,14 @@
     "path": "/api/queue/stop",
     "definition": {
       "name": "get_stop_request",
-      "description": "Check whether a task has received a stop request.",
+      "description": "Check whether a task has received a stop request. Include the runId from claim_task to check whether that run was replaced.",
       "inputSchema": {
         "type": "object",
         "properties": {
           "cardId": {
+            "type": "string"
+          },
+          "runId": {
             "type": "string"
           }
         },

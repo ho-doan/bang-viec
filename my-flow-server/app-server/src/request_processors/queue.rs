@@ -166,8 +166,9 @@ pub(crate) async fn stop_poll(
     let query = QueryParams::parse(query);
     let card_id = nonempty(query.get("cardId").trim())
         .ok_or_else(|| ApiError::bad_request("Thiếu cardId"))?;
+    let run_id = nonempty(query.get("runId").trim());
     Ok(Json(
-        json!({ "stop": state.queue().stop_requested(card_id) }),
+        json!({ "stop": state.queue().stop_requested(card_id, run_id) }),
     ))
 }
 
@@ -195,7 +196,8 @@ pub(crate) async fn decision(
     let agent_id = body["agentId"].as_str().map(str::trim).unwrap_or("agent");
     let event = state
         .queue()
-        .ask(card_id, agent_id, body["runId"].as_str(), question);
+        .ask(card_id, agent_id, body["runId"].as_str(), question)
+        .ok_or_else(|| ApiError::not_found("Không tìm thấy lượt chạy đang hoạt động"))?;
     Ok(Json(json!({ "ok": true, "event": event })))
 }
 
@@ -215,16 +217,19 @@ pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): Bridge
         Some("failed") => StepStatus::Failed,
         _ => StepStatus::Done,
     };
-    let event = state.queue().update_step(StepUpdate {
-        card_id,
-        agent_id,
-        run_id: body["runId"].as_str(),
-        step_id,
-        step_index,
-        status,
-        note: body["note"].as_str(),
-        evidence: body["evidence"].as_str(),
-    });
+    let event = state
+        .queue()
+        .update_step(StepUpdate {
+            card_id,
+            agent_id,
+            run_id: body["runId"].as_str(),
+            step_id,
+            step_index,
+            status,
+            note: body["note"].as_str(),
+            evidence: body["evidence"].as_str(),
+        })
+        .ok_or_else(|| ApiError::not_found("Không tìm thấy lượt chạy đang hoạt động"))?;
     Ok(Json(json!({ "ok": true, "event": event })))
 }
 

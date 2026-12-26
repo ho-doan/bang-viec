@@ -166,17 +166,32 @@ async fn old_run_cannot_complete_or_report_progress_after_reclaim() {
     assert_ne!(old["task"]["runId"], new["task"]["runId"]);
     let (_, _, resumed) = call(&app, "GET", "/api/queue/stop?cardId=card", "", &[]).await;
     assert_eq!(resumed["stop"], false);
+    for (claim, expected) in [(&old, true), (&new, false)] {
+        let run_id = claim["task"]["runId"].as_str().unwrap();
+        let (_, _, polled) = call(
+            &app,
+            "GET",
+            &format!("/api/queue/stop?cardId=card&runId={run_id}"),
+            "",
+            &[],
+        )
+        .await;
+        assert_eq!(polled["stop"], expected);
+    }
 
     for (path, agent_id) in [
         ("/api/queue/progress", "codex"),
         ("/api/queue/complete", "codex"),
         ("/api/queue/complete", "claude"),
+        ("/api/queue/decision", "claude"),
+        ("/api/queue/step", "claude"),
     ] {
         let (status, _) = post(
             &app,
             path,
             json!({
                 "cardId":"card", "agentId":agent_id, "runId":old["task"]["runId"], "message":"late",
+                "question":"Stale request", "stepId":"check", "evidence":"Old proof",
             }),
         )
         .await;
@@ -189,4 +204,150 @@ async fn old_run_cannot_complete_or_report_progress_after_reclaim() {
     assert_eq!(snapshot["agentCurrentTask"]["claude"], "card");
     assert_eq!(snapshot["revision"], 5);
     assert_eq!(snapshot["events"][0]["type"], "claimed");
+}
+
+#[tokio::test]
+async fn completion_preserves_a_pending_coordinator_decision() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"card","title":"Needs approval"}]}),
+    )
+    .await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run_id = &claim["task"]["runId"];
+    let (status, _) = post(
+        &app,
+        "/api/queue/decision",
+        json!({"cardId":"card","agentId":"codex","runId":run_id,"question":"Proceed?"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, completion) = post(
+        &app,
+        "/api/queue/complete",
+        json!({
+            "cardId":"card","agentId":"codex","runId":run_id,"outcome":"done",
+            "exitCode":0,"memory":{"lessons":"This is not an approved result"}
+        }),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completion["task"]["status"], "needs_decision");
+    assert_eq!(completion["task"]["decisionQuestion"], "Proceed?");
+    assert!(completion["memory"].is_null());
+    let (_, _, snapshot) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert!(snapshot["agentCurrentTask"]["codex"].is_null());
+    assert_eq!(snapshot["events"][0]["type"], "decision");
+
+    let (status, _) = post(
+        &app,
+        "/api/queue/decision",
+        json!({"cardId":"card","answer":"Proceed","resumeToReady":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, resumed) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    assert_ne!(resumed["task"]["runId"], *run_id);
+    assert_eq!(resumed["task"]["decisionAnswer"], "Proceed");
+}
+
+#[tokio::test]
+async fn completion_retry_preserves_the_first_result() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"card","title":"Submit result"}]}),
+    )
+    .await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run_id = &claim["task"]["runId"];
+    let (_, first) = post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"card","agentId":"codex","runId":run_id,"summary":"Original proof"}),
+    )
+    .await;
+    let (_, _, before) = call(&app, "GET", "/api/queue", "", &[]).await;
+    let (status, repeated) = post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"card","agentId":"codex","runId":run_id,"outcome":"failed","summary":"Late result"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(repeated["task"], first["task"]);
+    let (_, _, after) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(after, before);
+}
+
+#[tokio::test]
+async fn a_new_run_starts_with_its_own_evidence() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let task = json!({"cardId":"card","title":"Revise result","taskBranch":"task/result"});
+    post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    let (_, first) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    post(
+        &app,
+        "/api/queue/complete",
+        json!({
+            "cardId":"card","agentId":"codex","runId":first["task"]["runId"],"summary":"First attempt",
+            "branch":"task/old-result","exitCode":0,
+            "evidence":{"prUrl":"https://example.com/pr/1","diffSummary":"First attempt"}
+        }),
+    )
+    .await;
+
+    post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    let (_, second) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let active = &second["task"];
+    for field in ["evidence", "summary", "exitCode", "finishedAt"] {
+        assert!(active[field].is_null(), "old {field} in the new run");
+    }
+    assert_eq!(active["branch"], "task/result");
+    let (_, completed) = post(
+        &app,
+        "/api/queue/complete",
+        json!({
+            "cardId":"card","agentId":"codex","runId":active["runId"],
+            "evidence":{"testLog":"Second attempt"}
+        }),
+    )
+    .await;
+    assert_eq!(
+        completed["task"]["evidence"],
+        json!({"prUrl":"","diffSummary":"","testLog":"Second attempt"})
+    );
+}
+
+#[tokio::test]
+async fn a_stale_ready_snapshot_cannot_requeue_a_stopped_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let mut task = json!({"cardId":"card","title":"Stop and retry","previousRunId":null});
+    post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run_id = &claim["task"]["runId"];
+    post(&app, "/api/queue/stop", json!({"cardId":"card"})).await;
+
+    let (_, stale) = post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    assert_eq!(stale["tasks"][0]["status"], "stopped");
+    let (status, completed) = post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"card","agentId":"codex","runId":run_id}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(completed["task"]["status"], "stopped");
+
+    task["previousRunId"] = run_id.clone();
+    let (_, retry) = post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    assert_eq!(retry["tasks"][0]["status"], "ready");
 }

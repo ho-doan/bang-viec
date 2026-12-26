@@ -238,7 +238,9 @@ fn decision_without_resume_waits_and_resuming_creates_a_new_run() {
     let mut queue = Queue::default();
     queue.sync(&[json!({"cardId": "task", "title": "Decision"})], &[], 0.0);
     let first = queue.claim("codex", &[], &[]).unwrap();
-    let asked = queue.ask("task", "codex", first.run_id.as_deref(), " Use option A? ");
+    let asked = queue
+        .ask("task", "codex", first.run_id.as_deref(), " Use option A? ")
+        .unwrap();
     assert!(
         matches!(&asked.kind, QueueEventKind::Decision { question } if question == "Use option A?")
     );
@@ -300,16 +302,22 @@ fn workflow_step_id_wins_over_index_and_invalid_indices_do_not_update_steps() {
         note: Some(" proof "),
         evidence: None,
     };
-    let selected = queue.update_step(update(Some("check"), Some(0.into()), StepStatus::Done));
+    let selected = queue
+        .update_step(update(Some("check"), Some(0.into()), StepStatus::Done))
+        .unwrap();
     assert!(selected.message.contains("Check"));
     for invalid in [json!(-1), json!(0.5), json!(10)] {
-        queue.update_step(update(
-            None,
-            serde_json::from_value(invalid).unwrap(),
-            StepStatus::Failed,
-        ));
+        queue
+            .update_step(update(
+                None,
+                serde_json::from_value(invalid).unwrap(),
+                StepStatus::Failed,
+            ))
+            .unwrap();
     }
-    let fallback = queue.update_step(update(Some("missing"), Some(0.into()), StepStatus::Running));
+    let fallback = queue
+        .update_step(update(Some("missing"), Some(0.into()), StepStatus::Running))
+        .unwrap();
     assert!(fallback.message.contains("Build"));
     let snapshot = queue.snapshot(0.0);
     let steps = snapshot.tasks[0].steps.as_ref().unwrap();

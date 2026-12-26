@@ -110,7 +110,8 @@ async function loadAgentProfile() {
 
 function buildPrompt(task, memories = []) {
   const header = task.ticketKey ? `[${task.ticketKey}] ${task.title}` : task.title;
-  const parts = [`${header}\n(taskId: ${task.taskId || task.cardId} | runId: ${task.runId || 'n/a'})`];
+  const taskId = task.taskId || task.cardId;
+  const parts = [`${header}\n(taskId: ${taskId} | runId: ${task.runId || 'n/a'})`];
 
   if (Array.isArray(memories) && memories.length > 0) {
     const memLines = memories.map(
@@ -145,7 +146,7 @@ function buildPrompt(task, memories = []) {
     if (perm.askBeforeDeploy) ask.push('deploy');
     if (ask.length > 0) {
       parts.push(
-        `Phân quyền Agent: PHẢI HỎI trước khi thực hiện: ${ask.join(', ')}. Gọi POST ${baseUrl}/api/queue/decision với {"cardId":"${task.cardId}","agentId":"${agentId}","runId":"${task.runId || ''}","question":"..."} khi cần người điều phối quyết định.`
+        `Phân quyền Agent: PHẢI HỎI trước khi thực hiện: ${ask.join(', ')}. Gọi POST ${baseUrl}/api/queue/decision với {"cardId":"${task.cardId}","agentId":"${agentId}","runId":"${task.runId || ''}","question":"..."} khi cần người điều phối quyết định. Kết thúc lượt sau khi gửi câu hỏi và chờ người điều phối đưa thẻ về Ready.`
       );
     }
   }
@@ -163,8 +164,19 @@ function buildPrompt(task, memories = []) {
     );
   }
 
+  const memory = {
+    taskId,
+    title: task.title,
+    runId: task.runId ?? null,
+    agentId,
+    approach: 'Cách thực hiện',
+    decisionCriteria: 'Tiêu chí đã kiểm chứng',
+    flowBefore: 'Trước thay đổi',
+    flowAfter: 'Sau thay đổi',
+    lessons: 'Bài học',
+  };
   parts.push(
-    `Thực hiện đúng nhánh riêng, tôn trọng quyền hạn và khi hoàn tất hãy gửi kèm bằng chứng và đối tượng memory { approach, decisionCriteria, flowBefore, flowAfter, lessons } qua POST ${baseUrl}/api/memory.`
+    `Thực hiện đúng nhánh riêng và tôn trọng quyền hạn. Khi đã hoàn tất, gửi ghi chú qua POST ${baseUrl}/api/memory với JSON theo mẫu, điền nội dung thực tế và bằng chứng nếu có:\n${JSON.stringify(memory)}`
   );
   return parts.join('\n\n').trim();
 }
@@ -186,10 +198,12 @@ async function fetchRelevantMemories(task) {
   }
 }
 
-async function checkShouldStop(cardId) {
+async function checkShouldStop(cardId, runId) {
   try {
     const traceId = createTraceId();
-    const res = await fetch(`${baseUrl}/api/queue/stop?cardId=${encodeURIComponent(cardId)}`, {
+    const query = new URLSearchParams({ cardId });
+    if (runId) query.set('runId', runId);
+    const res = await fetch(`${baseUrl}/api/queue/stop?${query}`, {
       headers: { ...baseHeaders, 'x-trace-id': traceId },
     });
     if (!res.ok) return false;
@@ -224,8 +238,8 @@ async function runCli(task, factory, model) {
 
     const stopPollTimer = setInterval(async () => {
       if (stoppedReason) return;
-      if (await checkShouldStop(task.cardId)) {
-        stoppedReason = 'Đã dừng theo yêu cầu từ bảng điều phối.';
+      if (await checkShouldStop(task.cardId, task.runId)) {
+        stoppedReason = 'Đã dừng vì bảng điều phối yêu cầu dừng hoặc lượt chạy đã được thay thế.';
         child.kill('SIGTERM');
       }
     }, 2500);
@@ -257,14 +271,15 @@ async function runCli(task, factory, model) {
       cleanup();
       resolve({ exitCode: 1, summary: `Không thể chạy ${cmd}: ${err.message}`, testLog: '' });
     });
-    child.on('close', (code) => {
+    child.on('close', (code, signal) => {
       cleanup();
       const summary =
         stoppedReason ||
+        (signal && `Tiến trình ${cmd} bị dừng bởi tín hiệu ${signal}.`) ||
         outputTail.split('\n').filter(Boolean).slice(-3).join(' · ').slice(0, 400) ||
-        `Tiến trình ${cmd} kết thúc với mã ${code ?? 0}.`;
+        `Tiến trình ${cmd} kết thúc với mã ${code ?? 'không xác định'}.`;
       resolve({
-        exitCode: stoppedReason ? 130 : code ?? 0,
+        exitCode: stoppedReason ? 130 : code ?? 1,
         summary,
         testLog: outputTail.slice(-800),
       });
@@ -312,7 +327,7 @@ async function loop() {
         });
         const result = await runCli(task, factory, model);
         const doneTraceId = createTraceId();
-        await postJson(
+        const completion = await postJson(
           '/api/queue/complete',
           {
             cardId: task.cardId,
@@ -333,6 +348,7 @@ async function loop() {
           taskId: task.taskId || task.cardId,
           runId: task.runId,
           exitCode: result.exitCode,
+          status: completion.task?.status,
         });
       }
     } catch (err) {

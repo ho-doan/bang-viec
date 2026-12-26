@@ -367,6 +367,7 @@ function KanbanWorkspaceInner() {
       if (!board || !card || !agent) return false;
 
       const runId = overrideRunId || createRunId();
+      const replacesRun = Boolean(card.currentRunId && card.currentRunId !== runId);
       const now = new Date().toISOString();
       const runningCol = board.columns.find((c) => c.role === 'running');
       dispatch(assignAgentToCard({ agentId, cardId }));
@@ -390,6 +391,7 @@ function KanbanWorkspaceInner() {
             assignedAgentId: agentId,
             agentStatus: 'running',
             agentSummary: null,
+            ...(replacesRun ? { agentBranch: null, evidence: undefined } : {}),
             currentRunId: runId,
             runStartedAt: now,
             decisionQuestion: null,
@@ -495,6 +497,7 @@ function KanbanWorkspaceInner() {
               .map((c) => ({
                 cardId: c.id,
                 boardId: board.id,
+                previousRunId: c.currentRunId ?? null,
                 ticketKey: c.ticketKey ?? null,
                 title: c.title,
                 description: c.description,

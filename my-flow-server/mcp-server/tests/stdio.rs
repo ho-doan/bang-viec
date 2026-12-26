@@ -145,6 +145,15 @@ async fn rust_mcp_tools_use_the_live_authenticated_api() {
     assert_eq!(task["title"], "MCP fixture");
     let progress = stdio.tool("report_progress", json!({"cardId":task["cardId"], "runId":task["runId"], "agentId":"codex", "message":"test"})).await;
     assert_eq!(progress["isError"], false);
+    for (run_id, expected) in [(&task["runId"], false), (&json!("older-run"), true)] {
+        let stopped = stdio
+            .tool(
+                "get_stop_request",
+                json!({"cardId":task["cardId"],"runId":run_id}),
+            )
+            .await;
+        assert_eq!(stopped["structuredContent"]["stop"], expected);
+    }
 
     let note = stdio
         .tool(

@@ -144,6 +144,11 @@ impl Queue {
         task.stop_requested = Some(false);
         task.assigned_agent_id = Some(agent_id.clone());
         task.started_at = Some(now());
+        task.finished_at = None;
+        task.exit_code = None;
+        task.summary = None;
+        task.evidence = None;
+        task.branch = task.details.task_branch.clone();
         task.last_log = Some(format!(
             "Agent {agent_id} đã nhận việc ({run_id}) và bắt đầu xử lý."
         ));
@@ -180,10 +185,7 @@ impl Queue {
     ) -> Option<QueueTask> {
         let task = self.tasks.get_mut(&truncate(card_id, 120))?;
         let agent_id = truncate(agent_id, 64);
-        if task.status != TaskStatus::Running
-            || task.assigned_agent_id.as_deref() != Some(&agent_id)
-            || !run_matches(task, run_id)
-        {
+        if !active_run_matches(task, &agent_id, run_id) {
             return None;
         }
         let message = truncate(message.trim(), 1000);
@@ -201,7 +203,7 @@ impl Queue {
         Some(task)
     }
 
-    pub(crate) fn complete<T>(
+    pub(crate) fn complete<T: Default>(
         &mut self,
         input: CompleteTask<'_>,
         before_commit: impl FnOnce(&QueueTask) -> std::io::Result<T>,
@@ -211,13 +213,28 @@ impl Queue {
         };
         let mut task = stored_task.clone();
         let agent_id = truncate(input.agent_id.trim(), 64);
-        if task
-            .assigned_agent_id
-            .as_deref()
-            .is_some_and(|assigned| assigned != agent_id)
-            || !run_matches(&task, input.run_id)
+        if task.assigned_agent_id.as_deref() != Some(&agent_id) || !run_matches(&task, input.run_id)
         {
             return Ok(None);
+        }
+        match task.status {
+            TaskStatus::Ready => return Ok(None),
+            TaskStatus::NeedsDecision => {
+                if self
+                    .agent_current_task
+                    .get(&agent_id)
+                    .and_then(Option::as_deref)
+                    == Some(&task.card_id)
+                {
+                    self.release_agent(&agent_id, &task.card_id);
+                    self.revision += 1;
+                }
+                return Ok(Some((task, T::default())));
+            }
+            TaskStatus::Review | TaskStatus::Failed | TaskStatus::Stopped => {
+                return Ok(Some((task, T::default())));
+            }
+            TaskStatus::Running => {}
         }
         let summary = trimmed(input.summary, 1500);
         let branch = trimmed(input.branch, 200).or_else(|| task.details.task_branch.clone());
@@ -340,11 +357,16 @@ impl Queue {
         task
     }
 
-    pub(crate) fn stop_requested(&self, card_id: &str) -> bool {
-        self.tasks
-            .get(&truncate(card_id, 120))
-            .and_then(|task| task.stop_requested)
-            .unwrap_or(false)
+    pub(crate) fn stop_requested(&self, card_id: &str, run_id: Option<&str>) -> bool {
+        let task = self.tasks.get(&truncate(card_id, 120));
+        if let Some(run_id) = run_id {
+            return task.is_none_or(|task| {
+                task.run_id.as_deref() != Some(run_id)
+                    || task.status == TaskStatus::Ready
+                    || task.stop_requested == Some(true)
+            });
+        }
+        task.is_some_and(|task| task.stop_requested == Some(true))
     }
 
     pub(crate) fn ask(
@@ -353,11 +375,17 @@ impl Queue {
         agent_id: &str,
         run_id: Option<&str>,
         question: &str,
-    ) -> QueueEvent {
+    ) -> Option<QueueEvent> {
         let card_id = truncate(card_id.trim(), 120);
         let agent_id = truncate(agent_id.trim(), 64);
         let question = truncate(question.trim(), 1200);
         let mut task = self.tasks.get_mut(&card_id);
+        if let Some(run_id) = run_id.and_then(nonempty) {
+            let active = task.as_deref()?;
+            if !active_run_matches(active, &agent_id, Some(run_id)) {
+                return None;
+            }
+        }
         if let Some(task) = task.as_deref_mut() {
             task.status = TaskStatus::NeedsDecision;
             task.decision_question = Some(Some(question.clone()));
@@ -373,7 +401,7 @@ impl Queue {
         );
         self.record(event.clone());
         warn!(event = "task.decision_asked", taskId = %event.task_id, agentId = %agent_id, runId = ?event.run_id);
-        event
+        Some(event)
     }
 
     pub(crate) fn answer(
@@ -396,9 +424,16 @@ impl Queue {
         Some(task.clone())
     }
 
-    pub(crate) fn update_step(&mut self, input: StepUpdate<'_>) -> QueueEvent {
+    pub(crate) fn update_step(&mut self, input: StepUpdate<'_>) -> Option<QueueEvent> {
         let card_id = truncate(input.card_id.trim(), 120);
         let agent_id = truncate(input.agent_id.trim(), 64);
+        let mut task = self.tasks.get_mut(&card_id);
+        if let Some(run_id) = input.run_id.and_then(nonempty) {
+            let active = task.as_deref()?;
+            if !active_run_matches(active, &agent_id, Some(run_id)) {
+                return None;
+            }
+        }
         let note = input
             .note
             .and_then(nonempty)
@@ -422,7 +457,6 @@ impl Queue {
                         + 1.0
                 )
             });
-        let mut task = self.tasks.get_mut(&card_id);
         if let Some(task) = task.as_deref_mut()
             && let Some(steps) = task.steps.as_mut()
         {
@@ -478,7 +512,7 @@ impl Queue {
         );
         self.record(event.clone());
         info!(event = "task.step_updated", taskId = %event.task_id, agentId = %agent_id, runId = ?event.run_id, stepStatus = input.status.as_str());
-        event
+        Some(event)
     }
 
     fn release_agent(&mut self, agent_id: &str, card_id: &str) {
@@ -531,11 +565,16 @@ fn queue_event(
     }
 }
 
+fn active_run_matches(task: &QueueTask, agent_id: &str, run_id: Option<&str>) -> bool {
+    task.status == TaskStatus::Running
+        && task.assigned_agent_id.as_deref() == Some(agent_id)
+        && run_matches(task, run_id)
+}
+
 fn run_matches(task: &QueueTask, run_id: Option<&str>) -> bool {
-    match (task.run_id.as_deref(), run_id.and_then(nonempty)) {
-        (Some(active), Some(incoming)) => active == incoming,
-        _ => true,
-    }
+    run_id
+        .and_then(nonempty)
+        .is_none_or(|incoming| task.run_id.as_deref() == Some(incoming))
 }
 
 fn trimmed(value: Option<&str>, limit: usize) -> Option<String> {

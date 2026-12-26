@@ -81,6 +81,13 @@ impl Queue {
                         task.steps = Some(steps);
                     }
                 } else {
+                    // The workspace may still show Ready while a newer run is ending.
+                    if item
+                        .get("previousRunId")
+                        .is_some_and(|run| run.as_str() != task.run_id.as_deref())
+                    {
+                        continue;
+                    }
                     task.status = TaskStatus::Ready;
                     task.stop_requested = Some(false);
                     task.assigned_agent_id = None;

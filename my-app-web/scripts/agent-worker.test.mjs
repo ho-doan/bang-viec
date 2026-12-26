@@ -10,12 +10,16 @@ import { fileURLToPath } from 'node:url';
 
 const workerPath = fileURLToPath(new URL('./agent-worker.mjs', import.meta.url));
 
-for (const [id, binary, expectedFlags] of [
+for (const [id, binary, expectedFlags, signal] of [
   ['codex', 'codex', ['exec', '--model', 'gpt-6-luna', '--']],
   ['kiro', 'kiro-cli', ['chat', '--no-interactive']],
   ['cursor', 'cursor-agent', ['-p']],
+  ['kiro', 'kiro-cli', ['chat', '--no-interactive'], 'SIGTERM'],
 ]) {
-  test(`worker uses project settings when running ${id}`, { timeout: 12000 }, async () => {
+  const name = signal
+    ? `worker reports a failed run when ${id} exits on ${signal}`
+    : `worker uses project settings when running ${id}`;
+  test(name, { timeout: 12000 }, async () => {
     const directory = await mkdtemp(join(tmpdir(), 'bangviec-worker-'));
     const argsFile = join(directory, 'arguments.json');
     await writeFile(join(directory, binary), `#!/usr/bin/env node
@@ -24,6 +28,8 @@ const args = process.argv.slice(2);
 if (!args.includes('--version')) {
   writeFileSync(process.env.BANGVIEC_TEST_ARGS, JSON.stringify(args));
   console.log('worker test completed');
+  const signal = ${JSON.stringify(signal ?? null)};
+  if (signal) process.kill(process.pid, signal);
 }
 `, { mode: 0o755 });
 
@@ -77,7 +83,15 @@ if (!args.includes('--version')) {
       const args = JSON.parse(await readFile(argsFile, 'utf8'));
       assert.deepEqual(args.slice(0, -1), expectedFlags);
       assert(args.at(-1).includes('Kiểm tra adapter CLI'));
-      assert.equal(outcome.outcome, 'done');
+      const { taskId, title, runId, agentId } = JSON.parse(args.at(-1).split('\n').at(-1));
+      assert.deepEqual({ taskId, title, runId, agentId }, {
+        taskId: 'demo',
+        title: 'Kiểm tra adapter CLI',
+        runId: 'run-test',
+        agentId: id,
+      });
+      assert.equal(outcome.outcome, signal ? 'failed' : 'done');
+      if (signal) assert.match(outcome.summary, new RegExp(signal));
       assert.equal(outcome.runId, 'run-test');
     } finally {
       clearTimeout(timer);

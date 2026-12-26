@@ -115,7 +115,7 @@ async function run() {
   page.on('console', (msg) => {
     if (msg.type() === 'error') {
       const text = msg.text();
-      if (!text.includes('favicon') && !text.includes('WebSocket')) {
+      if (!msg.location().url.endsWith('/favicon.ico') && !text.includes('WebSocket')) {
         consoleErrors.push(text);
       }
     }

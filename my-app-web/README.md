@@ -249,12 +249,13 @@ export AGENT_BRIDGE_TOKEN="your-secret-token"
 | Method | Endpoint | Chức năng |
 | --- | --- | --- |
 | `GET` | `/api/queue` | Lấy snapshot trạng thái hàng đợi, task và sự kiện gần nhất. |
-| `POST` | `/api/queue/sync` | Đồng bộ danh sách thẻ ở cột `Ready` từ giao diện lên server và nhận các sự kiện mới từ Agent. |
+| `POST` | `/api/queue/sync` | Đồng bộ danh sách thẻ `Ready` và nhận sự kiện mới. Gửi `previousRunId` của thẻ (hoặc `null` nếu chưa thấy lượt chạy) để chỉ đưa lượt đã biết trở lại hàng đợi. |
 | `POST` | `/api/queue/ingest` | Cho phép AI Agent bên ngoài nạp task mới vào cột `backlog` hoặc `ready`. |
 | `POST` | `/api/queue/claim` | Agent nhận task tiếp theo phù hợp nhất (theo `preferredComplexities`, `preferredLabels`, sau đó FIFO). |
 | `POST` | `/api/queue/progress` | Agent gửi log tiến độ thực thi. |
 | `POST` | `/api/queue/step` | Agent cập nhật trạng thái checkbox của một bước trong quy trình. |
-| `POST` | `/api/queue/complete` | Agent báo hoàn tất (`done` → `review`) hoặc lỗi (`failed` → trả về `ready`), đồng thời tự xếp lại cuối hàng đợi FIFO. |
+| `GET` | `/api/queue/stop?cardId=…&runId=…` | Worker kiểm tra yêu cầu dừng của lượt đã nhận. Lượt đã bị thay thế cũng nhận `stop: true`. |
+| `POST` | `/api/queue/complete` | Agent gửi kết quả cùng `runId`. Lượt thành công sang Chờ duyệt, lượt lỗi chờ thử lại. Nếu đang Cần quyết định, thẻ tiếp tục chờ câu trả lời. Gửi lại kết quả của cùng lượt giữ nguyên kết quả đã nhận. |
 
 ### Ví dụ nạp task từ Agent bên ngoài
 ```bash
