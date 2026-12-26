@@ -60,6 +60,7 @@ import workflowReducer, {
   updateWorkflowStep,
 } from './workflowSlice';
 import uiReducer, { setTheme, toggleTheme } from './uiSlice';
+import memoryReducer from './memorySlice';
 
 const persistenceMiddleware = createListenerMiddleware();
 
@@ -157,6 +158,7 @@ export const store = configureStore({
     agents: agentReducer,
     workflows: workflowReducer,
     ui: uiReducer,
+    memory: memoryReducer,
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware().prepend(persistenceMiddleware.middleware),

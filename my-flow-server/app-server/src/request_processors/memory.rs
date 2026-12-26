@@ -54,6 +54,7 @@ pub(crate) async fn upsert(
         MemoryInput {
             id: string(&body["id"]),
             task_id: task_id.into(),
+            if_missing: body["ifMissing"].as_bool().unwrap_or_default(),
             run_id: string(&body["runId"]),
             ticket_key: string(&body["ticketKey"]),
             title: title.into(),

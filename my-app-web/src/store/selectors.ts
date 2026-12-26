@@ -1,5 +1,6 @@
 import { createSelector } from '@reduxjs/toolkit';
 import { getDueStatus, isDueWithinDays } from '@/lib/date';
+import type { Board, TaskMemory } from '@/types/kanban';
 import type { RootState } from './index';
 
 export const selectBoards = (state: RootState) => state.workspace.boards;
@@ -161,21 +162,48 @@ export const selectBoardToDelete = createSelector(
   (boards, id) => (id ? boards.find((b) => b.id === id) || null : null)
 );
 
-export const selectMemories = createSelector([selectBoards], (boards) =>
-  boards
-    .flatMap((board) =>
-      Object.values(board.cards)
-        .filter((card) => Boolean(card.memory))
-        .map((card) => ({
-          memory: card.memory!,
-          boardId: board.id,
-          boardTitle: board.title,
-        }))
-    )
-    .sort((a, b) =>
-      (b.memory.updatedAt || b.memory.approvedAt).localeCompare(
-        a.memory.updatedAt || a.memory.approvedAt
-      )
-    )
-);
+interface MemoryItemRow {
+  memory: TaskMemory;
+  boardId: string | null;
+  boardTitle: string;
+}
 
+function memoryDate(memory: TaskMemory) {
+  return memory.updatedAt || memory.approvedAt;
+}
+
+export const selectMemoryStatus = (state: RootState) => state.memory.status;
+
+export const selectMemories = createSelector(
+  [selectBoards, (state: RootState) => state.memory.records],
+  (boards, serverMemories) => {
+    const rows = new Map<string, MemoryItemRow>();
+    const boardByCard = new Map<string, Board>();
+    for (const board of boards) {
+      for (const card of Object.values(board.cards)) {
+        boardByCard.set(card.id, board);
+        if (!card.memory) continue;
+
+        const { memory } = card;
+        const previous = rows.get(memory.taskId);
+        if (!previous || memoryDate(memory) > memoryDate(previous.memory)) {
+          rows.set(memory.taskId, { memory, boardId: board.id, boardTitle: board.title });
+        }
+      }
+    }
+    for (const memory of serverMemories) {
+      const local = rows.get(memory.taskId);
+      if (local && memoryDate(local.memory) > memoryDate(memory)) continue;
+
+      const board = boardByCard.get(memory.taskId);
+      rows.set(memory.taskId, {
+        memory,
+        boardId: local?.boardId ?? board?.id ?? null,
+        boardTitle: local?.boardTitle ?? board?.title ?? 'Bộ nhớ dự án',
+      });
+    }
+    return Array.from(rows.values()).sort((a, b) =>
+      memoryDate(b.memory).localeCompare(memoryDate(a.memory))
+    );
+  }
+);

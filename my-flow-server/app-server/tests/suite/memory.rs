@@ -132,3 +132,41 @@ async fn concurrent_upserts_preserve_unrelated_notes_and_merge_distinct_fields()
     assert_eq!(merged["flowBefore"], "before");
     assert_eq!(merged["flowAfter"], "after");
 }
+
+#[tokio::test]
+async fn browser_seeding_does_not_replace_a_memory_already_saved_by_the_api() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let (status, original) = post(
+        &app,
+        "/api/memory",
+        json!({"taskId":"shared-card","title":"Server version","lessons":"Preserve this update"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+
+    let (status, seeded) = post(
+        &app,
+        "/api/memory",
+        json!({"taskId":"shared-card","title":"Old browser version","ifMissing":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(seeded["memory"], original["memory"]);
+
+    let (status, _) = post(
+        &app,
+        "/api/memory",
+        json!({"taskId":"browser-only","title":"Seeded from workspace","ifMissing":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, body) = call(&app, "GET", "/api/memory", "", &[]).await;
+    assert_eq!(body["memories"].as_array().unwrap().len(), 2);
+    assert!(
+        body["memories"]
+            .as_array()
+            .unwrap()
+            .contains(&original["memory"])
+    );
+}

@@ -126,7 +126,6 @@ import {
   selectHasActiveFilters,
   selectIssueTasks,
   selectMembers,
-  selectMemories,
   selectNeedsDecisionTasks,
   selectNotifications,
   selectReadyTasks,
@@ -220,7 +219,6 @@ function KanbanWorkspaceInner() {
   const issueTasks = useAppSelector(selectIssueTasks);
   const notifications = useAppSelector(selectNotifications);
   const unreadNotificationCount = useAppSelector(selectUnreadNotificationCount);
-  const memories = useAppSelector(selectMemories);
 
   const sidebarOpen = useAppSelector((s) => s.ui.sidebarOpen);
   const theme = useAppSelector((s) => s.ui.theme);
@@ -319,7 +317,7 @@ function KanbanWorkspaceInner() {
           void fetch('/api/memory', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json', 'x-trace-id': createClientTraceId() },
-            body: JSON.stringify(c.memory),
+            body: JSON.stringify({ ...c.memory, ifMissing: true }),
           }).catch(() => {});
         }
       }
@@ -1626,7 +1624,6 @@ function KanbanWorkspaceInner() {
 
         {viewMode === 'memory' && (
           <MemoryView
-            memories={memories}
             onOpenCard={(boardId, cardId) => {
               if (boardId !== activeBoard.id) {
                 dispatch(selectBoard(boardId));

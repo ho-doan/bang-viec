@@ -40,6 +40,7 @@ struct MemoryFile<'a> {
 pub(crate) struct MemoryInput {
     pub(crate) id: Option<String>,
     pub(crate) task_id: String,
+    pub(crate) if_missing: bool,
     pub(crate) run_id: Option<String>,
     pub(crate) ticket_key: Option<String>,
     pub(crate) title: String,
@@ -153,9 +154,16 @@ impl MemoryStore {
 
     pub(crate) fn upsert(&mut self, input: MemoryInput) -> io::Result<TaskMemory> {
         self.ensure_loaded()?;
-        let now = now();
         let task_id = truncate(input.task_id.trim(), 120);
-        let existing = self.records.get(&task_id).cloned().unwrap_or_default();
+        let existing = self.records.get(&task_id);
+        // Opening an older browser workspace can seed missing notes without reverting server edits.
+        if input.if_missing
+            && let Some(existing) = existing
+        {
+            return Ok(existing.clone());
+        }
+        let existing = existing.cloned().unwrap_or_default();
+        let now = now();
         let default_id = format!("mem_{task_id}");
         let id = input
             .id

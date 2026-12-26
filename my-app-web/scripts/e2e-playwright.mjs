@@ -866,7 +866,7 @@ async function run() {
     await closeCardModal(page);
   });
 
-  await step('48. /api/memory GET/POST filtering (q, repo, label, limit) & 400 validation', async () => {
+  await step('48. Memory API filtering, validation & API-only records appear in MemoryView', async () => {
     const customId = `mem_api_${testRunTag}`;
     const postOk = await apiJson('/api/memory', {
       method: 'POST',
@@ -882,6 +882,18 @@ async function run() {
       }),
     });
     assert(postOk.status === 200 && postOk.json?.ok === true, 'POST /api/memory failed');
+
+    await page.getByRole('button', { name: 'Tải lại bộ nhớ', exact: true }).click();
+    const apiMemory = page.locator('article').filter({
+      has: page.getByRole('heading', { name: 'API Memory Filter Check', exact: true }),
+    });
+    await apiMemory.waitFor();
+    assert((await apiMemory.count()) === 1, 'MemoryView should render the server record once');
+    assert((await apiMemory.getByRole('button', { name: 'Mở thẻ' }).count()) === 0, 'API-only memory has no card');
+    const linkedMemory = page.locator('article').filter({
+      has: page.getByRole('heading', { name: createdTaskTitle, exact: true }),
+    });
+    assert((await linkedMemory.count()) === 1, 'Server copy should merge with the existing Redux card memory');
 
     const byQ = await apiJson('/api/memory?q=Indexed%20lookup&limit=1');
     assert(byQ.ok && byQ.json.memories.length === 1 && byQ.json.memories[0].taskId === customId, 'q+limit filter failed');

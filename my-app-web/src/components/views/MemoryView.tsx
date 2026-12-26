@@ -1,4 +1,4 @@
-import { useMemo, useState } from 'react';
+import { useEffect, useMemo, useState } from 'react';
 import {
   ArrowRight,
   BookOpen,
@@ -6,28 +6,35 @@ import {
   Copy,
   Download,
   ExternalLink,
+  RefreshCw,
   Search,
 } from 'lucide-react';
 import type { TaskMemory } from '@/types/kanban';
 import { downloadMemoryMarkdown, formatMemoryMarkdown } from '@/lib/memory';
 
-export interface MemoryItemRow {
-  memory: TaskMemory;
-  boardId: string;
-  boardTitle: string;
-}
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { fetchProjectMemories } from '@/store/memorySlice';
+import { selectMemories, selectMemoryStatus } from '@/store/selectors';
 
 interface MemoryViewProps {
-  memories: MemoryItemRow[];
   onOpenCard: (boardId: string, cardId: string) => void;
   onCopyNotice: (msg: string) => void;
 }
 
-export function MemoryView({ memories, onOpenCard, onCopyNotice }: MemoryViewProps) {
+export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
+  const dispatch = useAppDispatch();
+  const memories = useAppSelector(selectMemories);
+  const status = useAppSelector(selectMemoryStatus);
+  const loading = status === 'idle' || status === 'loading';
   const [query, setQuery] = useState('');
   const [repoFilter, setRepoFilter] = useState('all');
   const [labelFilter, setLabelFilter] = useState('all');
   const [copiedId, setCopiedId] = useState<string | null>(null);
+
+  useEffect(() => {
+    const request = dispatch(fetchProjectMemories());
+    return () => request.abort();
+  }, [dispatch]);
 
   const repos = useMemo(() => {
     const set = new Set<string>();
@@ -126,6 +133,16 @@ export function MemoryView({ memories, onOpenCard, onCopyNotice }: MemoryViewPro
             />
           </div>
 
+          <button
+            type="button"
+            disabled={loading}
+            onClick={() => void dispatch(fetchProjectMemories())}
+            className="inline-flex h-9 items-center gap-1.5 rounded-lg border border-slate-200 dark:border-slate-700 px-3 text-[12.5px] text-slate-700 dark:text-slate-200 disabled:opacity-60"
+          >
+            <RefreshCw className="size-3.5" aria-hidden />
+            {loading ? 'Đang tải bộ nhớ…' : 'Tải lại bộ nhớ'}
+          </button>
+
           {repos.length > 0 && (
             <select
               value={repoFilter}
@@ -159,18 +176,22 @@ export function MemoryView({ memories, onOpenCard, onCopyNotice }: MemoryViewPro
           )}
         </div>
 
+        {status === 'failed' && (
+          <p role="alert" className="text-[13px] text-red-700 dark:text-red-300">Không tải được bộ nhớ từ server.</p>
+        )}
+
         {filtered.length === 0 ? (
           <div className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl px-6 py-10 text-center space-y-2">
             <BookOpen className="w-6 h-6 text-slate-400 mx-auto" />
             <p className="text-[13.5px] font-medium text-slate-700 dark:text-slate-200">
-              Chưa có bản ghi phù hợp.
+              {loading ? 'Đang đọc bản ghi dự án…' : 'Chưa có bản ghi phù hợp.'}
             </p>
           </div>
         ) : (
           <div className="space-y-4">
             {filtered.map(({ memory, boardId, boardTitle }) => (
               <article
-                key={memory.id}
+                key={memory.taskId}
                 className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
@@ -202,13 +223,15 @@ export function MemoryView({ memories, onOpenCard, onCopyNotice }: MemoryViewPro
                   </div>
 
                   <div className="flex items-center gap-1.5 shrink-0">
-                    <button
-                      type="button"
-                      onClick={() => onOpenCard(boardId, memory.taskId)}
-                      className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
-                    >
-                      Mở thẻ
-                    </button>
+                    {boardId && (
+                      <button
+                        type="button"
+                        onClick={() => onOpenCard(boardId, memory.taskId)}
+                        className="h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 text-[12px] text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 whitespace-nowrap"
+                      >
+                        Mở thẻ
+                      </button>
+                    )}
                     <button
                       type="button"
                       onClick={() => handleCopy(memory)}
