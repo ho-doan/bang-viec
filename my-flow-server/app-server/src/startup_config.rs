@@ -1,3 +1,5 @@
+mod project_storage;
+
 use std::env;
 use std::io;
 use std::path::PathBuf;
@@ -42,9 +44,20 @@ impl StartupConfig {
             dist_dir: setting("BANGVIEC_DIST_DIR")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("dist")),
-            memory_file: setting("BANGVIEC_MEMORY_FILE")
-                .map(PathBuf::from)
-                .unwrap_or_else(|| web_dir.join(".bangviec-data").join("memories.json")),
+            memory_file: match setting("BANGVIEC_MEMORY_FILE").filter(|value| !value.is_empty()) {
+                Some(path) => PathBuf::from(path),
+                None => project_storage::memory_file(
+                    &web_dir,
+                    setting("BANGVIEC_PROJECT_ROOT")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                        .as_deref(),
+                    setting("BANGVIEC_HOME")
+                        .filter(|value| !value.is_empty())
+                        .map(PathBuf::from)
+                        .as_deref(),
+                )?,
+            },
             review_worker: setting("BANGVIEC_REVIEW_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),

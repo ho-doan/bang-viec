@@ -88,7 +88,7 @@ npm run build    # Build web tĩnh và binary Rust release
 npm start        # Axum phục vụ web và API tại cổng 3000
 ```
 
-Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. Memory lưu tại `.bangviec-data/memories.json` và đọc được dữ liệu do server TypeScript đã ghi.
+Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
 ### Rà soát kiểm thử với Perplexity
 
@@ -112,7 +112,10 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint queue và memory. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
 | `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
-| `BANGVIEC_DIST_DIR`, `BANGVIEC_MEMORY_FILE` | Không | Chỉ định thư mục web đã build và file memory khi chạy binary. |
+| `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |
+| `BANGVIEC_HOME` | Không | Thư mục dữ liệu BảngViệc, mặc định `~/.bangviec`. |
+| `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho memory. Mặc định server suy ra từ workspace hiện tại. |
+| `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. Có thể dùng khi di chuyển workspace và muốn tiếp tục dùng file cũ. |
 | `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
 
