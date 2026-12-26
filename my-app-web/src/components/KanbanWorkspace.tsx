@@ -1,0 +1,1789 @@
+import { useCallback, useEffect, useRef } from 'react';
+import { Provider } from 'react-redux';
+import type {
+  AgentCliKey,
+  AppNotification,
+  BoardTheme,
+  Card,
+  CliAgent,
+  Complexity,
+  Label,
+  TaskEvidence,
+  TaskMemory,
+  WorkflowStepStatus,
+} from '@/types/kanban';
+import { BOARD_THEMES } from '@/types/kanban';
+import { instantiateWorkflowSteps } from '@/data/workflows';
+import { pickBestAgentByComplexity } from '@/lib/complexity';
+import { createMemoryFromCard } from '@/lib/memory';
+import { createRunId } from '@/lib/taskMeta';
+import { createClientTraceId, traceClient } from '@/lib/debugLog';
+import type { ParsedJiraTicket } from '@/lib/jiraParser';
+import {
+  createId,
+  exportWorkspaceJSON,
+  loadTheme,
+  loadWorkspace,
+  saveWorkspace,
+  validateImportedWorkspace,
+} from '@/lib/storage';
+import { store } from '@/store';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import {
+  addCard,
+  addCardAgentLog,
+  addCardWorkflowStep,
+  addChecklistItem,
+  addColumn,
+  addComment,
+  applyWorkflowToCard,
+  createBoard,
+  createLabel,
+  deleteBoard,
+  deleteCard,
+  deleteColumn,
+  deleteComment,
+  duplicateCard,
+  editBoard,
+  hydrateWorkspace,
+  importJiraTickets,
+  moveCard,
+  moveColumn,
+  redo,
+  removeCardWorkflowStep,
+  removeChecklistItem,
+  renameColumn,
+  selectBoard,
+  sortColumn,
+  toggleCardComplete,
+  toggleChecklistItem,
+  toggleStarBoard,
+  undo,
+  updateCard,
+  updateCardWorkflowStep,
+  updateColumnWip,
+} from '@/store/workspaceSlice';
+import {
+  assignAgentToCard,
+  hydrateAgents,
+  loadAgentState,
+  moveAgentInQueue,
+  releaseAgentAndRequeue,
+  setAutoDispatch,
+  setBridgeStatus,
+  toggleAgentComplexityLevel,
+  toggleAgentPaused,
+  toggleAgentPreferredLabel,
+  updateAgentCommand,
+} from '@/store/agentSlice';
+import {
+  addWorkflowStep,
+  createWorkflow,
+  deleteWorkflow,
+  hydrateWorkflows,
+  loadWorkflowState,
+  moveWorkflowStep,
+  removeWorkflowStep,
+  resetDefaultWorkflows,
+  updateWorkflowStep,
+} from '@/store/workflowSlice';
+import {
+  addNotification,
+  clearNotifications,
+  hydrateNotifications,
+  markAllNotificationsRead,
+  markNotificationRead,
+  resetFilters,
+  setActiveCardId,
+  setBoardModal,
+  setConfirmDeleteBoardId,
+  setDueFilter,
+  setJiraModalOpen,
+  setSearchQuery,
+  setSidebarOpen,
+  setTheme,
+  setToast,
+  setViewMode,
+  toggleAssigneeFilter,
+  toggleLabelFilter,
+  togglePriorityFilter,
+  toggleSidebar,
+  toggleTheme,
+} from '@/store/uiSlice';
+import {
+  selectActiveBoard,
+  selectActiveCard,
+  selectActiveFilterCount,
+  selectAgentQueueOrder,
+  selectAgents,
+  selectAutoDispatch,
+  selectBoards,
+  selectBoardStats,
+  selectBoardToDelete,
+  selectCanRedo,
+  selectCanUndo,
+  selectFilters,
+  selectHasActiveFilters,
+  selectIssueTasks,
+  selectMembers,
+  selectMemories,
+  selectNeedsDecisionTasks,
+  selectNotifications,
+  selectReadyTasks,
+  selectReviewTasks,
+  selectRunningTasks,
+  selectUnreadNotificationCount,
+  selectVisibleCardIds,
+  selectWorkflows,
+} from '@/store/selectors';
+import { ConfirmDialog, Toast } from './shared';
+import { Sidebar, WorkspaceHeader, WorkspaceToolbar } from './layout';
+import { BoardView } from './board';
+import { CalendarView, ListView, MemoryView, OverviewView } from './views';
+import { AgentPoolView } from './agents';
+import { WorkflowCanvasView } from './workflows';
+import { CardModal } from './card';
+import { BoardModal, JiraImportModal } from './modals';
+
+interface BridgeEvent {
+  id: string;
+  cardId: string;
+  taskId?: string;
+  runId?: string | null;
+  agentId: string;
+  type:
+    | 'ingested'
+    | 'claimed'
+    | 'progress'
+    | 'step'
+    | 'decision'
+    | 'stopped'
+    | 'completed'
+    | 'failed';
+  message: string;
+  branch?: string | null;
+  summary?: string | null;
+  question?: string | null;
+  evidence?: Partial<TaskEvidence>;
+  stepId?: string;
+  stepIndex?: number;
+  stepStatus?: WorkflowStepStatus;
+  stepNote?: string;
+  stepEvidence?: string;
+  task?: {
+    ticketKey: string | null;
+    title: string;
+    description: string;
+    repoUrl?: string | null;
+    baseBranch?: string | null;
+    taskBranch?: string | null;
+    acceptanceCriteria?: string;
+    labels: string[];
+    priority: 'low' | 'medium' | 'high' | 'urgent';
+    complexity?: Complexity;
+    source: string;
+    externalUrl: string | null;
+    targetRole: 'backlog' | 'ready';
+  };
+  createdAt: string;
+}
+
+function isKnownAgentId(id: string, agents: CliAgent[]): id is AgentCliKey {
+  return agents.some((a) => a.id === id);
+}
+
+function KanbanWorkspaceInner() {
+  const dispatch = useAppDispatch();
+
+  const workspace = useAppSelector((s) => s.workspace);
+  const boards = useAppSelector(selectBoards);
+  const members = useAppSelector(selectMembers);
+  const activeBoard = useAppSelector(selectActiveBoard);
+  const visibleCardIds = useAppSelector(selectVisibleCardIds);
+  const hasActiveFilters = useAppSelector(selectHasActiveFilters);
+  const activeFilterCount = useAppSelector(selectActiveFilterCount);
+  const boardStats = useAppSelector(selectBoardStats);
+  const activeCard = useAppSelector(selectActiveCard);
+  const boardToDelete = useAppSelector(selectBoardToDelete);
+  const canUndo = useAppSelector(selectCanUndo);
+  const canRedo = useAppSelector(selectCanRedo);
+
+  const agents = useAppSelector(selectAgents);
+  const workflows = useAppSelector(selectWorkflows);
+  const queueOrder = useAppSelector(selectAgentQueueOrder);
+  const autoDispatch = useAppSelector(selectAutoDispatch);
+  const bridgeConnected = useAppSelector((s) => s.agents.bridgeConnected);
+  const readyTasks = useAppSelector(selectReadyTasks);
+  const runningTasks = useAppSelector(selectRunningTasks);
+  const needsDecisionTasks = useAppSelector(selectNeedsDecisionTasks);
+  const reviewTasks = useAppSelector(selectReviewTasks);
+  const issueTasks = useAppSelector(selectIssueTasks);
+  const notifications = useAppSelector(selectNotifications);
+  const unreadNotificationCount = useAppSelector(selectUnreadNotificationCount);
+  const memories = useAppSelector(selectMemories);
+
+  const sidebarOpen = useAppSelector((s) => s.ui.sidebarOpen);
+  const theme = useAppSelector((s) => s.ui.theme);
+  const viewMode = useAppSelector((s) => s.ui.viewMode);
+  const filters = useAppSelector(selectFilters);
+  const boardModal = useAppSelector((s) => s.ui.boardModal);
+  const jiraModalOpen = useAppSelector((s) => s.ui.jiraModalOpen);
+  const toast = useAppSelector((s) => s.ui.toast);
+
+  const searchInputRef = useRef<HTMLInputElement>(null);
+  const toastTimerRef = useRef<number | null>(null);
+  const processedEventIdsRef = useRef<Set<string>>(new Set());
+
+  const showToast = useCallback(
+    (msg: string) => {
+      dispatch(setToast(msg));
+      if (toastTimerRef.current) window.clearTimeout(toastTimerRef.current);
+      toastTimerRef.current = window.setTimeout(() => dispatch(setToast(null)), 2800);
+    },
+    [dispatch]
+  );
+
+  const pushCardNotification = useCallback(
+    (card: Card, kind: AppNotification['kind'], message: string) => {
+      dispatch(
+        addNotification({
+          id: createId('ntf'),
+          cardId: card.id,
+          ticketKey: card.ticketKey ?? null,
+          title: card.title,
+          message,
+          kind,
+          read: false,
+          createdAt: new Date().toISOString(),
+        })
+      );
+    },
+    [dispatch]
+  );
+
+  useEffect(() => {
+    const loaded = loadWorkspace();
+    dispatch(hydrateWorkspace(loaded));
+    dispatch(hydrateAgents(loadAgentState()));
+    dispatch(hydrateWorkflows(loadWorkflowState()));
+    dispatch(setTheme(loadTheme()));
+
+    const active =
+      loaded.boards.find((b) => b.id === loaded.activeBoardId) || loaded.boards[0];
+    if (active) {
+      const initialAlerts: AppNotification[] = [];
+      for (const c of Object.values(active.cards)) {
+        if (c.completed) continue;
+        if (c.agentStatus === 'needs_decision') {
+          initialAlerts.push({
+            id: createId('ntf'),
+            cardId: c.id,
+            ticketKey: c.ticketKey ?? null,
+            title: c.title,
+            message: c.decisionQuestion || 'Agent đang chờ bạn quyết định.',
+            kind: 'decision',
+            read: false,
+            createdAt: c.updatedAt,
+          });
+        } else if (c.agentStatus === 'review') {
+          initialAlerts.push({
+            id: createId('ntf'),
+            cardId: c.id,
+            ticketKey: c.ticketKey ?? null,
+            title: c.title,
+            message: c.agentSummary || 'Đã nộp kết quả, chờ bạn duyệt.',
+            kind: 'review',
+            read: false,
+            createdAt: c.updatedAt,
+          });
+        } else if (c.agentStatus === 'failed' || c.agentStatus === 'stopped') {
+          initialAlerts.push({
+            id: createId('ntf'),
+            cardId: c.id,
+            ticketKey: c.ticketKey ?? null,
+            title: c.title,
+            message: c.agentSummary || 'Tác vụ gặp lỗi hoặc đã bị dừng.',
+            kind: c.agentStatus === 'stopped' ? 'stopped' : 'error',
+            read: false,
+            createdAt: c.updatedAt,
+          });
+        }
+      }
+      dispatch(hydrateNotifications(initialAlerts));
+    }
+
+    // Seed any existing card memories into the server memory store so CLI workers can query them
+    for (const b of loaded.boards) {
+      for (const c of Object.values(b.cards)) {
+        if (c.memory) {
+          void fetch('/api/memory', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json', 'x-trace-id': createClientTraceId() },
+            body: JSON.stringify(c.memory),
+          }).catch(() => {});
+        }
+      }
+    }
+
+    const syncSidebarViewport = () => {
+      if (window.innerWidth < 1024) {
+        dispatch(setSidebarOpen(false));
+      }
+    };
+    syncSidebarViewport();
+    window.addEventListener('resize', syncSidebarViewport);
+    return () => window.removeEventListener('resize', syncSidebarViewport);
+  }, [dispatch]);
+
+  const currentMemberId = members[0]?.id || 'm_ha';
+
+  const getCurrentBoard = () => {
+    const s = store.getState();
+    return s.workspace.boards.find((b) => b.id === s.workspace.activeBoardId) || s.workspace.boards[0];
+  };
+
+  const dispatchCardToAgent = useCallback(
+    (
+      cardId: string,
+      agentId: AgentCliKey,
+      reasonPrefix?: string,
+      overrideRunId?: string | null
+    ) => {
+      const state = store.getState();
+      const board =
+        state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
+        state.workspace.boards[0];
+      const card = board?.cards[cardId];
+      const agent = state.agents.agents.find((a) => a.id === agentId);
+      if (!board || !card || !agent) return false;
+
+      const runId = overrideRunId || createRunId();
+      const now = new Date().toISOString();
+      const runningCol = board.columns.find((c) => c.role === 'running');
+      dispatch(assignAgentToCard({ agentId, cardId }));
+
+      if (runningCol && card.columnId !== runningCol.id) {
+        dispatch(
+          moveCard({
+            cardId,
+            fromColumnId: card.columnId,
+            toColumnId: runningCol.id,
+            targetIndex: 0,
+            skipHistory: true,
+          })
+        );
+      }
+
+      dispatch(
+        updateCard({
+          cardId,
+          patch: {
+            assignedAgentId: agentId,
+            agentStatus: 'running',
+            agentSummary: null,
+            currentRunId: runId,
+            runStartedAt: now,
+            decisionQuestion: null,
+          },
+        })
+      );
+
+      const label = card.ticketKey ? `${card.ticketKey} · ${card.title}` : card.title;
+      dispatch(
+        addCardAgentLog({
+          cardId,
+          runId,
+          status: 'running',
+          text: `${reasonPrefix ? `${reasonPrefix} ` : ''}${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.`,
+        })
+      );
+      showToast(`${agent.name} đã nhận việc "${label}" (${runId}).`);
+      return true;
+    },
+    [dispatch, showToast]
+  );
+
+  const tryAutoDispatchForCard = useCallback(
+    (cardId: string) => {
+      const state = store.getState();
+      if (!state.agents.autoDispatch) return false;
+      const board =
+        state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
+        state.workspace.boards[0];
+      const card = board?.cards[cardId];
+      if (!board || !card) return false;
+
+      const best = pickBestAgentByComplexity(
+        card,
+        board,
+        state.agents.agents,
+        state.agents.queueOrder
+      );
+      if (!best) return false;
+      return dispatchCardToAgent(cardId, best.id, 'Tự động điều phối:');
+    },
+    [dispatchCardToAgent]
+  );
+
+  const tryAutoDispatchNextReady = useCallback(() => {
+    const state = store.getState();
+    if (!state.agents.autoDispatch) return false;
+    const board =
+      state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
+      state.workspace.boards[0];
+    const readyCol = board?.columns.find((c) => c.role === 'ready');
+    if (!board || !readyCol || readyCol.cardIds.length === 0) return false;
+
+    for (const cid of readyCol.cardIds) {
+      const card = board.cards[cid];
+      if (
+        !card ||
+        card.completed ||
+        card.agentStatus === 'failed' ||
+        card.agentStatus === 'stopped' ||
+        card.agentStatus === 'needs_decision'
+      ) {
+        continue;
+      }
+      const best = pickBestAgentByComplexity(
+        card,
+        board,
+        state.agents.agents,
+        state.agents.queueOrder
+      );
+      if (best) {
+        return dispatchCardToAgent(cid, best.id, 'Nhận việc kế tiếp từ hàng đợi:');
+      }
+    }
+    return false;
+  }, [dispatchCardToAgent]);
+
+  const syncWithBridge = useCallback(
+    async (manual = false) => {
+      try {
+        const state = store.getState();
+        const board =
+          state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
+          state.workspace.boards[0];
+        if (!board) return;
+
+        const readyCol = board.columns.find((c) => c.role === 'ready');
+        const labelMap = new Map(board.labels.map((l) => [l.id, l.name]));
+        const readyPayload = readyCol
+          ? readyCol.cardIds
+              .map((id) => board.cards[id])
+              .filter(
+                (c): c is Card =>
+                  Boolean(
+                    c &&
+                      !c.completed &&
+                      c.agentStatus !== 'failed' &&
+                      c.agentStatus !== 'stopped' &&
+                      c.agentStatus !== 'needs_decision'
+                  )
+              )
+              .map((c) => ({
+                cardId: c.id,
+                boardId: board.id,
+                ticketKey: c.ticketKey ?? null,
+                title: c.title,
+                description: c.description,
+                repoUrl: c.repoUrl ?? null,
+                baseBranch: c.baseBranch ?? 'main',
+                taskBranch: c.taskBranch ?? null,
+                acceptanceCriteria: c.acceptanceCriteria ?? '',
+                labels: c.labelIds
+                  .map((lid) => labelMap.get(lid))
+                  .filter((n): n is string => Boolean(n)),
+                priority: c.priority,
+                complexity: c.complexity ?? 'medium',
+                workflowId: c.workflowId ?? null,
+                guardrails: c.guardrails,
+                permissions: c.permissions,
+                decisionAnswer: c.decisionAnswer ?? null,
+                revisionFeedback: c.revisionFeedback ?? null,
+                steps: (c.workflowSteps ?? []).map((st) => ({
+                  id: st.id,
+                  title: st.title,
+                  stage: st.stage,
+                  tool: st.tool,
+                  doneGate: st.doneGate,
+                  status: st.status,
+                  note: st.note,
+                  evidence: st.evidence,
+                })),
+                queuedAt: c.updatedAt,
+              }))
+          : [];
+
+        const traceId = createClientTraceId();
+        const res = await fetch('/api/queue/sync', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
+          body: JSON.stringify({
+            tasks: readyPayload,
+            agentIds: state.agents.agents.map((a) => a.id),
+            sinceRevision: state.agents.bridgeRevision,
+          }),
+        });
+        const resTraceId = res.headers.get('x-trace-id') || traceId;
+        if (!res.ok) {
+          traceClient('bridge.sync.failed', { traceId: resTraceId, detail: { status: res.status } }, 'warn');
+          dispatch(setBridgeStatus({ connected: false }));
+          if (manual) showToast('Không thể đồng bộ với API /api/queue/sync.');
+          return;
+        }
+        const data = await res.json();
+        dispatch(setBridgeStatus({ connected: true, revision: data?.revision }));
+        if (manual || (Array.isArray(data?.events) && data.events.length > 0)) {
+          traceClient('bridge.sync.ok', {
+            traceId: resTraceId,
+            detail: {
+              readyCount: readyPayload.length,
+              revision: data?.revision,
+              eventCount: Array.isArray(data?.events) ? data.events.length : 0,
+            },
+          });
+        }
+
+        // Apply new events emitted by external local CLI workers in chronological order
+        const events = Array.isArray(data?.events)
+          ? ([...(data.events as BridgeEvent[])].reverse())
+          : [];
+
+        let appliedCount = 0;
+        for (const ev of events) {
+          if (!ev?.id || processedEventIdsRef.current.has(ev.id)) continue;
+          processedEventIdsRef.current.add(ev.id);
+
+          const latest = store.getState();
+          const curBoard =
+            latest.workspace.boards.find((b) => b.id === latest.workspace.activeBoardId) ||
+            latest.workspace.boards[0];
+          const card = curBoard?.cards[ev.cardId];
+          if (!curBoard) continue;
+          if (ev.type === 'ingested' && ev.task) {
+            const targetCol =
+              curBoard.columns.find((c) => c.role === ev.task!.targetRole) ||
+              curBoard.columns.find((c) => c.role === 'backlog') ||
+              curBoard.columns[0];
+            if (targetCol && !curBoard.cards[ev.cardId]) {
+              dispatch(
+                importJiraTickets({
+                  targetColumnId: targetCol.id,
+                  sourceAgent: ev.agentId,
+                  tickets: [
+                    {
+                      cardId: ev.cardId,
+                      ticketKey: ev.task.ticketKey,
+                      title: ev.task.title,
+                      description: ev.task.externalUrl
+                        ? `${ev.task.description}\n\nNguồn: ${ev.task.externalUrl}`.trim()
+                        : ev.task.description,
+                      repoUrl: ev.task.repoUrl ?? null,
+                      baseBranch: ev.task.baseBranch ?? 'main',
+                      taskBranch: ev.task.taskBranch ?? null,
+                      acceptanceCriteria: ev.task.acceptanceCriteria ?? '',
+                      labels: ev.task.labels,
+                      priority: ev.task.priority,
+                      complexity: ev.task.complexity,
+                      source: 'agent',
+                    },
+                  ],
+                })
+              );
+              if (targetCol.role === 'ready') {
+                tryAutoDispatchForCard(ev.cardId);
+              }
+              appliedCount += 1;
+            }
+            continue;
+          }
+
+          if (!card) continue;
+
+          const validAgentId = isKnownAgentId(ev.agentId, latest.agents.agents)
+            ? ev.agentId
+            : null;
+          const agentName =
+            latest.agents.agents.find((a) => a.id === ev.agentId)?.name || ev.agentId;
+
+          if (ev.type === 'claimed') {
+            if (validAgentId) {
+              dispatchCardToAgent(ev.cardId, validAgentId, 'Worker CLI:', ev.runId);
+            }
+            appliedCount += 1;
+          } else if (ev.type === 'progress') {
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'running',
+                text: `${agentName}: ${ev.message}`,
+              })
+            );
+            appliedCount += 1;
+          } else if (ev.type === 'step') {
+            dispatch(
+              updateCardWorkflowStep({
+                cardId: ev.cardId,
+                stepId: ev.stepId,
+                stepIndex: ev.stepIndex,
+                status: ev.stepStatus,
+                note: ev.stepNote,
+                evidence: ev.stepEvidence,
+                updatedBy: agentName,
+              })
+            );
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'running',
+                text: `${agentName}: ${ev.message}`,
+              })
+            );
+            appliedCount += 1;
+          } else if (ev.type === 'decision') {
+            const q = ev.question || ev.message;
+            dispatch(
+              updateCard({
+                cardId: ev.cardId,
+                patch: {
+                  agentStatus: 'needs_decision',
+                  decisionQuestion: q,
+                },
+              })
+            );
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'needs_decision',
+                text: `${agentName} cần quyết định: ${q}`,
+              })
+            );
+            pushCardNotification(card, 'decision', q);
+            appliedCount += 1;
+          } else if (ev.type === 'stopped') {
+            const msg = ev.summary || ev.message || 'Đã dừng giữa chừng.';
+            dispatch(
+              updateCard({
+                cardId: ev.cardId,
+                patch: {
+                  agentStatus: 'stopped',
+                  agentSummary: msg,
+                },
+              })
+            );
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'stopped',
+                text: msg,
+              })
+            );
+            if (validAgentId) {
+              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
+            }
+            pushCardNotification(card, 'stopped', msg);
+            appliedCount += 1;
+          } else if (ev.type === 'completed') {
+            const reviewCol =
+              curBoard.columns.find((c) => c.role === 'review') ||
+              curBoard.columns.find((c) => c.role === 'done');
+            if (reviewCol && card.columnId !== reviewCol.id) {
+              dispatch(
+                moveCard({
+                  cardId: ev.cardId,
+                  fromColumnId: card.columnId,
+                  toColumnId: reviewCol.id,
+                  targetIndex: 0,
+                  skipHistory: true,
+                })
+              );
+            }
+            const nextEvidence = {
+              prUrl: ev.evidence?.prUrl || card.evidence?.prUrl || '',
+              diffSummary: ev.evidence?.diffSummary || card.evidence?.diffSummary || '',
+              testLog: ev.evidence?.testLog || card.evidence?.testLog || '',
+            };
+            dispatch(
+              updateCard({
+                cardId: ev.cardId,
+                patch: {
+                  agentStatus: 'review',
+                  agentSummary: ev.summary || ev.message,
+                  agentBranch: ev.branch ?? card.agentBranch ?? null,
+                  evidence: nextEvidence,
+                },
+              })
+            );
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'review',
+                text: `${agentName}: ${ev.summary || ev.message}`,
+              })
+            );
+            if (validAgentId) {
+              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: true }));
+            }
+            pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
+            appliedCount += 1;
+          } else if (ev.type === 'failed') {
+            const readyDest = curBoard.columns.find((c) => c.role === 'ready');
+            if (readyDest && card.columnId !== readyDest.id) {
+              dispatch(
+                moveCard({
+                  cardId: ev.cardId,
+                  fromColumnId: card.columnId,
+                  toColumnId: readyDest.id,
+                  targetIndex: readyDest.cardIds.length,
+                  skipHistory: true,
+                })
+              );
+            }
+            const nextRetry = (card.guardrails?.retryCount ?? 0) + 1;
+            dispatch(
+              updateCard({
+                cardId: ev.cardId,
+                patch: {
+                  agentStatus: 'failed',
+                  assignedAgentId: null,
+                  agentSummary: ev.summary || ev.message,
+                  guardrails: {
+                    timeoutMinutes: card.guardrails?.timeoutMinutes ?? 30,
+                    maxCostUsd: card.guardrails?.maxCostUsd ?? 2,
+                    maxRetries: card.guardrails?.maxRetries ?? 2,
+                    retryCount: nextRetry,
+                  },
+                },
+              })
+            );
+            dispatch(
+              addCardAgentLog({
+                cardId: ev.cardId,
+                runId: ev.runId ?? card.currentRunId ?? null,
+                status: 'failed',
+                text: `${agentName}: ${ev.summary || ev.message}`,
+              })
+            );
+            if (validAgentId) {
+              dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
+            }
+            pushCardNotification(card, 'error', ev.summary || ev.message);
+            appliedCount += 1;
+          }
+        }
+
+        if (manual) {
+          showToast(
+            appliedCount > 0
+              ? `Đã đồng bộ ${appliedCount} cập nhật mới từ Agent CLI.`
+              : 'Đã đồng bộ hàng đợi với API /api/queue.'
+          );
+        }
+      } catch {
+        dispatch(setBridgeStatus({ connected: false }));
+        if (manual) showToast('Không thể kết nối tới API server.');
+      }
+    },
+    [dispatch, dispatchCardToAgent, pushCardNotification, showToast]
+  );
+
+  // Poll lightly so tasks pushed by external AI agents or CLI worker updates appear live
+  useEffect(() => {
+    void syncWithBridge(false);
+    const id = window.setInterval(() => {
+      void syncWithBridge(false);
+    }, 6000);
+    return () => window.clearInterval(id);
+  }, [syncWithBridge]);
+
+  const handleOpenNewCardModal = (dueDate: string | null = null) => {
+    const firstCol = activeBoard.columns[0];
+    if (!firstCol) {
+      showToast('Hãy tạo ít nhất một danh sách trước.');
+      return;
+    }
+    const id = createId('t');
+    dispatch(
+      addCard({
+        id,
+        columnId: firstCol.id,
+        title: 'Công việc mới',
+        priority: 'medium',
+        dueDate,
+      })
+    );
+    dispatch(setActiveCardId(id));
+  };
+
+  const handleMoveCard = (
+    cardId: string,
+    fromColumnId: string,
+    toColumnId: string,
+    targetIndex: number
+  ) => {
+    const board = getCurrentBoard();
+    const destCol = board?.columns.find((c) => c.id === toColumnId);
+    const prevCard = board?.cards[cardId];
+    if (!board || !destCol || !prevCard) return;
+
+    const prevAgentId =
+      prevCard.assignedAgentId && isKnownAgentId(prevCard.assignedAgentId, store.getState().agents.agents)
+        ? prevCard.assignedAgentId
+        : null;
+
+    dispatch(moveCard({ cardId, fromColumnId, toColumnId, targetIndex }));
+
+    if (fromColumnId !== toColumnId && destCol.role === 'ready') {
+      if (prevAgentId && prevCard.agentStatus === 'running') {
+        dispatch(releaseAgentAndRequeue({ agentId: prevAgentId, completed: false }));
+      }
+      const dispatched = tryAutoDispatchForCard(cardId);
+      if (!dispatched) {
+        showToast('Đã đưa thẻ vào Ready chờ Agent CLI tiếp theo.');
+      }
+      void syncWithBridge(false);
+    } else if (
+      fromColumnId !== toColumnId &&
+      prevCard.agentStatus === 'running' &&
+      prevAgentId &&
+      (destCol.role === 'review' || destCol.role === 'done' || destCol.role === 'backlog')
+    ) {
+      dispatch(
+        releaseAgentAndRequeue({
+          agentId: prevAgentId,
+          completed: destCol.role === 'review' || destCol.role === 'done',
+        })
+      );
+      if (destCol.role === 'review' || destCol.role === 'done') {
+        dispatch(updateCard({ cardId, patch: { agentStatus: 'review' } }));
+        tryAutoDispatchNextReady();
+      }
+      void syncWithBridge(false);
+    }
+  };
+
+  const handleMoveCardToColumn = (cardId: string, toColumnId: string) => {
+    const card = activeBoard.cards[cardId];
+    if (!card || card.columnId === toColumnId) return;
+    const destCol = activeBoard.columns.find((c) => c.id === toColumnId);
+    if (!destCol) return;
+    handleMoveCard(cardId, card.columnId, toColumnId, destCol.cardIds.length);
+  };
+
+  const handleSendToReady = (cardId: string) => {
+    const readyCol = activeBoard.columns.find((c) => c.role === 'ready');
+    if (!readyCol) {
+      showToast('Chưa có cột vai trò Ready trên bảng này.');
+      return;
+    }
+    const card = activeBoard.cards[cardId];
+    if (!card) return;
+    if (card.columnId === readyCol.id) {
+      if (!tryAutoDispatchForCard(cardId)) {
+        showToast('Hiện không có Agent CLI rảnh trong hàng đợi.');
+      }
+      return;
+    }
+    handleMoveCard(cardId, card.columnId, readyCol.id, readyCol.cardIds.length);
+  };
+
+  const handleCompleteAgentTask = (
+    cardId: string,
+    agentId: AgentCliKey,
+    outcome: 'done' | 'failed',
+    summary?: string
+  ) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    const agent = store.getState().agents.agents.find((a) => a.id === agentId);
+    if (!board || !card) return;
+
+    const agentName = agent?.name || agentId;
+
+    if (outcome === 'done') {
+      const targetCol =
+        board.columns.find((c) => c.role === 'review') ||
+        board.columns.find((c) => c.role === 'done');
+      if (targetCol && card.columnId !== targetCol.id) {
+        dispatch(
+          moveCard({
+            cardId,
+            fromColumnId: card.columnId,
+            toColumnId: targetCol.id,
+            targetIndex: 0,
+            skipHistory: true,
+          })
+        );
+      }
+      dispatch(
+        updateCard({
+          cardId,
+          patch: {
+            agentStatus: 'review',
+            agentSummary: summary || card.agentSummary || 'Đã hoàn tất, chờ duyệt.',
+          },
+        })
+      );
+      dispatch(
+        addCardAgentLog({
+          cardId,
+          status: 'review',
+          text: `${agentName} đã xong việc, tự dừng và quay lại cuối hàng đợi.`,
+        })
+      );
+      dispatch(releaseAgentAndRequeue({ agentId, completed: true }));
+      const pickedNext = tryAutoDispatchNextReady();
+      if (!pickedNext) {
+        showToast(`${agentName} đã xong và xếp lại hàng chờ việc tiếp theo.`);
+      }
+    } else {
+      const readyCol = board.columns.find((c) => c.role === 'ready');
+      if (readyCol && card.columnId !== readyCol.id) {
+        dispatch(
+          moveCard({
+            cardId,
+            fromColumnId: card.columnId,
+            toColumnId: readyCol.id,
+            targetIndex: readyCol.cardIds.length,
+            skipHistory: true,
+          })
+        );
+      }
+      dispatch(
+        updateCard({
+          cardId,
+          patch: {
+            agentStatus: 'failed',
+            assignedAgentId: null,
+            agentSummary: summary || 'Đã trả lại hàng đợi Ready để xử lý lại.',
+          },
+        })
+      );
+      dispatch(
+        addCardAgentLog({
+          cardId,
+          status: 'failed',
+          text: `${agentName} đã dừng và trả thẻ về Ready.`,
+        })
+      );
+      dispatch(releaseAgentAndRequeue({ agentId, completed: false }));
+      showToast(`Đã trả thẻ về Ready và xếp lại ${agentName} vào hàng đợi.`);
+    }
+
+    void syncWithBridge(false);
+  };
+
+  const handleDispatchNext = () => {
+    const state = store.getState();
+    const board = getCurrentBoard();
+    const readyCol = board?.columns.find((c) => c.role === 'ready');
+    if (!board || !readyCol || readyCol.cardIds.length === 0) {
+      showToast('Không có ticket nào chờ ở cột Ready.');
+      return;
+    }
+
+    for (const cid of readyCol.cardIds) {
+      const card = board.cards[cid];
+      if (
+        !card ||
+        card.completed ||
+        card.agentStatus === 'failed' ||
+        card.agentStatus === 'stopped' ||
+        card.agentStatus === 'needs_decision'
+      ) {
+        continue;
+      }
+      const best = pickBestAgentByComplexity(
+        card,
+        board,
+        state.agents.agents,
+        state.agents.queueOrder
+      );
+      if (best) {
+        dispatchCardToAgent(cid, best.id);
+        void syncWithBridge(false);
+        return;
+      }
+    }
+    showToast('Hiện không có Agent CLI rảnh trong hàng đợi.');
+  };
+
+  const handleImportJiraTickets = (tickets: ParsedJiraTicket[], targetColumnId: string) => {
+    const board = getCurrentBoard();
+    const col = board?.columns.find((c) => c.id === targetColumnId);
+    dispatch(importJiraTickets({ tickets, targetColumnId, sourceAgent: 'danh sách dán vào' }));
+    showToast(`Đã nạp ${tickets.length} task vào ${col?.title || 'bảng'}.`);
+
+    if (col?.role === 'ready') {
+      tryAutoDispatchNextReady();
+      void syncWithBridge(false);
+    }
+  };
+
+  const handleCreateOrEditBoard = (data: {
+    title: string;
+    description: string;
+    theme: BoardTheme;
+  }) => {
+    if (boardModal === 'create') {
+      dispatch(createBoard(data));
+      dispatch(resetFilters());
+      showToast(`Đã tạo bảng "${data.title}".`);
+    } else if (boardModal === 'edit') {
+      dispatch(editBoard(data));
+      showToast('Đã cập nhật thông tin bảng.');
+    }
+    dispatch(setBoardModal(null));
+  };
+
+  const handleImportFile = async (file: File) => {
+    try {
+      const validated = validateImportedWorkspace(JSON.parse(await file.text()));
+      if (!validated) {
+        showToast('Tệp sao lưu không hợp lệ.');
+        return;
+      }
+      saveWorkspace(validated);
+      dispatch(hydrateWorkspace(validated));
+      dispatch(resetFilters());
+      showToast('Đã khôi phục dữ liệu thành công.');
+    } catch {
+      showToast('Không thể đọc tệp JSON.');
+    }
+  };
+
+  useEffect(() => {
+    const onKeyDown = (e: KeyboardEvent) => {
+      const target = e.target as HTMLElement | null;
+      const isTyping =
+        target &&
+        (target.tagName === 'INPUT' ||
+          target.tagName === 'TEXTAREA' ||
+          target.tagName === 'SELECT' ||
+          target.isContentEditable);
+
+      if ((e.metaKey || e.ctrlKey) && e.key.toLowerCase() === 'z' && !isTyping) {
+        e.preventDefault();
+        if (e.shiftKey) {
+          if (canRedo) {
+            dispatch(redo());
+            showToast('Đã làm lại thao tác.');
+          }
+        } else if (canUndo) {
+          dispatch(undo());
+          showToast('Đã hoàn tác thao tác.');
+        }
+        return;
+      }
+
+      if (isTyping || activeCard || boardModal || jiraModalOpen) return;
+
+      if (e.key === '/') {
+        e.preventDefault();
+        searchInputRef.current?.focus();
+      } else if (e.key === 'n' || e.key === 'N') {
+        e.preventDefault();
+        handleOpenNewCardModal();
+      } else if (e.key === '0') {
+        dispatch(setViewMode('overview'));
+      } else if (e.key === '1') {
+        dispatch(setViewMode('board'));
+      } else if (e.key === '2') {
+        dispatch(setViewMode('list'));
+      } else if (e.key === '3') {
+        dispatch(setViewMode('calendar'));
+      } else if (e.key === '4') {
+        dispatch(setViewMode('agents'));
+      } else if (e.key === '5') {
+        dispatch(setViewMode('workflows'));
+      } else if (e.key === '6') {
+        dispatch(setViewMode('memory'));
+      }
+    };
+    window.addEventListener('keydown', onKeyDown);
+    return () => window.removeEventListener('keydown', onKeyDown);
+  });
+
+  const handleStopCard = (cardId: string, reason?: string) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    if (!card) return;
+    const stopMsg = reason || 'Đã dừng agent giữa chừng theo lệnh điều phối.';
+    const validAgentId =
+      card.assignedAgentId && isKnownAgentId(card.assignedAgentId, store.getState().agents.agents)
+        ? card.assignedAgentId
+        : null;
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          agentStatus: 'stopped',
+          agentSummary: stopMsg,
+          activityText: 'đã dừng agent giữa chừng',
+        },
+      })
+    );
+    dispatch(
+      addCardAgentLog({
+        cardId,
+        runId: card.currentRunId ?? null,
+        status: 'stopped',
+        text: stopMsg,
+      })
+    );
+    if (validAgentId) {
+      dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
+    }
+    pushCardNotification(card, 'stopped', stopMsg);
+    const stopTraceId = createClientTraceId();
+    traceClient('coordinator.stop', {
+      traceId: stopTraceId,
+      taskId: cardId,
+      runId: card.currentRunId ?? null,
+      agentId: validAgentId,
+      detail: { reason: stopMsg },
+    }, 'warn');
+    void fetch('/api/queue/stop', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-trace-id': stopTraceId },
+      body: JSON.stringify({
+        cardId,
+        agentId: validAgentId ?? undefined,
+        reason: stopMsg,
+      }),
+    }).catch(() => {});
+    showToast('Đã gửi lệnh dừng agent giữa chừng.');
+  };
+
+  const handleAskDecision = (cardId: string, question: string) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    if (!card) return;
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          agentStatus: 'needs_decision',
+          decisionQuestion: question,
+        },
+      })
+    );
+    dispatch(
+      addCardAgentLog({
+        cardId,
+        runId: card.currentRunId ?? null,
+        status: 'needs_decision',
+        text: `Cần bạn quyết định: ${question}`,
+      })
+    );
+    pushCardNotification(card, 'decision', question);
+    void fetch('/api/queue/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        cardId,
+        agentId: card.assignedAgentId || 'agent',
+        runId: card.currentRunId ?? null,
+        question,
+      }),
+    }).catch(() => {});
+    showToast('Đã chuyển thẻ sang trạng thái Cần bạn quyết định.');
+  };
+
+  const handleAnswerDecision = (cardId: string, answer: string, resumeToReady: boolean) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    if (!board || !card) return;
+    const readyCol = board.columns.find((c) => c.role === 'ready');
+    if (resumeToReady && readyCol && card.columnId !== readyCol.id) {
+      dispatch(
+        moveCard({
+          cardId,
+          fromColumnId: card.columnId,
+          toColumnId: readyCol.id,
+          targetIndex: 0,
+          skipHistory: true,
+        })
+      );
+    }
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          decisionAnswer: answer,
+          decisionQuestion: null,
+          agentStatus: resumeToReady ? 'queued' : card.agentStatus,
+          activityText: `đã trả lời quyết định: "${answer}"`,
+        },
+      })
+    );
+    dispatch(
+      addCardAgentLog({
+        cardId,
+        runId: card.currentRunId ?? null,
+        status: resumeToReady ? 'queued' : card.agentStatus,
+        text: `Đã quyết định: ${answer}`,
+      })
+    );
+    const decisionTraceId = createClientTraceId();
+    traceClient('coordinator.decision_answered', {
+      traceId: decisionTraceId,
+      taskId: cardId,
+      runId: card.currentRunId ?? null,
+      detail: { resumeToReady },
+    });
+    showToast('Đã lưu quyết định và đưa task tiếp tục.');
+    void fetch('/api/queue/decision', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-trace-id': decisionTraceId },
+      body: JSON.stringify({ cardId, answer, resumeToReady }),
+    })
+      .catch(() => {})
+      .finally(() => {
+        void syncWithBridge(false);
+      });
+  };
+
+  const persistMemoryToServer = (memory: TaskMemory) => {
+    const traceId = createClientTraceId();
+    traceClient('memory.saved', {
+      traceId,
+      taskId: memory.taskId,
+      runId: memory.runId ?? null,
+    });
+    void fetch('/api/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
+      body: JSON.stringify(memory),
+    }).catch(() => {});
+  };
+
+  const handleSaveMemory = (cardId: string, memory: TaskMemory) => {
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          memory,
+          activityText: 'đã lưu vào Bộ nhớ dài hạn (ADR / Flow trước–sau)',
+        },
+      })
+    );
+    persistMemoryToServer(memory);
+    showToast('Đã lưu vào Bộ nhớ dài hạn.');
+  };
+
+  const handleApproveCard = (cardId: string) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    const doneCol = board?.columns.find((c) => c.role === 'done');
+    if (!board || !card) return;
+    if (doneCol && card.columnId !== doneCol.id) {
+      dispatch(
+        moveCard({
+          cardId,
+          fromColumnId: card.columnId,
+          toColumnId: doneCol.id,
+          targetIndex: 0,
+          skipHistory: true,
+        })
+      );
+    }
+    const labelNames = card.labelIds
+      .map((lid) => board.labels.find((l) => l.id === lid)?.name)
+      .filter((n): n is string => Boolean(n));
+    const memory = createMemoryFromCard(card, labelNames);
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          completed: true,
+          agentStatus: 'review',
+          memory,
+          activityText: 'đã duyệt hoàn tất và lưu Bộ nhớ dài hạn',
+        },
+      })
+    );
+    persistMemoryToServer(memory);
+    showToast(`Đã duyệt hoàn tất "${card.ticketKey || card.title}" và lưu vào Bộ nhớ.`);
+  };
+
+  const handleRequestRevision = (cardId: string, feedback: string) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    const readyCol = board?.columns.find((c) => c.role === 'ready');
+    if (!board || !card) return;
+    if (readyCol && card.columnId !== readyCol.id) {
+      dispatch(
+        moveCard({
+          cardId,
+          fromColumnId: card.columnId,
+          toColumnId: readyCol.id,
+          targetIndex: 0,
+          skipHistory: true,
+        })
+      );
+    }
+    const nextRev = (card.revisionCount ?? 0) + 1;
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          completed: false,
+          agentStatus: 'queued',
+          assignedAgentId: null,
+          revisionCount: nextRev,
+          revisionFeedback: feedback,
+          activityText: `đã trả lại vòng sửa #${nextRev}: "${feedback}"`,
+        },
+      })
+    );
+    dispatch(
+      addCardAgentLog({
+        cardId,
+        runId: card.currentRunId ?? null,
+        status: 'queued',
+        text: `Trả lại sửa vòng #${nextRev}: ${feedback}`,
+      })
+    );
+    showToast(`Đã trả task về Ready (vòng sửa #${nextRev}).`);
+    void syncWithBridge(false);
+  };
+
+  const handleRetryCard = (cardId: string) => {
+    const board = getCurrentBoard();
+    const card = board?.cards[cardId];
+    const readyCol = board?.columns.find((c) => c.role === 'ready');
+    if (!board || !card) return;
+    if (readyCol && card.columnId !== readyCol.id) {
+      dispatch(
+        moveCard({
+          cardId,
+          fromColumnId: card.columnId,
+          toColumnId: readyCol.id,
+          targetIndex: 0,
+          skipHistory: true,
+        })
+      );
+    }
+    dispatch(
+      updateCard({
+        cardId,
+        patch: {
+          agentStatus: 'queued',
+          assignedAgentId: null,
+        },
+      })
+    );
+    dispatch(
+      addCardAgentLog({
+        cardId,
+        runId: card.currentRunId ?? null,
+        status: 'queued',
+        text: 'Đưa lại hàng đợi Ready để thử chạy lại.',
+      })
+    );
+    showToast('Đã đưa task trở lại hàng đợi Ready.');
+    void syncWithBridge(false);
+  };
+
+  const themeMeta = BOARD_THEMES[activeBoard.theme] || BOARD_THEMES.neutral;
+
+  return (
+    <div className="h-[100dvh] w-full flex overflow-hidden bg-[#F4F5F7] dark:bg-[#0C111D] text-slate-900 dark:text-slate-100">
+      <Sidebar
+        boards={boards}
+        activeBoardId={activeBoard.id}
+        open={sidebarOpen}
+        theme={theme}
+        onCloseMobile={() => {
+          if (window.innerWidth < 1024) dispatch(setSidebarOpen(false));
+        }}
+        onSelectBoard={(id) => {
+          dispatch(selectBoard(id));
+          dispatch(resetFilters());
+        }}
+        onCreateBoard={() => dispatch(setBoardModal('create'))}
+        onToggleStar={(id) => dispatch(toggleStarBoard(id))}
+        onDeleteBoard={(id) => dispatch(setConfirmDeleteBoardId(id))}
+        onToggleTheme={() => dispatch(toggleTheme())}
+        onExport={() => {
+          exportWorkspaceJSON({
+            version: workspace.version,
+            activeBoardId: workspace.activeBoardId,
+            boards: workspace.boards,
+            members: workspace.members,
+          });
+          showToast('Đã tải tệp sao lưu JSON.');
+        }}
+        onImport={handleImportFile}
+      />
+
+      <div className={`flex-1 min-w-0 flex flex-col overflow-hidden ${themeMeta.canvasClass}`}>
+        <WorkspaceHeader
+          board={activeBoard}
+          sidebarOpen={sidebarOpen}
+          notifications={notifications}
+          unreadCount={unreadNotificationCount}
+          onSelectNotification={(n) => {
+            dispatch(markNotificationRead(n.id));
+            dispatch(setActiveCardId(n.cardId));
+          }}
+          onMarkAllRead={() => dispatch(markAllNotificationsRead())}
+          onClearNotifications={() => dispatch(clearNotifications())}
+          onToggleSidebar={() => dispatch(toggleSidebar())}
+          onToggleStar={() => dispatch(toggleStarBoard(activeBoard.id))}
+          onEditBoard={() => dispatch(setBoardModal('edit'))}
+          onOpenJiraImport={() => dispatch(setJiraModalOpen(true))}
+          onNewCard={() => handleOpenNewCardModal()}
+        />
+
+        <WorkspaceToolbar
+          board={activeBoard}
+          members={members}
+          viewMode={viewMode}
+          filters={filters}
+          hasActiveFilters={hasActiveFilters}
+          activeFilterCount={activeFilterCount}
+          stats={boardStats}
+          canUndo={canUndo}
+          canRedo={canRedo}
+          searchInputRef={searchInputRef}
+          onChangeView={(mode) => dispatch(setViewMode(mode))}
+          onUndo={() => {
+            dispatch(undo());
+            showToast('Đã hoàn tác thao tác.');
+          }}
+          onRedo={() => {
+            dispatch(redo());
+            showToast('Đã làm lại thao tác.');
+          }}
+          onSearchChange={(q) => dispatch(setSearchQuery(q))}
+          onDueFilterChange={(val) => dispatch(setDueFilter(val))}
+          onTogglePriority={(p) => dispatch(togglePriorityFilter(p))}
+          onToggleLabel={(lid) => dispatch(toggleLabelFilter(lid))}
+          onToggleAssignee={(mid) => dispatch(toggleAssigneeFilter(mid))}
+          onResetFilters={() => dispatch(resetFilters())}
+        />
+
+        {viewMode === 'overview' && (
+          <OverviewView
+            board={activeBoard}
+            agents={agents}
+            readyTasks={readyTasks}
+            runningTasks={runningTasks}
+            needsDecisionTasks={needsDecisionTasks}
+            reviewTasks={reviewTasks}
+            issueTasks={issueTasks}
+            onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
+            onAnswerDecision={handleAnswerDecision}
+            onApproveCard={handleApproveCard}
+            onRequestRevision={handleRequestRevision}
+            onStopCard={(cardId) => handleStopCard(cardId)}
+            onRetryCard={handleRetryCard}
+            onSwitchView={(mode) => dispatch(setViewMode(mode))}
+          />
+        )}
+
+        {viewMode === 'board' && (
+          <BoardView
+            board={activeBoard}
+            members={members}
+            agents={agents}
+            visibleCardIds={visibleCardIds}
+            hasActiveFilters={hasActiveFilters}
+            onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
+            onAddCard={(colId, title, prio) =>
+              dispatch(addCard({ id: createId('t'), columnId: colId, title, priority: prio }))
+            }
+            onToggleCardComplete={(cardId) => dispatch(toggleCardComplete(cardId))}
+            onSendToReady={handleSendToReady}
+            onMoveCard={handleMoveCard}
+            onAddColumn={(title) => dispatch(addColumn({ title }))}
+            onRenameColumn={(columnId, title) =>
+              dispatch(renameColumn({ columnId, title }))
+            }
+            onUpdateColumnWip={(columnId, wipLimit) =>
+              dispatch(updateColumnWip({ columnId, wipLimit }))
+            }
+            onSortColumn={(columnId, by) => {
+              dispatch(sortColumn({ columnId, by }));
+              showToast('Đã sắp xếp danh sách.');
+            }}
+            onDeleteColumn={(columnId) => {
+              dispatch(deleteColumn(columnId));
+              showToast('Đã xoá danh sách.');
+            }}
+            onMoveColumn={(fromIndex, toIndex) =>
+              dispatch(moveColumn({ fromIndex, toIndex }))
+            }
+          />
+        )}
+
+        {viewMode === 'list' && (
+          <ListView
+            board={activeBoard}
+            members={members}
+            visibleCardIds={visibleCardIds}
+            onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
+            onToggleCardComplete={(cardId) => dispatch(toggleCardComplete(cardId))}
+            onMoveCardColumn={handleMoveCardToColumn}
+            onNewCard={() => handleOpenNewCardModal()}
+          />
+        )}
+
+        {viewMode === 'calendar' && (
+          <CalendarView
+            board={activeBoard}
+            visibleCardIds={visibleCardIds}
+            onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
+            onAddCardWithDate={(iso) => handleOpenNewCardModal(iso)}
+          />
+        )}
+
+        {viewMode === 'agents' && (
+          <AgentPoolView
+            board={activeBoard}
+            agents={agents}
+            queueOrder={queueOrder}
+            autoDispatch={autoDispatch}
+            readyTasks={readyTasks}
+            runningTasks={runningTasks}
+            bridgeConnected={bridgeConnected}
+            onToggleAutoDispatch={(enabled) => {
+              dispatch(setAutoDispatch(enabled));
+              showToast(
+                enabled
+                  ? 'Đã bật tự động giao việc khi sang Ready.'
+                  : 'Đã tắt tự động giao việc (chờ worker CLI cục bộ nhận).'
+              );
+            }}
+            onDispatchNext={handleDispatchNext}
+            onDispatchSpecific={(cardId, agentId) => {
+              dispatchCardToAgent(cardId, agentId);
+              void syncWithBridge(false);
+            }}
+            onCompleteAgentTask={handleCompleteAgentTask}
+            onLogAgentProgress={(cardId, text) => {
+              dispatch(addCardAgentLog({ cardId, text, status: 'running' }));
+              showToast('Đã ghi log tiến độ.');
+            }}
+            onTogglePauseAgent={(agentId) => dispatch(toggleAgentPaused(agentId))}
+            onMoveAgentQueue={(agentId, direction) =>
+              dispatch(moveAgentInQueue({ agentId, direction }))
+            }
+            onUpdateCommand={(agentId, template) =>
+              dispatch(updateAgentCommand({ agentId, commandTemplate: template }))
+            }
+            onTogglePreferredLabel={(agentId, label) =>
+              dispatch(toggleAgentPreferredLabel({ agentId, label }))
+            }
+            onToggleComplexityLevel={(agentId, level) =>
+              dispatch(toggleAgentComplexityLevel({ agentId, level }))
+            }
+            onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
+            onSyncBridge={() => void syncWithBridge(true)}
+            onCopyNotice={showToast}
+          />
+        )}
+
+        {viewMode === 'workflows' && (
+          <WorkflowCanvasView
+            board={activeBoard}
+            workflows={workflows}
+            onCreateWorkflow={(name, description, accentColor) => {
+              dispatch(createWorkflow({ name, description, accentColor }));
+              showToast(`Đã tạo quy trình "${name}".`);
+            }}
+            onDeleteWorkflow={(workflowId) => {
+              dispatch(deleteWorkflow(workflowId));
+              showToast('Đã xoá quy trình.');
+            }}
+            onAddStep={(workflowId, title, stage, tool, doneGate) =>
+              dispatch(addWorkflowStep({ workflowId, title, stage, tool, doneGate }))
+            }
+            onUpdateStep={(workflowId, stepId, patch) =>
+              dispatch(updateWorkflowStep({ workflowId, stepId, patch }))
+            }
+            onRemoveStep={(workflowId, stepId) =>
+              dispatch(removeWorkflowStep({ workflowId, stepId }))
+            }
+            onMoveStep={(workflowId, stepId, direction) =>
+              dispatch(moveWorkflowStep({ workflowId, stepId, direction }))
+            }
+            onResetDefaults={() => {
+              dispatch(resetDefaultWorkflows());
+              showToast('Đã khôi phục 4 quy trình mặc định.');
+            }}
+          />
+        )}
+
+        {viewMode === 'memory' && (
+          <MemoryView
+            memories={memories}
+            onOpenCard={(boardId, cardId) => {
+              if (boardId !== activeBoard.id) {
+                dispatch(selectBoard(boardId));
+              }
+              dispatch(setActiveCardId(cardId));
+            }}
+            onCopyNotice={showToast}
+          />
+        )}
+      </div>
+
+      {activeCard && (
+        <CardModal
+          board={activeBoard}
+          card={activeCard}
+          members={members}
+          agents={agents}
+          workflows={workflows}
+          currentMemberId={currentMemberId}
+          onClose={() => dispatch(setActiveCardId(null))}
+          onPatchCard={(patch) => dispatch(updateCard({ cardId: activeCard.id, patch }))}
+          onMoveColumn={(toColId) => handleMoveCardToColumn(activeCard.id, toColId)}
+          onSendToReady={() => handleSendToReady(activeCard.id)}
+          onDispatchCard={(agentId) => {
+            dispatchCardToAgent(activeCard.id, agentId);
+            void syncWithBridge(false);
+          }}
+          onStopCard={(reason) => handleStopCard(activeCard.id, reason)}
+          onAskDecision={(question) => handleAskDecision(activeCard.id, question)}
+          onAnswerDecision={(answer, resume) =>
+            handleAnswerDecision(activeCard.id, answer, resume)
+          }
+          onApproveCard={() => handleApproveCard(activeCard.id)}
+          onRequestRevision={(feedback) => handleRequestRevision(activeCard.id, feedback)}
+          onCompleteCard={(outcome, summary) => {
+            const assigned =
+              activeCard.assignedAgentId && isKnownAgentId(activeCard.assignedAgentId, agents)
+                ? activeCard.assignedAgentId
+                : queueOrder[0] || agents[0]?.id || 'codex';
+            const uncheckedChecks = (activeCard.workflowSteps ?? []).filter(
+              (s) => s.stage === 'check' && s.status !== 'done' && s.status !== 'skipped'
+            ).length;
+            handleCompleteAgentTask(activeCard.id, assigned, outcome, summary);
+            if (outcome === 'done' && uncheckedChecks > 0) {
+              showToast(
+                `Lưu ý: còn ${uncheckedChecks} bước kiểm tra sau code chưa được đánh dấu hoàn tất.`
+              );
+            }
+          }}
+          onSaveMemory={(memory) => handleSaveMemory(activeCard.id, memory)}
+          onCopyNotice={showToast}
+          onApplyWorkflow={(workflowId) => {
+            const wf = workflows.find((w) => w.id === workflowId);
+            if (!wf) return;
+            dispatch(
+              applyWorkflowToCard({
+                cardId: activeCard.id,
+                workflowId: wf.id,
+                workflowName: wf.name,
+                steps: instantiateWorkflowSteps(wf),
+              })
+            );
+            showToast(`Đã áp dụng quy trình "${wf.name}".`);
+          }}
+          onUpdateWorkflowStep={(stepId, patch) =>
+            dispatch(
+              updateCardWorkflowStep({
+                cardId: activeCard.id,
+                stepId,
+                ...patch,
+              })
+            )
+          }
+          onAddWorkflowStep={(title, stage, tool, doneGate) =>
+            dispatch(
+              addCardWorkflowStep({
+                cardId: activeCard.id,
+                title,
+                stage,
+                tool,
+                doneGate,
+              })
+            )
+          }
+          onRemoveWorkflowStep={(stepId) =>
+            dispatch(removeCardWorkflowStep({ cardId: activeCard.id, stepId }))
+          }
+          onAddChecklistItem={(text) =>
+            dispatch(addChecklistItem({ cardId: activeCard.id, text }))
+          }
+          onToggleChecklistItem={(itemId) =>
+            dispatch(toggleChecklistItem({ cardId: activeCard.id, itemId }))
+          }
+          onRemoveChecklistItem={(itemId) =>
+            dispatch(removeChecklistItem({ cardId: activeCard.id, itemId }))
+          }
+          onAddComment={(text) => dispatch(addComment({ cardId: activeCard.id, text }))}
+          onDeleteComment={(commentId) =>
+            dispatch(deleteComment({ cardId: activeCard.id, commentId }))
+          }
+          onDuplicate={() => {
+            const newCardId = createId('t');
+            dispatch(duplicateCard({ sourceCardId: activeCard.id, newCardId }));
+            dispatch(setActiveCardId(newCardId));
+            showToast('Đã nhân bản thẻ công việc.');
+          }}
+          onDelete={() => {
+            dispatch(deleteCard(activeCard.id));
+            dispatch(setActiveCardId(null));
+            showToast('Đã xoá công việc.');
+          }}
+          onCreateLabel={(label: Label) => dispatch(createLabel(label))}
+        />
+      )}
+
+      {boardModal && (
+        <BoardModal
+          mode={boardModal}
+          initialBoard={boardModal === 'edit' ? activeBoard : undefined}
+          onClose={() => dispatch(setBoardModal(null))}
+          onSubmit={handleCreateOrEditBoard}
+        />
+      )}
+
+      {jiraModalOpen && (
+        <JiraImportModal
+          board={activeBoard}
+          onClose={() => dispatch(setJiraModalOpen(false))}
+          onImport={handleImportJiraTickets}
+          onSyncBridge={() => void syncWithBridge(true)}
+          onCopyNotice={showToast}
+        />
+      )}
+
+      {boardToDelete && (
+        <ConfirmDialog
+          title={`Xoá bảng "${boardToDelete.title}"?`}
+          description={`Toàn bộ danh sách và ${Object.keys(boardToDelete.cards).length} công việc bên trong sẽ bị xoá khỏi trình duyệt này.`}
+          confirmLabel="Xoá bảng"
+          onCancel={() => dispatch(setConfirmDeleteBoardId(null))}
+          onConfirm={() => {
+            dispatch(deleteBoard(boardToDelete.id));
+            dispatch(setConfirmDeleteBoardId(null));
+            showToast('Đã xoá bảng dự án.');
+          }}
+        />
+      )}
+
+      <Toast message={toast} />
+    </div>
+  );
+}
+
+export default function KanbanWorkspace() {
+  return (
+    <Provider store={store}>
+      <KanbanWorkspaceInner />
+    </Provider>
+  );
+}

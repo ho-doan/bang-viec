@@ -1,0 +1,102 @@
+---
+import Layout from '../layouts/Layout.astro';
+
+const shortcuts = [
+  { key: 'N', action: 'Tạo nhanh một thẻ công việc mới trong danh sách đầu tiên' },
+  { key: '/', action: 'Di chuyển con trỏ vào ô tìm kiếm công việc' },
+  { key: '1', action: 'Chuyển sang chế độ xem Bảng Kanban' },
+  { key: '2', action: 'Chuyển sang chế độ xem Danh sách' },
+  { key: '3', action: 'Chuyển sang chế độ xem Lịch tháng' },
+  { key: '4', action: 'Chuyển sang chế độ Điều phối Agent CLI' },
+  { key: '5', action: 'Chuyển sang sơ đồ Quy trình thực hiện (node)' },
+  { key: 'Ctrl+Z', action: 'Hoàn tác thao tác vừa thực hiện (Redux history)' },
+  { key: 'Ctrl+Shift+Z', action: 'Làm lại thao tác vừa hoàn tác' },
+  { key: 'Esc', action: 'Đóng hộp thoại chi tiết công việc hoặc biểu mẫu đang mở' },
+];
+---
+
+<Layout
+  title="Hướng dẫn & Phím tắt — BảngViệc"
+  description="Hướng dẫn sử dụng bảng Kanban, kéo thả, giới hạn WIP, phím tắt và sao lưu dữ liệu trên BảngViệc."
+>
+  <div class="min-h-screen bg-[#F4F5F7] dark:bg-[#0C111D] text-slate-900 dark:text-slate-100">
+    <header class="border-b border-slate-200 dark:border-slate-800 bg-white dark:bg-[#101624]">
+      <div class="max-w-[920px] mx-auto px-6 h-14 flex items-center justify-between gap-8">
+        <a
+          href="/"
+          class="font-display font-bold text-[17px] tracking-tight text-slate-900 dark:text-white whitespace-nowrap shrink-0"
+        >
+          BảngViệc
+        </a>
+        <a
+          href="/"
+          class="px-3.5 py-1.5 rounded-lg text-[13px] font-medium bg-[#2557D6] text-white hover:bg-[#1E46B0] transition-colors whitespace-nowrap shrink-0"
+        >
+          Quay lại bảng
+        </a>
+      </div>
+    </header>
+
+    <main class="max-w-[920px] mx-auto px-6 py-12 space-y-12">
+      <section class="space-y-3">
+        <h1 class="text-[28px] sm:text-[34px] font-display font-bold tracking-tight text-slate-900 dark:text-white">
+          Hướng dẫn làm việc cùng BảngViệc
+        </h1>
+        <p class="text-[15.5px] leading-relaxed text-slate-600 dark:text-slate-400 max-w-[65ch]">
+          BảngViệc là ứng dụng quản lý công việc Kanban và điều phối hàng đợi Agent CLI
+          (Codex, Claude Code, Antigravity, Kiro, Cursor), kết hợp nhận danh sách ticket
+          từ Jira trên nền tảng Astro và React.
+        </p>
+      </section>
+
+      <section class="grid grid-cols-1 md:grid-cols-3 gap-8 pt-6 border-t border-slate-200 dark:border-slate-800">
+        <div class="space-y-2">
+          <h2 class="text-[15px] font-display font-semibold text-slate-900 dark:text-white">
+            01. Kéo thả linh hoạt
+          </h2>
+          <p class="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400">
+            Kéo thẻ công việc giữa các danh sách để cập nhật tiến độ, hoặc kéo tiêu đề
+            cột để sắp xếp lại thứ tự quy trình dự án.
+          </p>
+        </div>
+        <div class="space-y-2">
+          <h2 class="text-[15px] font-display font-semibold text-slate-900 dark:text-white">
+            02. Giới hạn WIP
+          </h2>
+          <p class="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400">
+            Đặt giới hạn số thẻ cho từng danh sách trong menu cột để kịp thời nhận biết
+            nút thắt cổ chai khi cột vượt mức khuyến nghị.
+          </p>
+        </div>
+        <div class="space-y-2">
+          <h2 class="text-[15px] font-display font-semibold text-slate-900 dark:text-white">
+            03. Agent nạp task & Hàng đợi FIFO
+          </h2>
+          <p class="text-[13.5px] leading-relaxed text-slate-600 dark:text-slate-400">
+            Hệ thống không tự kéo dữ liệu ngoài. Các AI Agent chủ động nạp yêu cầu hoặc
+            ticket qua API <code class="font-mono">/api/queue/ingest</code>; khi bạn đổi
+            thẻ sang Ready, Agent rảnh sẽ nhận việc và quay lại cuối hàng đợi khi hoàn tất.
+          </p>
+        </div>
+      </section>
+
+      <section class="space-y-4 pt-6 border-t border-slate-200 dark:border-slate-800">
+        <h2 class="text-[19px] font-display font-semibold text-slate-900 dark:text-white">
+          Phím tắt nhanh
+        </h2>
+        <div class="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl overflow-hidden divide-y divide-slate-100 dark:divide-slate-800">
+          {
+            shortcuts.map((item) => (
+              <div class="px-5 py-3.5 flex items-center justify-between gap-4 text-[13.5px]">
+                <span class="text-slate-700 dark:text-slate-300">{item.action}</span>
+                <kbd class="px-2.5 py-1 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 font-mono text-[12px] font-medium text-slate-800 dark:text-slate-200 shrink-0">
+                  {item.key}
+                </kbd>
+              </div>
+            ))
+          }
+        </div>
+      </section>
+    </main>
+  </div>
+</Layout>

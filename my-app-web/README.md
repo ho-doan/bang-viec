@@ -1,0 +1,224 @@
+# BảngViệc — Bảng điều phối dự án & CLI Agent
+
+**BảngViệc** là ứng dụng quản lý công việc lấy cảm hứng từ Trello, được thiết kế cho người điều phối dự án làm việc cùng các AI CLI Agent (`codex`, `claude`, `antigravity`, `kiro`, `cursor`).
+
+Ứng dụng cho phép các AI Agent bên ngoài tự nạp task vào bảng (ứng dụng không tự kéo dữ liệu hay giữ credential từ Jira), phân loại theo **độ phức tạp** để giao đúng Agent phù hợp, theo dõi **quy trình dạng flow (kiểu n8n)** kèm checkbox từng bước sau khi code, và tự động xếp Agent về cuối hàng đợi FIFO khi hoàn tất.
+
+---
+
+## Tính năng chính
+
+- **5 chế độ xem** (phím tắt `1`–`5`):
+  - **Bảng Kanban (`1`)**: kéo thả thẻ/cột, giới hạn WIP, lọc theo nhãn/ưu tiên/hạn/người phụ trách, hoàn tác/làm lại (`Ctrl/Cmd+Z`).
+  - **Danh sách (`2`)**: xem dạng bảng gọn, đổi cột nhanh.
+  - **Lịch (`3`)**: theo dõi hạn hoàn thành và tạo thẻ nhanh theo ngày.
+  - **Agent CLI (`4`)**: quản lý hàng đợi FIFO, bật/tắt tự động nhận việc khi sang `Ready`, cấu hình **độ phức tạp** & **nhãn ưu tiên** cho từng Agent, sao chép lệnh chạy worker.
+  - **Quy trình (`5`)**: tạo và chỉnh sửa luồng thực thi theo 4 giai đoạn (*Chuẩn bị → Thực thi code → Kiểm tra sau code → Bàn giao & Duyệt*).
+- **Điều phối Agent CLI theo độ phức tạp & nhãn**:
+  - 4 cấp độ phức tạp trên thẻ: `trivial` (**Nhẹ**), `simple` (**Đơn giản**), `medium` (**Trung bình**), `complex` (**Phức tạp**).
+  - Thuật toán chọn Agent ưu tiên: **khớp độ phức tạp + nhãn** (`+3`) → **khớp độ phức tạp** (`+2`) → **khớp nhãn** (`+1`) → thứ tự **FIFO**.
+  - Hiển thị gợi ý Agent phù hợp ngay trên thẻ và đánh dấu `(phù hợp)` trong danh sách giao việc thủ công.
+- **Nạp task từ bên ngoài (Inbound)**:
+  - Các AI Agent đẩy task trực tiếp vào `POST /api/queue/ingest` (hoặc dùng `scripts/agent-worker.mjs --push`), kèm hỗ trợ dán JSON/CSV/danh sách dòng qua nút **Nạp task**.
+- **Quy trình chuẩn sau khi code**:
+  - Mỗi thẻ gắn một bộ bước dạng checkbox (có `stage`, `tool`, `doneGate`, `note`). Agent có thể cập nhật trực tiếp trạng thái từng bước qua `POST /api/queue/step`.
+  - Cảnh báo nếu hoàn tất task khi vẫn còn bước ở giai đoạn **Kiểm tra sau code** chưa được đánh dấu xong.
+
+---
+
+## Công nghệ sử dụng
+
+- **Framework**: Astro 7 (`output: 'server'`, `@astrojs/node`)
+- **UI**: React 19, Tailwind CSS v4, Lucide React
+- **Quản lý state**: Redux Toolkit (`react-redux`)
+- **Ngôn ngữ**: TypeScript
+
+---
+
+## Cấu trúc thư mục
+
+```text
+├── scripts/
+│   └── agent-worker.mjs          # Worker chạy cục bộ để nối CLI Agent & đẩy task vào API
+├── src/
+│   ├── components/
+│   │   ├── KanbanWorkspace.tsx   # Container chính kết nối Redux & API /api/queue/*
+│   │   ├── agents/               # Màn hình điều phối hàng đợi Agent CLI
+│   │   ├── board/                # Bảng Kanban, cột, thẻ
+│   │   ├── card/                 # Modal chi tiết thẻ, sidebar độ phức tạp, Agent & Quy trình
+│   │   ├── layout/               # Header, Sidebar, Toolbar
+│   │   ├── modals/               # Modal tạo/sửa bảng & Nạp task
+│   │   ├── shared/               # Component dùng chung (Avatar, LabelTag, Toast, ConfirmDialog...)
+│   │   ├── views/                # ListView, CalendarView
+│   │   └── workflows/            # Canvas quản lý quy trình mẫu (kiểu n8n)
+│   ├── data/                     # Dữ liệu mẫu ban đầu & 4 quy trình mặc định
+│   ├── lib/                      # Phân tích độ phức tạp, parser JSON/CSV, storage, date
+│   ├── pages/
+│   │   ├── index.astro           # Trang ứng dụng chính
+│   │   ├── about.astro           # Trang giới thiệu
+│   │   └── api/queue/            # Các endpoint SSR điều phối Agent CLI
+│   ├── server/
+│   │   └── queueStore.ts         # Hàng đợi & event log trên server (in-memory)
+│   ├── store/                    # Redux slices (workspace, agents, workflows, ui) & selectors
+│   └── types/                    # Kiểu dữ liệu TypeScript và metadata hiển thị
+├── .env.example
+├── astro.config.mjs
+└── package.json
+```
+
+---
+
+## Cài đặt & chạy dự án
+
+### Yêu cầu
+- Node.js >= 20 (khuyến nghị bản LTS)
+- npm
+
+### Cài đặt và chạy phát triển
+```bash
+npm install
+npm run dev
+```
+Ứng dụng chạy tại `http://localhost:3000`.
+
+### Kiểm tra type, build và chạy production
+```bash
+npm run lint     # tsc --noEmit
+npm run build    # astro build
+npm start        # HOST=0.0.0.0 PORT=3000 node ./dist/server/entry.mjs
+```
+
+### Biến môi trường
+Sao chép `.env.example` sang `.env` nếu cần cấu hình:
+
+| Biến | Bắt buộc | Mô tả |
+| --- | --- | --- |
+| `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ các endpoint `/api/queue/*`. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
+
+---
+
+## Phân cấp độ phức tạp & Agent mặc định
+
+| Mức độ | Mã | Mô tả | Agent mặc định phù hợp |
+| --- | --- | --- | --- |
+| **Nhẹ** | `trivial` | 1–2 file, tài liệu, đổi chữ hoặc chỉnh CSS nhỏ | Kiro CLI, Cursor Agent |
+| **Đơn giản** | `simple` | Bug rõ nguyên nhân, component nhỏ, test đơn lẻ | Claude Code, Antigravity, Kiro CLI, Cursor Agent |
+| **Trung bình** | `medium` | Tính năng nhiều file, nối API + UI, refactor vừa | Codex CLI, Claude Code, Antigravity, Cursor Agent |
+| **Phức tạp** | `complex` | Kiến trúc lớn, race-condition, hiệu năng, bảo mật | Codex CLI, Claude Code |
+
+Bạn có thể bật/tắt mức độ phức tạp và nhãn ưu tiên của từng Agent trực tiếp trong tab **Agent CLI**. Hệ thống giữ tối thiểu 1 mức độ cho mỗi Agent.
+
+---
+
+## Quy trình mặc định (Workflow Templates)
+
+Code xong chưa phải là xong task — mỗi thẻ sẽ tự gắn một trong 4 quy trình mặc định dựa trên nhãn và tiêu đề (hoặc bạn tự đổi trong chi tiết thẻ):
+
+1. **Triển khai tính năng mới (`wf_feature`)**: Phân tích → Thiết kế contract → Code → Lint/Typecheck/Build → Unit/Integration Test → Tự review diff → Tạo PR & Chờ duyệt.
+2. **Sửa lỗi (`wf_bugfix`)**: Tái hiện lỗi → Xác định root cause → Patch tối thiểu → Test chống tái phát → Kiểm tra hồi quy → Tạo PR.
+3. **Refactor & Tối ưu (`wf_refactor`)**: Đo hiện trạng → Tái cấu trúc → Kiểm tra tương thích ngược & dọn code thừa → Full lint/test/build → Đối chiếu số liệu & mở PR.
+4. **Hotfix khẩn cấp (`wf_hotfix`)**: Xác minh phạm vi & tạo nhánh → Vá khẩn cấp → Smoke test & build → Review nhanh & phát hành.
+
+---
+
+## Kết nối CLI Agent cục bộ (`scripts/agent-worker.mjs`)
+
+### 1. Chạy worker chờ nhận việc
+Mở terminal tại thư mục dự án trên máy cá nhân:
+
+```bash
+node scripts/agent-worker.mjs --url http://localhost:3000 --agent codex --complexity medium,complex
+```
+
+Các tham số hỗ trợ:
+- `--url`: URL của **BảngViệc** (mặc định `APP_URL` hoặc `http://localhost:3000`).
+- `--agent`: `codex`, `claude`, `antigravity`, `kiro`, hoặc `cursor`.
+- `--complexity`: danh sách mức ưu tiên nhận việc, cách nhau dấu phẩy (`trivial,simple,medium,complex`).
+- `--labels`: danh sách nhãn ưu tiên, cách nhau dấu phẩy (ví dụ `Backend,API`).
+- `--interval`: chu kỳ hỏi hàng đợi tính bằng mili-giây (mặc định `4000`).
+
+Lệnh CLI thực thi tương ứng của worker:
+- `codex` → `codex exec "<prompt>"`
+- `claude` → `claude -p "<prompt>"`
+- `antigravity` → `antigravity run "<prompt>"`
+- `kiro` → `kiro-cli chat --no-interactive "<prompt>"`
+- `cursor` → `cursor-agent -p "<prompt>"`
+
+### 2. Đẩy danh sách task từ file JSON vào bảng
+```bash
+node scripts/agent-worker.mjs --url http://localhost:3000 --push ./tasks.json --source-agent jira-agent --target backlog
+```
+(`--target` nhận `backlog` hoặc `ready`.)
+
+Nếu server có đặt `AGENT_BRIDGE_TOKEN`, export biến này trước khi chạy:
+```bash
+export AGENT_BRIDGE_TOKEN="your-secret-token"
+```
+
+---
+
+## API Hàng đợi (`/api/queue/*`)
+
+| Method | Endpoint | Chức năng |
+| --- | --- | --- |
+| `GET` | `/api/queue` | Lấy snapshot trạng thái hàng đợi, task và sự kiện gần nhất. |
+| `POST` | `/api/queue/sync` | Đồng bộ danh sách thẻ ở cột `Ready` từ giao diện lên server và nhận các sự kiện mới từ Agent. |
+| `POST` | `/api/queue/ingest` | Cho phép AI Agent bên ngoài nạp task mới vào cột `backlog` hoặc `ready`. |
+| `POST` | `/api/queue/claim` | Agent nhận task tiếp theo phù hợp nhất (theo `preferredComplexities`, `preferredLabels`, sau đó FIFO). |
+| `POST` | `/api/queue/progress` | Agent gửi log tiến độ thực thi. |
+| `POST` | `/api/queue/step` | Agent cập nhật trạng thái checkbox của một bước trong quy trình. |
+| `POST` | `/api/queue/complete` | Agent báo hoàn tất (`done` → `review`) hoặc lỗi (`failed` → trả về `ready`), đồng thời tự xếp lại cuối hàng đợi FIFO. |
+
+### Ví dụ nạp task từ Agent bên ngoài
+```bash
+curl -X POST http://localhost:3000/api/queue/ingest \
+  -H "Content-Type: application/json" \
+  -d '{
+    "sourceAgent": "jira-sync-agent",
+    "targetRole": "backlog",
+    "tasks": [
+      {
+        "ticketKey": "PROJ-42",
+        "title": "Bổ sung phân trang cho API danh sách đơn hàng",
+        "description": "Hỗ trợ cursor pagination và giới hạn tối đa 100 bản ghi.",
+        "labels": ["Backend", "API"],
+        "priority": "high",
+        "complexity": "medium"
+      }
+    ]
+  }'
+```
+
+### Ví dụ Agent cập nhật checkbox bước trong quy trình
+```bash
+curl -X POST http://localhost:3000/api/queue/step \
+  -H "Content-Type: application/json" \
+  -d '{
+    "cardId": "<cardId>",
+    "agentId": "codex",
+    "stepId": "st_feat_4",
+    "status": "done",
+    "note": "tsc và npm run build đều pass (exit 0)"
+  }'
+```
+
+---
+
+## Phím tắt
+
+| Phím | Chức năng |
+| --- | --- |
+| `/` | Tập trung ô tìm kiếm |
+| `N` | Tạo thẻ công việc mới |
+| `1` – `5` | Chuyển nhanh giữa Bảng / Danh sách / Lịch / Agent CLI / Quy trình |
+| `Ctrl/Cmd + Z` | Hoàn tác |
+| `Ctrl/Cmd + Shift + Z` | Làm lại |
+
+---
+
+## Lưu ý về dữ liệu
+
+- Dữ liệu bảng, thẻ, quy trình mẫu và cấu hình Agent ở phía giao diện hiện được lưu cục bộ trong `localStorage` của trình duyệt (có hỗ trợ xuất/nhập JSON sao lưu trong Sidebar).
+- Hàng đợi và sự kiện điều phối tại `/api/queue/*` được giữ trong bộ nhớ server (`in-memory`); khi khởi động lại server, danh sách task ở trạng thái `Ready` sẽ được giao diện tự động đồng bộ lại sau chu kỳ poll.

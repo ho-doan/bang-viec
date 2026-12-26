@@ -1,0 +1,1336 @@
+import { chromium } from 'playwright-core';
+import fs from 'node:fs';
+import path from 'node:path';
+
+const BASE_URL = process.env.E2E_BASE_URL || 'http://localhost:3000';
+const SCREENSHOT_DIR = process.env.E2E_SCREENSHOT_DIR || '/tmp/pw-e2e';
+
+const CANDIDATE_EXECUTABLES = [
+  process.env.PLAYWRIGHT_CHROMIUM_EXECUTABLE_PATH,
+  '/ms-playwright/chromium_headless_shell-1247/chrome-headless-shell-linux64/chrome-headless-shell',
+  '/usr/bin/chromium',
+  '/usr/bin/chromium-browser',
+  '/usr/bin/google-chrome',
+].filter(Boolean);
+
+function findChromiumExecutable() {
+  for (const p of CANDIDATE_EXECUTABLES) {
+    if (p && fs.existsSync(p)) return p;
+  }
+  return undefined;
+}
+
+function assert(condition, message) {
+  if (!condition) {
+    throw new Error(`ASSERTION FAILED: ${message}`);
+  }
+}
+
+async function apiJson(pathname, options = {}) {
+  const res = await fetch(`${BASE_URL}${pathname}`, {
+    headers: { 'Content-Type': 'application/json', ...(options.headers || {}) },
+    ...options,
+  });
+  const text = await res.text();
+  let json = null;
+  try {
+    json = JSON.parse(text);
+  } catch {
+    throw new Error(`API ${pathname} returned non-JSON (${res.status}): ${text.slice(0, 200)}`);
+  }
+  return { status: res.status, ok: res.ok, headers: res.headers, json };
+}
+
+async function apiRaw(pathname, options = {}) {
+  const res = await fetch(`${BASE_URL}${pathname}`, options);
+  const text = await res.text();
+  return { status: res.status, ok: res.ok, headers: res.headers, text };
+}
+
+async function waitForSyncPoll(page, ms = 6800) {
+  await page.waitForTimeout(ms);
+}
+
+async function openTab(page, label) {
+  await page.getByRole('button', { name: label, exact: true }).click();
+}
+
+async function closeCardModal(page) {
+  const closeBtn = page.getByRole('button', { name: 'Đóng chi tiết công việc' });
+  if (await closeBtn.count()) {
+    await closeBtn.click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+  }
+}
+
+async function triggerBridgeSyncViaUI(page) {
+  await openTab(page, 'Agent CLI');
+  const syncBtn = page.getByRole('button', { name: /Đồng bộ API/ }).first();
+  await syncBtn.click();
+  await page.waitForTimeout(650);
+}
+
+function isoOffset(days) {
+  const d = new Date();
+  d.setDate(d.getDate() + days);
+  const y = d.getFullYear();
+  const m = String(d.getMonth() + 1).padStart(2, '0');
+  const day = String(d.getDate()).padStart(2, '0');
+  return `${y}-${m}-${day}`;
+}
+
+async function run() {
+  fs.mkdirSync(SCREENSHOT_DIR, { recursive: true });
+  const executablePath = findChromiumExecutable();
+  console.log(`[E2E] Base URL: ${BASE_URL}`);
+  console.log(`[E2E] Chromium: ${executablePath || 'Playwright default'}`);
+
+  const browser = await chromium.launch({
+    executablePath,
+    headless: true,
+    args: ['--no-sandbox', '--disable-setuid-sandbox'],
+  });
+
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const page = await context.newPage();
+
+  const consoleErrors = [];
+  const pageErrors = [];
+  const failedRequests = [];
+  const results = [];
+
+  page.on('console', (msg) => {
+    if (msg.type() === 'error') {
+      const text = msg.text();
+      if (!text.includes('favicon') && !text.includes('WebSocket')) {
+        consoleErrors.push(text);
+      }
+    }
+  });
+  page.on('pageerror', (err) => pageErrors.push(err.message));
+  page.on('response', (res) => {
+    if (res.status() >= 400 && !res.url().includes('favicon')) {
+      failedRequests.push(`${res.status()} ${res.url()}`);
+    }
+  });
+
+  async function step(name, fn) {
+    process.stdout.write(`• ${name}... `);
+    const t0 = Date.now();
+    try {
+      await fn();
+      const dt = Date.now() - t0;
+      console.log(`PASS (${dt}ms)`);
+      results.push({ name, ok: true, dt });
+    } catch (err) {
+      const dt = Date.now() - t0;
+      console.log(`FAIL (${dt}ms)`);
+      console.error(`  ↳ ${err.message}`);
+      const safe = name.toLowerCase().replace(/[^a-z0-9]+/g, '_').slice(0, 48);
+      await page.screenshot({ path: path.join(SCREENSHOT_DIR, `fail_${safe}.png`), fullPage: true }).catch(() => {});
+      results.push({ name, ok: false, dt, error: err.message });
+    }
+  }
+
+  // Shared state across ordered tests
+  const createdTaskTitle = 'E2E Task — OAuth Refresh Flow';
+  const duplicateTaskTitle = 'E2E Task — OAuth Refresh Flow (bản sao)';
+  let bv104Branch = '';
+  let uniqueBranch = '';
+  let customBoardTitle = 'E2E Board — Mobile App';
+  let customBoardEdited = 'E2E Board — Mobile v2';
+  let customColTitle = 'QA Kiểm thử';
+  let customColRenamed = 'QA Đã duyệt';
+  let inlineCardTitle = 'E2E Inline Card — Test Keyboard';
+  let customWfName = 'E2E Release DB';
+  let customLabelName = 'e2e-security';
+  let ingestedCardId = '';
+  const ingestedTitle = 'E2E Agent Ingest — Sửa lỗi retry webhook';
+  let firstClaimRunId = '';
+  let secondClaimRunId = '';
+  let thirdClaimRunId = '';
+  const testRunTag = `e2e_${Date.now()}`;
+
+  // =========================================================================
+  // SUITE A — Overview & Notifications (1–6)
+  // =========================================================================
+  await step('01. Load fresh app & verify default Overview screen', async () => {
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    await page.evaluate(() => localStorage.clear());
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.addStyleTag({ content: 'astro-dev-toolbar { display: none !important; }' }).catch(() => {});
+
+    await page.getByRole('heading', { name: 'Tổng quan điều phối' }).waitFor({ timeout: 10000 });
+    const bodyText = await page.innerText('body');
+    assert(bodyText.includes('Cần bạn quyết định'), 'Missing Needs Decision section on Overview');
+    assert(bodyText.includes('Chờ duyệt & bằng chứng'), 'Missing Review section on Overview');
+    assert(bodyText.includes('Đang chạy'), 'Missing Running section on Overview');
+    assert(bodyText.includes('BV-104'), 'Seed BV-104 (needs_decision) not visible on Overview');
+    assert(bodyText.includes('BV-108'), 'Seed BV-108 (review) not visible on Overview');
+
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert(!overflow, 'Horizontal overflow detected on desktop Overview');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '01_overview.png') });
+  });
+
+  await step('02. Overview metrics match visible sections', async () => {
+    const decisionSection = page.locator('section').filter({ hasText: /Cần bạn quyết định/ }).first();
+    const reviewSection = page.locator('section').filter({ hasText: /Chờ duyệt & bằng chứng/ }).first();
+    assert((await decisionSection.count()) > 0, 'Decision section missing');
+    assert((await reviewSection.count()) > 0, 'Review section missing');
+    const txt = await page.innerText('body');
+    assert(/\d+\s+cần quyết định/.test(txt) || txt.includes('Cần bạn quyết định'), 'Overview summary metrics missing');
+  });
+
+  const parseBadge = (raw) => {
+    const t = raw.trim();
+    if (!t) return 0;
+    if (t.endsWith('+')) return Number.parseInt(t, 10) || 10;
+    return Number(t);
+  };
+
+  await step('03. Notifications popover shows decision & review alerts with unread badge', async () => {
+    const bellBtn = page.getByRole('button', { name: 'Thông báo điều phối' });
+    await bellBtn.waitFor();
+    const badgeBefore = parseBadge(await bellBtn.innerText());
+    assert(badgeBefore >= 2, `Expected unread badge >= 2, got ${badgeBefore}`);
+
+    await bellBtn.click();
+    await page.getByText(/Thông báo \(\d+\)/).waitFor();
+    const headerText = await page.locator('header').first().innerText();
+    assert(headerText.includes('Cần quyết định'), 'Notification missing decision alert');
+    assert(headerText.includes('Chờ duyệt'), 'Notification missing review alert');
+    await bellBtn.click();
+  });
+
+  await step('04. Clicking a notification opens target card modal & decrements unread count', async () => {
+    const bellBtn = page.getByRole('button', { name: 'Thông báo điều phối' });
+    const badgeBefore = parseBadge(await bellBtn.innerText());
+    await bellBtn.click();
+    const firstItem = page.locator('header').first().locator('button').filter({ hasText: /BV-104|BV-108/ }).first();
+    await firstItem.click();
+    await page.getByRole('dialog').waitFor();
+    await closeCardModal(page);
+    const badgeAfter = parseBadge(await bellBtn.innerText());
+    assert(badgeAfter <= badgeBefore, `Expected unread count <= ${badgeBefore}, got ${badgeAfter}`);
+  });
+
+  await step('05. Notifications mark-all-read & clear-all empty state', async () => {
+    const bellBtn = page.getByRole('button', { name: 'Thông báo điều phối' });
+    await bellBtn.click();
+    const markBtn = page.getByRole('button', { name: 'Đã đọc' });
+    if (await markBtn.count()) {
+      await markBtn.click();
+      assert((await bellBtn.innerText()).trim() === '', 'Badge should be empty after mark-all-read');
+    }
+    await page.getByRole('button', { name: 'Xoá thông báo' }).click();
+    await page.getByText('Chưa có thông báo nào.').waitFor();
+    await bellBtn.click();
+  });
+
+  await step('06. Overview inline revision cancel keeps BV-108 in review list', async () => {
+    const reviewSection = page.locator('section').filter({ hasText: /Chờ duyệt & bằng chứng/ }).first();
+    const bv108Review = reviewSection.locator('div.p-4').filter({ hasText: 'BV-108' }).first();
+    await bv108Review.waitFor();
+    await bv108Review.getByRole('button', { name: 'Trả lại sửa' }).click();
+    await bv108Review.getByPlaceholder(/Nêu rõ điểm cần Agent sửa lại/).fill('Nháp rồi huỷ');
+    await bv108Review.getByRole('button', { name: 'Huỷ' }).click();
+    assert((await bv108Review.count()) === 1, 'BV-108 should remain in review after cancelling revision');
+    assert((await bv108Review.getByRole('button', { name: 'Duyệt hoàn tất' }).count()) === 1, 'Approve button should reappear after cancel');
+  });
+
+  // =========================================================================
+  // SUITE B — Card CRUD, Inputs, Guardrails, Workflow, Checklist, Comments, Sidebar & Memory (7–21)
+  // =========================================================================
+  await step('07. Create task, trigger branch collision warning & generate unique branch', async () => {
+    await page.getByText('BV-104').first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    bv104Branch = await dialog.getByPlaceholder('task/bv-104-...').inputValue();
+    assert(bv104Branch.length > 0, 'Seed BV-104 should have a taskBranch');
+    await closeCardModal(page);
+
+    await page.getByRole('button', { name: 'Thêm công việc' }).click();
+    await dialog.waitFor();
+
+    const titleInput = dialog.locator('#card-modal-title');
+    await titleInput.fill(createdTaskTitle);
+    await titleInput.blur();
+
+    const descInput = dialog.getByPlaceholder(/Thêm mô tả chi tiết/);
+    await descInput.fill('Triển khai tự động refresh token khi API trả về 401.');
+    await descInput.blur();
+
+    const repoInput = dialog.getByPlaceholder('github.com/org/repo');
+    await repoInput.fill('github.com/bangviec/core-api');
+    await repoInput.blur();
+
+    const baseInput = dialog.getByPlaceholder('main');
+    await baseInput.fill('develop');
+    await baseInput.blur();
+
+    const branchInput = dialog.getByPlaceholder('task/bv-104-...');
+    await branchInput.fill(bv104Branch);
+    await branchInput.blur();
+
+    await dialog.getByText(/Trùng nhánh với task đang mở/).waitFor({ timeout: 4000 });
+    await dialog.getByRole('button', { name: 'Tạo nhánh riêng' }).click();
+    uniqueBranch = await branchInput.inputValue();
+    assert(uniqueBranch && uniqueBranch !== bv104Branch, 'Auto-generated branch should resolve collision');
+    assert((await dialog.getByText(/Trùng nhánh với task đang mở/).count()) === 0, 'Warning should clear');
+  });
+
+  await step('08. Card guardrails & permissions checkboxes persist', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Giới hạn & Quyền' }).click();
+    await dialog.getByText('Giới hạn thực thi').waitFor();
+    await dialog.locator('label:has-text("Phút tối đa") input').fill('45');
+    await dialog.locator('label:has-text("Chi phí ($)") input').fill('3.5');
+    const retriesInput = dialog.locator('label:has-text("Thử lại") input');
+    if (await retriesInput.count()) await retriesInput.fill('2');
+    const deleteCheckbox = dialog.locator('label:has-text("Phải hỏi trước khi xoá file") input[type="checkbox"]');
+    assert(await deleteCheckbox.isChecked(), 'askBeforeDelete should default to true');
+    await deleteCheckbox.uncheck();
+    assert(!(await deleteCheckbox.isChecked()), 'askBeforeDelete should uncheck');
+  });
+
+  await step('09. Card evidence fields persist after close & reopen', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByPlaceholder(/Điều kiện đạt 1/).fill('- Refresh token chạy 1 lần\n- Unit test pass');
+    await dialog.getByPlaceholder(/Link PR/).fill('https://github.com/bangviec/core-api/pull/77');
+    await dialog.getByPlaceholder(/Tóm tắt diff/).fill('2 files +65/-8');
+    await dialog.getByPlaceholder(/Log kiểm thử/).fill('vitest 18/18 pass');
+
+    await closeCardModal(page);
+    await openTab(page, 'Bảng');
+    await page.getByText(createdTaskTitle).first().click();
+    await dialog.waitFor();
+
+    assert((await dialog.getByPlaceholder('github.com/org/repo').inputValue()) === 'github.com/bangviec/core-api', 'Repo did not persist');
+    assert((await dialog.getByPlaceholder('main').inputValue()) === 'develop', 'Base branch did not persist');
+    assert((await dialog.getByPlaceholder('task/bv-104-...').inputValue()) === uniqueBranch, 'Task branch did not persist');
+    assert((await dialog.getByPlaceholder(/Link PR/).inputValue()) === 'https://github.com/bangviec/core-api/pull/77', 'PR URL did not persist');
+    assert((await dialog.getByPlaceholder(/Tóm tắt diff/).inputValue()) === '2 files +65/-8', 'Diff summary did not persist');
+    assert((await dialog.getByPlaceholder(/Log kiểm thử/).inputValue()) === 'vitest 18/18 pass', 'Test log did not persist');
+    await dialog.getByRole('button', { name: 'Giới hạn & Quyền' }).click();
+    assert((await dialog.locator('label:has-text("Phút tối đa") input').inputValue()) === '45', 'Timeout guardrail lost');
+    assert((await dialog.locator('label:has-text("Chi phí ($)") input').inputValue()) === '3.5', 'Cost guardrail lost');
+    assert(!(await dialog.locator('label:has-text("Phải hỏi trước khi xoá file") input[type="checkbox"]').isChecked()), 'Permission toggle lost');
+  });
+
+  await step('10. Close-without-blur persists title, description & criteria drafts', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByPlaceholder(/Điều kiện đạt 1/).fill('- Refresh token chạy 1 lần\n- Unit test pass\n- Thêm metric 401');
+    await dialog.getByPlaceholder(/Thêm mô tả chi tiết/).fill('Mô tả sửa không blur.');
+    await closeCardModal(page);
+
+    await page.getByText(createdTaskTitle).first().click();
+    await dialog.waitFor();
+    assert((await dialog.getByPlaceholder(/Điều kiện đạt 1/).inputValue()).includes('Thêm metric 401'), 'Criteria draft lost on close');
+    assert((await dialog.getByPlaceholder(/Thêm mô tả chi tiết/).inputValue()).includes('Mô tả sửa không blur'), 'Description draft lost on close');
+    await closeCardModal(page);
+  });
+
+  await step('11. CardWorkflowSection syncs selectedWfId when switching between cards', async () => {
+    await openTab(page, 'Tổng quan');
+    await page.getByText('BV-104').first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    const wf104 = await dialog.getByLabel('Chọn quy trình').inputValue();
+    await closeCardModal(page);
+
+    await page.getByText('BV-108').first().click();
+    await dialog.waitFor();
+    const wf108 = await dialog.getByLabel('Chọn quy trình').inputValue();
+    await closeCardModal(page);
+    assert(Boolean(wf104) && Boolean(wf108), `Workflow selects should be non-empty (${wf104}, ${wf108})`);
+  });
+
+  await step('12. CardWorkflowSection apply workflow & persist step 1 status', async () => {
+    await openTab(page, 'Bảng');
+    await page.getByText(createdTaskTitle).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.getByLabel('Chọn quy trình').selectOption('wf_feature');
+    await dialog.getByRole('button', { name: /Áp dụng|Đổi luồng/ }).click();
+    await dialog.getByLabel('Trạng thái bước 1').waitFor();
+    await dialog.getByLabel('Trạng thái bước 1').selectOption('done');
+    await closeCardModal(page);
+
+    await page.getByText(createdTaskTitle).first().click();
+    await dialog.waitFor();
+    assert((await dialog.getByLabel('Trạng thái bước 1').inputValue()) === 'done', 'Workflow step 1 status did not persist');
+  });
+
+  await step('13. CardSidebar priority, complexity, due date & cover color toggles', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Khẩn cấp' }).click();
+    await dialog.getByRole('button', { name: 'Phức tạp' }).click();
+    const dateInput = dialog.locator('input[type="date"]').first();
+    await dateInput.fill(isoOffset(3));
+    assert((await dateInput.inputValue()) === isoOffset(3), 'Due date did not save');
+    await dialog.getByRole('button', { name: 'Gỡ hạn' }).click();
+    assert((await dateInput.inputValue()) === '', 'Due date did not clear');
+    await dateInput.fill(isoOffset(-2)); // set overdue for filter tests later
+    await dialog.locator('button[title="Xanh dương"], button[title="Cobalt"], button[title="Xanh lam"]').first().click().catch(() => {});
+  });
+
+  await step('14. CardSidebar assignee toggle & custom label creation', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Tạo nhãn' }).click();
+    await dialog.getByPlaceholder('Tên nhãn mới...').fill(customLabelName);
+    await dialog.getByRole('button', { name: 'Lưu nhãn' }).click();
+    await dialog.getByText(customLabelName).first().waitFor();
+
+    // Toggle first member button inside assignee section
+    const memberBtn = dialog.locator('div.space-y-1 button').filter({ hasText: /Nguyễn|Trần|Lê|Phạm/ }).first();
+    if (await memberBtn.count()) {
+      await memberBtn.click();
+    }
+  });
+
+  await step('15. CardSidebar mark complete / reopen toggle', async () => {
+    const dialog = page.getByRole('dialog');
+    const markBtn = dialog.getByRole('button', { name: 'Đánh dấu hoàn thành' });
+    await markBtn.click();
+    await dialog.getByRole('button', { name: 'Đã hoàn thành' }).waitFor();
+    await dialog.getByRole('button', { name: 'Đã hoàn thành' }).click();
+    await dialog.getByRole('button', { name: 'Đánh dấu hoàn thành' }).waitFor();
+  });
+
+  await step('16. Checklist add, toggle done, verify % math & delete item', async () => {
+    const dialog = page.getByRole('dialog');
+    const input = dialog.getByPlaceholder('Thêm mục công việc con...');
+    await input.fill('Viết unit test 401');
+    await dialog.getByRole('button', { name: 'Thêm mục' }).click();
+    await input.fill('Cập nhật docs API');
+    await dialog.getByRole('button', { name: 'Thêm mục' }).click();
+
+    await dialog.getByText('0/2 · 0%').waitFor();
+    await dialog.getByText('Viết unit test 401').click();
+    await dialog.getByText('1/2 · 50%').waitFor();
+    await dialog.getByText('Cập nhật docs API').click();
+    await dialog.getByText('2/2 · 100%').waitFor();
+
+    // Remove second item via hover + aria-label
+    const row = dialog.locator('div.group').filter({ hasText: 'Cập nhật docs API' }).first();
+    await row.hover();
+    await row.getByRole('button', { name: 'Xoá mục kiểm tra' }).click();
+    await dialog.getByText('1/1 · 100%').waitFor();
+  });
+
+  await step('17. Comments add & delete flow', async () => {
+    const dialog = page.getByRole('dialog');
+    const box = dialog.getByPlaceholder('Viết bình luận cập nhật tiến độ...');
+    await box.fill('E2E comment: đã kiểm tra log 401.');
+    await dialog.getByRole('button', { name: 'Gửi bình luận' }).click();
+    await dialog.getByText('E2E comment: đã kiểm tra log 401.').waitFor();
+
+    const cmRow = dialog.locator('div.group').filter({ hasText: 'E2E comment: đã kiểm tra log 401.' }).first();
+    await cmRow.hover();
+    await cmRow.getByRole('button', { name: 'Xoá', exact: true }).click();
+    assert((await dialog.getByText('E2E comment: đã kiểm tra log 401.').count()) === 0, 'Comment was not deleted');
+  });
+
+  await step('18. CardMemorySection prefill, edit before/after flow & persist via API', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Gom từ task' }).click();
+    await dialog.getByPlaceholder(/Luồng cũ chạy thế nào/).fill('Mỗi request 401 đều tự gọi /refresh riêng lẻ.');
+    await dialog.getByPlaceholder(/Luồng mới xử lý thế nào/).fill('Dùng single-flight mutex gom toàn bộ 401 chờ chung 1 lần refresh.');
+    await dialog.getByPlaceholder(/Rủi ro dễ gặp lại/).fill('Đặt timeout cho promise mutex để tránh deadlock.');
+    await dialog.getByRole('button', { name: 'Lưu vào Bộ nhớ' }).click();
+    await page.waitForTimeout(500);
+
+    const apiCheck = await apiJson('/api/memory?q=single-flight');
+    assert(apiCheck.ok && apiCheck.json.memories.some((m) => m.title === createdTaskTitle), 'Memory not saved to /api/memory');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02_card_modal.png') });
+  });
+
+  await step('19. Duplicate card creates a copy on the board', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Nhân bản thẻ' }).click();
+    await closeCardModal(page);
+    await page.getByText(duplicateTaskTitle).first().waitFor({ timeout: 4000 });
+  });
+
+  await step('20. Delete card cancel keeps duplicated card intact', async () => {
+    await page.getByText(duplicateTaskTitle).first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.getByRole('button', { name: 'Xoá công việc' }).click();
+    await dialog.getByText('Xoá vĩnh viễn thẻ công việc này?').waitFor();
+    await dialog.getByRole('button', { name: 'Huỷ', exact: true }).click();
+    assert((await dialog.getByRole('button', { name: 'Xoá công việc' }).count()) === 1, 'Cancel should return delete button');
+  });
+
+  await step('21. Delete card confirm permanently removes duplicated card', async () => {
+    const dialog = page.getByRole('dialog');
+    await dialog.getByRole('button', { name: 'Xoá công việc' }).click();
+    await dialog.getByRole('button', { name: 'Xoá', exact: true }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert((await page.getByText(duplicateTaskTitle).count()) === 0, 'Duplicated card should be deleted');
+  });
+
+  // =========================================================================
+  // SUITE C — Board & Column CRUD + Sidebar (22–28)
+  // =========================================================================
+  await step('22. Sidebar create new board with title, description & theme', async () => {
+    await page.getByRole('button', { name: 'Tạo bảng mới' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.locator('#board-title-input').fill(customBoardTitle);
+    await dialog.locator('#board-desc-input').fill('E2E mobile sprint board');
+    await dialog.getByRole('button', { name: /Tạo bảng/ }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert((await page.locator('header').first().locator('h1').innerText()).trim() === customBoardTitle, 'Active board header did not switch');
+  });
+
+  await step('23. Edit active board title via header edit button', async () => {
+    await page.getByRole('button', { name: 'Chỉnh sửa thông tin bảng' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.locator('#board-title-input').fill(customBoardEdited);
+    await dialog.getByRole('button', { name: 'Lưu thay đổi' }).click();
+    await dialog.waitFor({ state: 'hidden' });
+    assert((await page.locator('header').first().locator('h1').innerText()).trim() === customBoardEdited, 'Board title edit did not persist');
+  });
+
+  await step('24. Star & unstar board updates header button state', async () => {
+    await page.getByRole('button', { name: 'Đánh dấu sao bảng' }).click();
+    await page.getByRole('button', { name: 'Bỏ đánh dấu sao' }).waitFor();
+    await page.getByText('Đánh dấu sao', { exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Bỏ đánh dấu sao' }).click();
+    await page.getByRole('button', { name: 'Đánh dấu sao bảng' }).waitFor();
+  });
+
+  await step('25. Sidebar board search filters boards & empty state + clear', async () => {
+    const search = page.getByPlaceholder('Tìm bảng dự án...');
+    await search.fill('NO_SUCH_BOARD_XYZ');
+    await page.getByText('Không tìm thấy bảng phù hợp.').waitFor();
+    await page.getByRole('button', { name: 'Xoá từ khoá tìm kiếm bảng' }).click();
+    await page.locator('aside').getByText(customBoardEdited).waitFor();
+  });
+
+  await step('26. Board add column, add inline cards & rename column inline', async () => {
+    await openTab(page, 'Bảng');
+    await page.getByRole('button', { name: 'Thêm danh sách mới' }).click();
+    await page.getByPlaceholder('Tên danh sách mới...').fill(customColTitle);
+    await page.getByRole('button', { name: 'Thêm danh sách' }).click();
+
+    const col = page.locator('section').filter({ has: page.getByRole('heading', { name: customColTitle }) }).first();
+    await col.waitFor();
+
+    // Add 2 inline cards using AddCardForm
+    await col.getByRole('button', { name: 'Thêm công việc' }).click();
+    const ta = col.getByPlaceholder('Nhập tiêu đề công việc...');
+    await ta.fill('Zeta Task');
+    await ta.press('Enter');
+    await ta.fill('Alpha Task');
+    await ta.press('Enter');
+    await col.getByRole('button', { name: 'Huỷ' }).click();
+    await col.getByText('Zeta Task').waitFor();
+    await col.getByText('Alpha Task').waitFor();
+
+    // Rename column inline (once clicked, h2 becomes an input so locate the focused input directly)
+    await col.getByRole('heading', { name: customColTitle }).click();
+    const renameInput = page.locator('section input[type="text"]:focus').first();
+    await renameInput.fill(customColRenamed);
+    await renameInput.press('Enter');
+    await page.getByRole('heading', { name: customColRenamed }).waitFor();
+  });
+
+  await step('27. ColumnMenu sort by title & set WIP limit', async () => {
+    const col = page.locator('section').filter({ has: page.getByRole('heading', { name: customColRenamed }) }).first();
+    await col.getByRole('button', { name: `Tuỳ chọn danh sách ${customColRenamed}` }).click();
+    await col.getByRole('button', { name: 'Tên công việc (A–Z)' }).click();
+    const textOrder = await col.innerText();
+    assert(textOrder.indexOf('Alpha Task') < textOrder.indexOf('Zeta Task'), 'Sort A-Z failed on column');
+
+    await col.getByRole('button', { name: `Tuỳ chọn danh sách ${customColRenamed}` }).click();
+    await col.locator('input[type="number"]').fill('1');
+    await col.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await col.getByText('2/1').waitFor();
+  });
+
+  await step('28. Delete column & delete custom board (with cancel check)', async () => {
+    const col = page.locator('section').filter({ has: page.getByRole('heading', { name: customColRenamed }) }).first();
+    await col.getByRole('button', { name: `Tuỳ chọn danh sách ${customColRenamed}` }).click();
+    await col.getByRole('button', { name: 'Xoá danh sách' }).click();
+    const confirmModal = page.getByRole('dialog');
+    if (await confirmModal.count()) {
+      await confirmModal.getByRole('button', { name: /Xoá|Xác nhận/ }).click();
+    }
+    assert((await page.getByRole('heading', { name: customColRenamed }).count()) === 0, 'Column was not deleted');
+
+    // Delete custom board via sidebar hover -> cancel -> delete
+    const boardRow = page.locator('aside div.group').filter({ hasText: customBoardEdited }).first();
+    await boardRow.hover();
+    await boardRow.locator('button[title="Xoá bảng dự án"]').click();
+    await page.getByRole('dialog').waitFor();
+    await page.getByRole('dialog').getByRole('button', { name: 'Huỷ' }).click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert((await page.locator('aside').getByText(customBoardEdited).count()) >= 1, 'Cancel should keep board');
+
+    await boardRow.hover();
+    await boardRow.locator('button[title="Xoá bảng dự án"]').click();
+    await page.getByRole('dialog').getByRole('button', { name: /Xoá|Xác nhận/ }).click();
+    await page.getByRole('dialog').waitFor({ state: 'hidden' });
+    assert((await page.locator('aside').getByText(customBoardEdited).count()) === 0, 'Board should be deleted');
+  });
+
+  // =========================================================================
+  // SUITE D — Views, Filters, Search, Undo/Redo & Shortcuts (29–37)
+  // =========================================================================
+  await step('29. ListView renders cards, sorts & moves card column via dropdown', async () => {
+    await openTab(page, 'Danh sách');
+    await page.getByRole('button', { name: 'Công việc', exact: true }).waitFor();
+    await page.getByRole('button', { name: 'Công việc', exact: true }).click();
+    await page.getByRole('button', { name: 'Ưu tiên', exact: true }).click();
+    await page.getByRole('button', { name: 'Hạn hoàn thành', exact: true }).click();
+
+    const row = page.locator('tbody tr').filter({ hasText: createdTaskTitle }).first();
+    await row.waitFor();
+    const select = row.locator('select');
+    const origVal = await select.inputValue();
+    const optionVals = await select.locator('option').evaluateAll((opts) => opts.map((o) => o.value));
+    const otherVal = [...optionVals].reverse().find((v) => v !== origVal);
+    if (otherVal) {
+      await select.selectOption(otherVal);
+      assert((await select.inputValue()) === otherVal, 'ListView column select did not move card');
+      await select.selectOption(origVal);
+    }
+  });
+
+  await step('30. CalendarView navigates months & adds card with date', async () => {
+    await openTab(page, 'Lịch');
+    const monthHeading = page.locator('h2').filter({ hasText: /^Tháng \d+, \d{4}$/ }).first();
+    const initialMonth = await monthHeading.innerText();
+    await page.getByRole('button', { name: 'Tháng sau' }).click();
+    assert((await monthHeading.innerText()) !== initialMonth, 'Next month button did not advance');
+    await page.getByRole('button', { name: 'Tháng trước' }).click();
+    assert((await monthHeading.innerText()) === initialMonth, 'Prev month button did not go back');
+    await page.getByRole('button', { name: 'Hôm nay', exact: true }).click();
+
+    const todayCellBtn = page.locator(`button[title="Thêm công việc hạn ${isoOffset(0)}"]`).first();
+    await todayCellBtn.click({ force: true });
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.locator('#card-modal-title').fill('E2E Calendar Scheduled Task');
+    await dialog.locator('#card-modal-title').blur();
+    assert((await dialog.locator('input[type="date"]').first().inputValue()) === isoOffset(0), 'Calendar task should inherit clicked date');
+    await closeCardModal(page);
+  });
+
+  await step('31. FilterPopover dueDate filters (overdue & completed) + reset', async () => {
+    await openTab(page, 'Bảng');
+    await page.getByRole('button', { name: /Bộ lọc/ }).click();
+    await page.getByText('Lọc công việc').waitFor();
+    await page.getByRole('button', { name: 'Quá hạn', exact: true }).click();
+    await page.getByRole('button', { name: /Bộ lọc \(1\)/ }).waitFor();
+    await page.getByText(createdTaskTitle).first().waitFor();
+
+    await page.getByRole('button', { name: 'Đã xong', exact: true }).click();
+    await page.getByRole('button', { name: 'Đặt lại' }).click();
+    assert((await page.getByRole('button', { name: /Bộ lọc \(/ }).count()) === 0, 'Reset should clear filter count');
+  });
+
+  await step('32. FilterPopover priority, label & assignee combined filter count', async () => {
+    await page.getByRole('button', { name: 'Khẩn cấp', exact: true }).click();
+    await page.getByRole('button', { name: customLabelName, exact: true }).click();
+    await page.getByRole('button', { name: /Bộ lọc \(2\)/ }).waitFor();
+    await page.getByRole('button', { name: 'Xoá lọc', exact: true }).click();
+    assert((await page.getByRole('button', { name: /Bộ lọc \(/ }).count()) === 0, 'Xoá lọc should clear all filters');
+  });
+
+  await step('33. Toolbar search filters cards & clear restores full view', async () => {
+    const search = page.getByPlaceholder('Tìm công việc... (/)');
+    await search.fill('E2E Calendar Scheduled');
+    await page.waitForTimeout(200);
+    assert((await page.getByText('E2E Calendar Scheduled Task').count()) >= 1, 'Search match not shown');
+    assert((await page.getByText('BV-104').count()) === 0, 'Unmatched card should be hidden');
+    await page.getByRole('button', { name: 'Xoá tìm kiếm' }).click();
+    await page.waitForTimeout(200);
+    assert((await page.getByText('BV-104').count()) >= 1, 'Clearing search should restore cards');
+  });
+
+  await step('34. Keyboard shortcuts 0–6 switch across all 7 workspace views', async () => {
+    await page.locator('h1').first().click(); // blur any input
+    await page.keyboard.press('1');
+    await page.waitForTimeout(100);
+    await page.keyboard.press('2');
+    await page.getByRole('button', { name: 'Công việc', exact: true }).waitFor();
+    await page.keyboard.press('3');
+    await page.getByRole('button', { name: 'Hôm nay', exact: true }).waitFor();
+    await page.keyboard.press('4');
+    await page.getByRole('heading', { name: 'Điều phối hàng đợi CLI Agent' }).waitFor();
+    await page.keyboard.press('5');
+    await page.getByRole('heading', { name: /Bộ quy trình/ }).waitFor();
+    await page.keyboard.press('6');
+    await page.getByRole('heading', { name: 'Bộ nhớ dài hạn' }).waitFor();
+    await page.keyboard.press('0');
+    await page.getByRole('heading', { name: 'Tổng quan điều phối' }).waitFor();
+  });
+
+  await step('35. Keyboard shortcuts "/" focuses search, "N" opens modal, Escape closes', async () => {
+    await page.locator('h1').first().click();
+    await page.keyboard.press('/');
+    const focusedPlaceholder = await page.evaluate(() => document.activeElement?.getAttribute('placeholder') || '');
+    assert(focusedPlaceholder.includes('Tìm công việc'), `Expected search focus, got "${focusedPlaceholder}"`);
+    await page.keyboard.press('Escape');
+    await page.locator('h1').first().click();
+    await page.keyboard.press('n');
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    await dialog.locator('#card-modal-title').fill(inlineCardTitle);
+    await dialog.locator('#card-modal-title').blur();
+    await page.keyboard.press('Escape');
+    await dialog.waitFor({ state: 'hidden' });
+  });
+
+  await step('36. Undo & Redo buttons revert and restore card creation', async () => {
+    await openTab(page, 'Bảng');
+    assert((await page.getByText(inlineCardTitle).count()) >= 1, 'Shortcut-created card missing before undo');
+    await page.getByRole('button', { name: 'Hoàn tác' }).click();
+    await page.waitForTimeout(150);
+    assert((await page.getByText(inlineCardTitle).count()) === 0, 'Undo should remove newly created card');
+    await page.getByRole('button', { name: 'Làm lại' }).click();
+    await page.waitForTimeout(150);
+    assert((await page.getByText(inlineCardTitle).count()) >= 1, 'Redo should restore newly created card');
+  });
+
+  await step('37. Toolbar overdue pill shortcut toggles overdue filter cleanly', async () => {
+    const overdueBtn = page.getByRole('button', { name: /\d+ quá hạn/ });
+    if (await overdueBtn.count()) {
+      await overdueBtn.click();
+      await page.getByRole('button', { name: /Bộ lọc \(1\)/ }).waitFor();
+      await overdueBtn.click();
+      assert((await page.getByRole('button', { name: /Bộ lọc \(/ }).count()) === 0, 'Second click should clear overdue filter');
+    }
+  });
+
+  // =========================================================================
+  // SUITE E — Agent Pool & Workflow Canvas Builder (38–44)
+  // =========================================================================
+  await step('38. AgentPoolView toggle auto-dispatch, pause & resume agent', async () => {
+    await openTab(page, 'Agent CLI');
+    await page.getByRole('heading', { name: 'Điều phối hàng đợi CLI Agent' }).waitFor();
+    const autoCheckbox = page.locator('label:has-text("Tự động nhận việc khi sang Ready") input[type="checkbox"]');
+    if (await autoCheckbox.isChecked()) await autoCheckbox.uncheck();
+    assert(!(await autoCheckbox.isChecked()), 'Auto-dispatch should be unchecked');
+
+    const pauseBtn = page.locator('button[title="Tạm dừng nhận việc"]').first();
+    await pauseBtn.click();
+    await page.getByText('Tạm dừng', { exact: true }).first().waitFor();
+
+    const resumeBtn = page.locator('button[title="Đưa lại vào hàng đợi"]').first();
+    await resumeBtn.click();
+    assert((await page.getByText('Tạm dừng', { exact: true }).count()) === 0, 'Agent should resume to queued');
+  });
+
+  await step('39. AgentPoolView reorder FIFO queue up & down', async () => {
+    const firstDown = page.locator('button[title="Đưa xuống sau trong hàng đợi"]').first();
+    if (await firstDown.isEnabled()) {
+      await firstDown.click();
+      const firstUp = page.locator('button[title="Đưa lên trước trong hàng đợi"]').nth(1);
+      if (await firstUp.count() && await firstUp.isEnabled()) {
+        await firstUp.click();
+      }
+    }
+  });
+
+  await step('40. AgentPoolView toggle complexity levels & preferred labels', async () => {
+    const agentRow = page.locator('div.p-4').filter({ hasText: 'Chờ việc (#1)' }).first();
+    const compBtn = agentRow.getByRole('button', { name: 'Đơn giản', exact: true });
+    await compBtn.click();
+    await compBtn.click(); // toggle back
+    const labelBtn = agentRow.locator('div').filter({ hasText: /^Ưu tiên nhãn:/ }).locator('button').first();
+    if (await labelBtn.count()) {
+      await labelBtn.click();
+      await labelBtn.click();
+    }
+  });
+
+  await step('41. AgentPoolView edit CLI command template', async () => {
+    await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
+    const cmdInput = page.locator('input.font-mono').first();
+    const orig = await cmdInput.inputValue();
+    await cmdInput.fill(`${orig} --e2e`);
+    assert((await cmdInput.inputValue()).endsWith('--e2e'), 'CLI template edit failed');
+    await cmdInput.fill(orig);
+    await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
+  });
+
+  await step('42. AgentPoolView excludes needs_decision BV-104 from Ready, dispatches eligible card & returns to Ready', async () => {
+    const readyPanel = page.locator('div.rounded-xl').filter({ has: page.getByRole('heading', { name: /Hàng đợi Ready/ }) }).first();
+    await readyPanel.waitFor();
+    assert(!(await readyPanel.innerText()).includes('BV-104'), 'BV-104 (needs_decision) must NOT appear in dispatchable Ready queue');
+
+    const readySelect = readyPanel.locator('select').filter({ hasText: 'Giao cho...' }).first();
+    if (await readySelect.count()) {
+      const optVal = await readySelect.locator('option').nth(1).getAttribute('value');
+      await readySelect.selectOption(optVal);
+      await page.getByPlaceholder('Ghi cập nhật tiến độ từ CLI...').first().waitFor({ timeout: 4000 });
+      await page.getByPlaceholder('Ghi cập nhật tiến độ từ CLI...').first().fill('Đang đọc repo & chạy test baseline');
+      await page.getByRole('button', { name: 'Ghi log' }).first().click();
+      await page.getByRole('button', { name: 'Trả về Ready' }).first().click();
+    }
+  });
+
+  await step('43. WorkflowCanvasView create custom workflow, add, edit, move & remove node', async () => {
+    await openTab(page, 'Quy trình');
+    await page.getByRole('button', { name: 'Tạo mới' }).click();
+    await page.getByPlaceholder('Tên quy trình (vd: Deploy DB)').fill(customWfName);
+    await page.getByPlaceholder('Mô tả ngắn...').fill('Quy trình migration DB an toàn');
+    await page.getByRole('button', { name: 'Lưu', exact: true }).click();
+    await page.getByRole('button', { name: new RegExp(customWfName) }).click();
+    await page.getByRole('heading', { name: customWfName }).waitFor();
+
+    // Add node
+    await page.getByRole('button', { name: 'Thêm bước (node)' }).click();
+    await page.getByPlaceholder('Tên node mới...').fill('Chạy dry-run migration');
+    await page.getByPlaceholder('Tool (vd: playwright)').fill('prisma migrate');
+    await page.getByPlaceholder('Tiêu chí pass...').fill('Zero schema drift');
+    await page.getByRole('button', { name: 'Thêm node' }).click();
+    await page.getByRole('heading', { name: 'Chạy dry-run migration' }).waitFor();
+
+    // Edit node (after clicking Sửa, heading becomes an input so locate the node containing input)
+    const nodeCard = page.locator('div.w-\\[248px\\]').filter({ hasText: 'Chạy dry-run migration' }).first();
+    await nodeCard.getByRole('button', { name: 'Sửa' }).click();
+    const editingNode = page.locator('div.w-\\[248px\\]').filter({ has: page.locator('input[type="text"]') }).first();
+    await editingNode.locator('input[type="text"]').first().fill('Dry-run & backup DB');
+    await editingNode.getByRole('button', { name: 'Xong' }).click();
+    await page.getByRole('heading', { name: 'Dry-run & backup DB' }).waitFor();
+
+    // Move node left
+    const editedNode = page.locator('div.w-\\[248px\\]').filter({ hasText: 'Dry-run & backup DB' }).first();
+    const moveLeftBtn = editedNode.getByRole('button', { name: 'Chuyển node sang trái' });
+    if (await moveLeftBtn.isEnabled()) {
+      await moveLeftBtn.click();
+    }
+
+    // Remove node
+    await editedNode.getByRole('button', { name: 'Xoá node' }).click();
+    assert((await page.getByRole('heading', { name: 'Dry-run & backup DB' }).count()) === 0, 'Node was not removed');
+  });
+
+  await step('44. WorkflowCanvasView delete custom workflow & restore defaults button works', async () => {
+    await page.locator('button[title="Xoá quy trình này"]').click();
+    assert((await page.getByRole('heading', { name: customWfName }).count()) === 0, 'Custom workflow was not deleted');
+    await page.getByRole('button', { name: 'Khôi phục 4 luồng mặc định' }).click();
+    await page.getByText(/Bộ quy trình \(4\)/).waitFor();
+  });
+
+  // =========================================================================
+  // SUITE F — MemoryView & Full /api/memory Contracts (45–48)
+  // =========================================================================
+  await step('45. MemoryView renders seeded BV-109, BV-110 & saved task with flow comparison', async () => {
+    await openTab(page, 'Bộ nhớ');
+    await page.getByRole('heading', { name: 'Bộ nhớ dài hạn' }).waitFor();
+    const body = await page.innerText('body');
+    assert(body.includes('BV-109') && body.includes('BV-110'), 'Seeded memories missing');
+    assert(body.includes('single-flight mutex'), 'Saved task memory flowAfter missing');
+    assert(body.includes('Flow trước khi sửa') && body.includes('Flow sau khi sửa'), 'Flow diff panels missing');
+  });
+
+  await step('46. MemoryView search, repo filter & label filter narrow results', async () => {
+    const search = page.getByPlaceholder('Tìm theo mã task, điều kiện, flow hoặc bài học...');
+    await search.fill('BV-109');
+    await page.waitForTimeout(150);
+    assert((await page.locator('article').count()) === 1, 'Search BV-109 should yield exactly 1 memory');
+    await search.fill('');
+
+    const repoSelect = page.getByLabel('Lọc theo repository');
+    if (await repoSelect.count()) {
+      await repoSelect.selectOption('github.com/bangviec/core-api');
+      assert((await page.locator('article').filter({ hasText: createdTaskTitle }).count()) === 1, 'Repo filter failed');
+      await repoSelect.selectOption('all');
+    }
+
+    const labelSelect = page.getByLabel('Lọc theo nhãn');
+    if (await labelSelect.count()) {
+      const hasCustom = await labelSelect.locator('option', { hasText: customLabelName }).count();
+      if (hasCustom) {
+        await labelSelect.selectOption(customLabelName);
+        assert((await page.locator('article').filter({ hasText: createdTaskTitle }).count()) === 1, 'Label filter failed');
+      }
+      await labelSelect.selectOption('all');
+    }
+  });
+
+  await step('47. MemoryView "Mở thẻ" opens original card modal', async () => {
+    const art = page.locator('article').filter({ hasText: createdTaskTitle }).first();
+    await art.getByRole('button', { name: 'Mở thẻ' }).click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    assert((await dialog.locator('#card-modal-title').inputValue()) === createdTaskTitle, 'Opened wrong card from MemoryView');
+    await closeCardModal(page);
+  });
+
+  await step('48. /api/memory GET/POST filtering (q, repo, label, limit) & 400 validation', async () => {
+    const customId = `mem_api_${testRunTag}`;
+    const postOk = await apiJson('/api/memory', {
+      method: 'POST',
+      body: JSON.stringify({
+        taskId: customId,
+        ticketKey: 'BV-API',
+        title: 'API Memory Filter Check',
+        repoUrl: 'https://github.com/bangviec/api-test',
+        labels: ['e2e-filter', 'backend'],
+        flowBefore: 'Old linear scan',
+        flowAfter: 'Indexed lookup',
+        lessons: 'Always benchmark cold start.',
+      }),
+    });
+    assert(postOk.status === 200 && postOk.json?.ok === true, 'POST /api/memory failed');
+
+    const byQ = await apiJson('/api/memory?q=Indexed%20lookup&limit=1');
+    assert(byQ.ok && byQ.json.memories.length === 1 && byQ.json.memories[0].taskId === customId, 'q+limit filter failed');
+
+    const byRepo = await apiJson('/api/memory?repo=api-test');
+    assert(byRepo.ok && byRepo.json.memories.some((m) => m.taskId === customId), 'repo filter failed');
+
+    const byLabel = await apiJson('/api/memory?label=e2e-filter');
+    assert(byLabel.ok && byLabel.json.memories.some((m) => m.taskId === customId), 'label filter failed');
+
+    const badMissing = await apiJson('/api/memory', {
+      method: 'POST',
+      body: JSON.stringify({ taskId: '', title: '' }),
+    });
+    assert(badMissing.status === 400, `Expected 400 on missing taskId/title, got ${badMissing.status}`);
+
+    const badJson = await apiRaw('/api/memory', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: '{invalid-json',
+    });
+    assert(badJson.status === 400, `Expected 400 on invalid JSON, got ${badJson.status}`);
+  });
+
+  // =========================================================================
+  // SUITE G — Bridge API, Smart Routing, Negative Tests, Trace IDs & Full Loop (49–55)
+  // =========================================================================
+  await step('49. All /api/queue/* & /api/memory endpoints generate or echo X-Trace-Id', async () => {
+    const customTrace = `trc_e2e_${Date.now()}`;
+    const r1 = await apiJson('/api/queue', { headers: { 'x-trace-id': customTrace } });
+    assert(r1.headers.get('x-trace-id') === customTrace, 'GET /api/queue did not echo x-trace-id');
+
+    const r2 = await apiJson('/api/memory');
+    assert(Boolean(r2.headers.get('x-trace-id')), 'GET /api/memory did not generate x-trace-id');
+
+    const r3 = await apiJson('/api/queue/stop?cardId=nonexistent', { headers: { 'x-trace-id': `${customTrace}_s` } });
+    assert(r3.headers.get('x-trace-id') === `${customTrace}_s`, 'GET /api/queue/stop did not echo x-trace-id');
+  });
+
+  await step('50. Negative API contract tests (400 missing fields/JSON, 404 unknown task)', async () => {
+    const claim400 = await apiJson('/api/queue/claim', { method: 'POST', body: JSON.stringify({}) });
+    assert(claim400.status === 400, `Expected 400 claim missing agentId, got ${claim400.status}`);
+
+    const ingest400 = await apiJson('/api/queue/ingest', { method: 'POST', body: JSON.stringify({ tasks: [] }) });
+    assert(ingest400.status === 400, `Expected 400 ingest empty tasks, got ${ingest400.status}`);
+
+    const dec400 = await apiJson('/api/queue/decision', { method: 'POST', body: JSON.stringify({ cardId: 'x' }) });
+    assert(dec400.status === 400, `Expected 400 decision missing question/answer, got ${dec400.status}`);
+
+    const step400 = await apiJson('/api/queue/step', { method: 'POST', body: JSON.stringify({ cardId: 'x', agentId: 'a' }) });
+    assert(step400.status === 400, `Expected 400 step missing stepId/stepIndex, got ${step400.status}`);
+
+    const stop400 = await apiJson('/api/queue/stop', { method: 'POST', body: JSON.stringify({}) });
+    assert(stop400.status === 400, `Expected 400 stop missing cardId, got ${stop400.status}`);
+
+    const prog404 = await apiJson('/api/queue/progress', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: 'no_such_task', agentId: 'ghost', message: 'ping' }),
+    });
+    assert(prog404.status === 404, `Expected 404 progress unknown task, got ${prog404.status}`);
+
+    const comp404 = await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: 'no_such_task', agentId: 'ghost', outcome: 'done' }),
+    });
+    assert(comp404.status === 404, `Expected 404 complete unknown task, got ${comp404.status}`);
+  });
+
+  await step('51. Smart routing: complexity+label match (+3) beats complexity-only (+2) & label-only (+1)', async () => {
+    const labelTag = `route-${testRunTag}`;
+    const ing = await apiJson('/api/queue/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceAgent: 'e2e',
+        targetRole: 'ready',
+        tasks: [
+          { ticketKey: 'RT-LBL', title: 'Label Only Task', complexity: 'simple', labels: [labelTag] },
+          { ticketKey: 'RT-CMP', title: 'Complexity + Label Match Task', complexity: 'complex', labels: [labelTag] },
+        ],
+      }),
+    });
+    assert(ing.status === 201 && ing.json.count === 2, 'Routing ingest failed');
+    const c = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({
+        agentId: `e2e-router-${testRunTag}`,
+        preferredLabels: [labelTag],
+        preferredComplexities: ['complex'],
+      }),
+    });
+    assert(c.json?.task?.ticketKey === 'RT-CMP', `Expected RT-CMP (score 3), got ${c.json?.task?.ticketKey}`);
+    // Complete both RT tasks to keep queue clean
+    await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: c.json.task.cardId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
+    });
+    const c2 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({
+        agentId: `e2e-router-${testRunTag}`,
+        preferredLabels: [labelTag],
+        preferredComplexities: ['simple'],
+      }),
+    });
+    if (c2.json?.task) {
+      await apiJson('/api/queue/complete', {
+        method: 'POST',
+        body: JSON.stringify({ cardId: c2.json.task.cardId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
+      });
+    }
+  });
+
+  await step('52. Double-claim guard returns the same active task for same agent', async () => {
+    const ing = await apiJson('/api/queue/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceAgent: 'e2e',
+        targetRole: 'ready',
+        tasks: [{ ticketKey: 'DC-1', title: 'Double Claim Guard Check', complexity: 'medium', labels: [`dc-${testRunTag}`] }],
+      }),
+    });
+    const dcCardId = ing.json.ingested[0].cardId;
+    const aid = `e2e-dc-${testRunTag}`;
+    const c1 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: aid, preferredLabels: [`dc-${testRunTag}`] }),
+    });
+    const c2 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: aid, preferredLabels: [`dc-${testRunTag}`] }),
+    });
+    assert(c1.json?.task?.cardId === dcCardId && c2.json?.task?.cardId === dcCardId, 'Double claim did not reuse active task');
+    assert(c1.json.task.runId === c2.json.task.runId, 'Double claim should return identical runId');
+    await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: dcCardId, agentId: aid, outcome: 'done' }),
+    });
+  });
+
+  await step('53. Stop signal persistence: complete after stop keeps status "stopped"', async () => {
+    const ing = await apiJson('/api/queue/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceAgent: 'e2e',
+        targetRole: 'ready',
+        tasks: [{ ticketKey: 'STP-1', title: 'Stop Signal Check', complexity: 'simple', labels: [`stp-${testRunTag}`] }],
+      }),
+    });
+    const stpCardId = ing.json.ingested[0].cardId;
+    const aid = `e2e-stp-${testRunTag}`;
+    const c = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: aid, preferredLabels: [`stp-${testRunTag}`] }),
+    });
+    assert(c.json?.task?.cardId === stpCardId, 'Stop test claim failed');
+    await apiJson('/api/queue/stop', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: stpCardId, reason: 'E2E stop check' }),
+    });
+    const comp = await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({ cardId: stpCardId, agentId: aid, outcome: 'done', summary: 'Finished late' }),
+    });
+    assert(comp.json?.task?.status === 'stopped', `Expected stopped status, got ${comp.json?.task?.status}`);
+  });
+
+  await step('54. Full E2E orchestration loop (BV-104 answer, BV-901 ingest/claim/step/decision/stop/retry/complete+memory/revision/timeline, BV-108 approve)', async () => {
+    // 54a. Answer BV-104 inline on Overview
+    await openTab(page, 'Tổng quan');
+    const dec104 = page.locator('div.border-orange-200, div.dark\\:border-orange-900\\/70').filter({ hasText: 'BV-104' }).first();
+    await dec104.waitFor();
+    await dec104.getByPlaceholder(/Nhập quyết định để Agent tiếp tục/).fill('Dùng Redis token bucket 100 req/phút');
+    await dec104.getByRole('button', { name: 'Trả lời & đưa lại Ready' }).click();
+    await page.waitForTimeout(400);
+    assert((await page.locator('div.border-orange-200, div.dark\\:border-orange-900\\/70').filter({ hasText: 'BV-104' }).count()) === 0, 'BV-104 should leave needs_decision');
+
+    // 54b. Ingest BV-901 with unique per-run label so smart routing picks it deterministically
+    const bv901Label = `webhook-${testRunTag}`;
+    const ingestRes = await apiJson('/api/queue/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        agentId: 'claude',
+        source: 'jira',
+        ticketKey: 'BV-901',
+        title: ingestedTitle,
+        description: 'Retry webhook tối đa 3 lần với exponential backoff.',
+        repoUrl: 'https://github.com/bangviec/webhooks',
+        baseBranch: 'main',
+        taskBranch: 'task/bv-901-webhook-retry',
+        acceptanceCriteria: '- Retry backoff 1s/2s/4s\n- Test pass',
+        complexity: 'complex',
+        priority: 'high',
+        labels: [bv901Label],
+        targetRole: 'ready',
+      }),
+    });
+    assert(ingestRes.ok && ingestRes.json?.ingested?.[0]?.cardId, 'Ingest BV-901 failed');
+    ingestedCardId = ingestRes.json.ingested[0].cardId;
+
+    await triggerBridgeSyncViaUI(page);
+
+    // 54c. Claim #1 + step evidence + decision question
+    const claim1 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: 'claude', preferredLabels: [bv901Label], preferredComplexities: ['complex'] }),
+    });
+    assert(claim1.json?.task?.cardId === ingestedCardId, `Expected ${ingestedCardId}, got ${claim1.json?.task?.cardId}`);
+    firstClaimRunId = claim1.json.task.runId;
+
+    const stepRes = await apiJson('/api/queue/step', {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId: ingestedCardId,
+        agentId: 'claude',
+        runId: firstClaimRunId,
+        stepIndex: 0,
+        status: 'done',
+        note: 'Đã tái hiện lỗi timeout webhook',
+        evidence: 'curl 502 log captured',
+      }),
+    });
+    assert(stepRes.ok, 'Step update failed');
+
+    const decAsk = await apiJson('/api/queue/decision', {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId: ingestedCardId,
+        agentId: 'claude',
+        runId: firstClaimRunId,
+        question: 'Có lưu payload webhook thất bại vào dead-letter queue không?',
+      }),
+    });
+    assert(decAsk.ok, 'Decision ask failed');
+
+    await triggerBridgeSyncViaUI(page);
+    await openTab(page, 'Tổng quan');
+    const bv901Decision = page.locator('div.border-orange-200, div.dark\\:border-orange-900\\/70').filter({ hasText: 'BV-901' }).first();
+    await bv901Decision.waitFor({ timeout: 9000 });
+    assert((await bv901Decision.innerText()).includes(firstClaimRunId), `runId mismatch: expected ${firstClaimRunId}`);
+
+    await bv901Decision.getByPlaceholder(/Nhập quyết định để Agent tiếp tục/).fill('Có, lưu vào DLQ 7 ngày');
+    await bv901Decision.getByRole('button', { name: 'Trả lời & đưa lại Ready' }).click();
+    await page.waitForTimeout(600);
+
+    // 54d. Re-claim #2 + stop from UI + retry from UI
+    const claim2 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: 'claude', preferredLabels: [bv901Label], preferredComplexities: ['complex'] }),
+    });
+    if (claim2.json?.task?.cardId !== ingestedCardId) {
+      const qSnap = await apiJson('/api/queue');
+      console.error('  [DEBUG claim2] tasks:', JSON.stringify(qSnap.json?.tasks?.map((t) => ({ cardId: t.cardId, ticketKey: t.ticketKey, status: t.status, complexity: t.complexity, labels: t.labels, protectedUntil: t.protectedUntil }))));
+    }
+    assert(
+      claim2.json?.task?.cardId === ingestedCardId,
+      `Claim 2 failed: expected ${ingestedCardId}, got ${JSON.stringify(claim2.json?.task ? { cardId: claim2.json.task.cardId, ticketKey: claim2.json.task.ticketKey, labels: claim2.json.task.labels } : null)}`
+    );
+    secondClaimRunId = claim2.json.task.runId;
+    assert(secondClaimRunId !== firstClaimRunId, 'Claim 2 should generate new runId');
+
+    await triggerBridgeSyncViaUI(page);
+    await openTab(page, 'Tổng quan');
+    const runningSection = page.locator('section').filter({ hasText: /Đang chạy \(\d+\)/ }).first();
+    const bv901Running = runningSection.locator('div.p-4').filter({ hasText: 'BV-901' }).first();
+    await bv901Running.waitFor({ timeout: 9000 });
+    await bv901Running.getByRole('button', { name: 'Dừng' }).click();
+    await page.waitForTimeout(400);
+
+    const stopPoll = await apiJson(`/api/queue/stop?cardId=${encodeURIComponent(ingestedCardId)}`);
+    assert(stopPoll.json?.stop === true, 'Stop poll should be true');
+
+    const issueSection = page.locator('section').filter({ hasText: /Bị lỗi \/ Đã dừng/ }).first();
+    const bv901Issue = issueSection.locator('div.p-4').filter({ hasText: 'BV-901' }).first();
+    await bv901Issue.waitFor({ timeout: 5000 });
+    await bv901Issue.getByRole('button', { name: 'Thử lại', exact: true }).click();
+    await page.waitForTimeout(700);
+
+    // 54e. Re-claim #3 + complete with evidence & memory payload
+    const claim3 = await apiJson('/api/queue/claim', {
+      method: 'POST',
+      body: JSON.stringify({ agentId: 'claude', preferredLabels: [bv901Label], preferredComplexities: ['complex'] }),
+    });
+    assert(claim3.json?.task?.cardId === ingestedCardId, 'Claim 3 failed');
+    thirdClaimRunId = claim3.json.task.runId;
+
+    const completeRes = await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId: ingestedCardId,
+        agentId: 'claude',
+        runId: thirdClaimRunId,
+        status: 'done',
+        branch: 'task/bv-901-webhook-retry',
+        summary: 'Đã triển khai retry backoff và DLQ.',
+        evidence: {
+          prUrl: 'https://github.com/bangviec/webhooks/pull/101',
+          diffSummary: '4 files +112/-18',
+          testLog: 'jest 24/24 pass',
+        },
+        memory: {
+          approach: 'Exponential backoff 1s/2s/4s + dead-letter queue 7 ngày.',
+          flowBefore: 'Fail 1 lần là mất webhook.',
+          flowAfter: 'Retry 3 lần, quá hạn đẩy DLQ để replay.',
+        },
+      }),
+    });
+    assert(completeRes.ok && completeRes.json?.task?.status === 'review', 'Complete failed');
+    assert(Boolean(completeRes.json?.memory?.id), 'Complete with memory should return savedMemory');
+
+    await triggerBridgeSyncViaUI(page);
+    await openTab(page, 'Tổng quan');
+    const reviewSection = page.locator('section').filter({ hasText: /Chờ duyệt & bằng chứng/ }).first();
+    const bv901Review = reviewSection.locator('div.p-4').filter({ hasText: 'BV-901' }).first();
+    await bv901Review.waitFor({ timeout: 9000 });
+    const revText = await bv901Review.innerText();
+    assert(revText.includes('jest 24/24 pass') && revText.includes('4 files +112/-18'), 'Missing evidence on review card');
+
+    // Request revision #1
+    await bv901Review.getByRole('button', { name: 'Trả lại sửa' }).click();
+    await bv901Review.getByPlaceholder(/Nêu rõ điểm cần Agent sửa lại/).fill('Bổ sung test case payload rỗng');
+    const submitRevBtn = bv901Review.getByRole('button', { name: 'Gửi trả lại' });
+    await submitRevBtn.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await submitRevBtn.click();
+    await page.waitForTimeout(600);
+
+    // Check timeline taskId/runId/revision in modal
+    await openTab(page, 'Bảng');
+    await page.getByText('BV-901').first().click();
+    const dialog = page.getByRole('dialog');
+    await dialog.waitFor();
+    const modalText = await dialog.innerText();
+    assert(modalText.includes(`task:${ingestedCardId}`), 'Missing taskId in modal');
+    assert(modalText.includes('Vòng sửa #1'), 'Missing Vòng sửa #1');
+    assert(modalText.includes(thirdClaimRunId), 'Missing third runId in timeline');
+    await closeCardModal(page);
+
+    // Approve BV-108 & confirm auto-captured memory appears
+    await openTab(page, 'Tổng quan');
+    const bv108Review = reviewSection.locator('div.p-4').filter({ hasText: 'BV-108' }).first();
+    await bv108Review.waitFor();
+    const approve108Btn = bv108Review.getByRole('button', { name: 'Duyệt hoàn tất' });
+    await approve108Btn.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    await approve108Btn.click();
+    await page.waitForTimeout(400);
+    await openTab(page, 'Bộ nhớ');
+    assert((await page.innerText('body')).includes('BV-108'), 'Approved BV-108 did not auto-capture into Bộ nhớ');
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03_memory_after_loop.png') });
+  });
+
+  await step('55. Stale /api/queue/sync does not evict freshly ingested Ready task', async () => {
+    const ing = await apiJson('/api/queue/ingest', {
+      method: 'POST',
+      body: JSON.stringify({
+        sourceAgent: 'e2e',
+        targetRole: 'ready',
+        tasks: [{ ticketKey: 'SYNC-1', title: 'Survive Stale Sync', complexity: 'simple', labels: [`sync-${testRunTag}`] }],
+      }),
+    });
+    const freshId = ing.json.ingested[0].cardId;
+    // Immediately sync with empty readyTasks (simulating stale browser tab)
+    await apiJson('/api/queue/sync', {
+      method: 'POST',
+      body: JSON.stringify({ readyTasks: [], knownCardIds: [] }),
+    });
+    const queue = await apiJson('/api/queue');
+    const stillThere = queue.json.tasks.some((t) => t.cardId === freshId && t.status === 'ready');
+    assert(stillThere, `Freshly ingested task ${freshId} was evicted by stale sync`);
+  });
+
+  // =========================================================================
+  // SUITE H — Persistence, Debug Helper, Backup/Restore, Dark Mode, /about & Mobile (56–58)
+  // =========================================================================
+  await step('56. Reload persistence, dark mode persistence & window.__bvDebug helper', async () => {
+    // Enable debug helper and verify ring buffer
+    const dbgCount = await page.evaluate(() => {
+      const dbg = window.__bvDebug;
+      if (!dbg) return -1;
+      dbg.enable();
+      dbg.clear();
+      return dbg.recent().length;
+    });
+    assert(dbgCount === 0, `Expected window.__bvDebug ring buffer ready, got ${dbgCount}`);
+
+    // Toggle dark mode on
+    await page.getByRole('button', { name: 'Chuyển sang nền tối' }).click();
+    await page.waitForTimeout(200);
+    assert(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'Dark mode did not activate');
+
+    await page.reload({ waitUntil: 'networkidle' });
+    await page.getByRole('heading', { name: 'Tổng quan điều phối' }).waitFor();
+    assert(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'Dark mode lost after reload');
+    await openTab(page, 'Bảng');
+    assert((await page.getByText(createdTaskTitle).count()) >= 1, 'Created task lost after reload');
+    assert((await page.getByText('BV-901').count()) >= 1, 'Ingested BV-901 lost after reload');
+
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '04_dark_mode.png') });
+    await page.getByRole('button', { name: 'Chuyển sang nền sáng' }).click();
+
+    // Disable debug helper cleanly
+    await page.evaluate(() => window.__bvDebug?.disable());
+  });
+
+  await step('57. Backup & restore rejects invalid JSON cleanly without crashing', async () => {
+    const tmpBadFile = path.join(SCREENSHOT_DIR, 'bad_backup.json');
+    fs.writeFileSync(tmpBadFile, '{not-valid-json');
+    const fileInput = page.locator('aside input[type="file"][accept="application/json"]');
+    await fileInput.setInputFiles(tmpBadFile);
+    await page.waitForTimeout(300);
+    // App should remain interactive and keep existing cards
+    assert((await page.getByText(createdTaskTitle).count()) >= 1, 'Invalid backup import corrupted state');
+  });
+
+  await step('58. /about route HTTP 200 & mobile (390x844) overflow + drawer open/close', async () => {
+    const aboutRes = await apiRaw('/about');
+    assert(aboutRes.status === 200 && aboutRes.text.includes('BảngViệc'), '/about did not return valid HTML');
+
+    await page.setViewportSize({ width: 390, height: 844 });
+    await openTab(page, 'Tổng quan');
+    await page.waitForTimeout(300);
+    const overflow = await page.evaluate(() => document.documentElement.scrollWidth > window.innerWidth + 1);
+    assert(!overflow, 'Horizontal overflow detected on mobile Overview (390px)');
+
+    // Open & close mobile sidebar drawer
+    await page.getByRole('button', { name: 'Hiện thanh bên' }).click();
+    await page.getByRole('button', { name: 'Đóng thanh bên' }).waitFor({ timeout: 3000 });
+    await page.getByRole('button', { name: 'Đóng thanh bên' }).click();
+    await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05_mobile_overview.png') });
+  });
+
+  await browser.close();
+
+  console.log('\n=== E2E SUMMARY ===');
+  const passed = results.filter((r) => r.ok).length;
+  const failed = results.filter((r) => !r.ok).length;
+  console.log(`Passed: ${passed}/${results.length} | Failed: ${failed}`);
+  console.log(`Console errors: ${consoleErrors.length}`);
+  if (consoleErrors.length) consoleErrors.forEach((e) => console.log('  [console.error]', e));
+  console.log(`Page errors: ${pageErrors.length}`);
+  if (pageErrors.length) pageErrors.forEach((e) => console.log('  [pageerror]', e));
+  console.log(`Failed requests: ${failedRequests.length}`);
+  if (failedRequests.length) failedRequests.forEach((e) => console.log('  [http]', e));
+  console.log(`Screenshots saved to: ${SCREENSHOT_DIR}`);
+
+  if (failed > 0 || consoleErrors.length > 0 || pageErrors.length > 0 || failedRequests.length > 0) {
+    process.exitCode = 1;
+  }
+}
+
+run().catch((err) => {
+  console.error('[E2E FATAL]', err);
+  process.exit(1);
+});

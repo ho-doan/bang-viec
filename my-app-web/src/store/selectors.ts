@@ -1,0 +1,181 @@
+import { createSelector } from '@reduxjs/toolkit';
+import { getDueStatus, isDueWithinDays } from '@/lib/date';
+import type { RootState } from './index';
+
+export const selectBoards = (state: RootState) => state.workspace.boards;
+export const selectActiveBoardId = (state: RootState) => state.workspace.activeBoardId;
+export const selectMembers = (state: RootState) => state.workspace.members;
+export const selectCanUndo = (state: RootState) => state.workspace.past.length > 0;
+export const selectCanRedo = (state: RootState) => state.workspace.future.length > 0;
+
+export const selectAgents = (state: RootState) => state.agents.agents;
+export const selectAgentQueueOrder = (state: RootState) => state.agents.queueOrder;
+export const selectAutoDispatch = (state: RootState) => state.agents.autoDispatch;
+export const selectWorkflows = (state: RootState) => state.workflows.workflows;
+
+export const selectFilters = (state: RootState) => state.ui.filters;
+export const selectActiveCardId = (state: RootState) => state.ui.activeCardId;
+export const selectConfirmDeleteBoardId = (state: RootState) =>
+  state.ui.confirmDeleteBoardId;
+export const selectNotifications = (state: RootState) => state.ui.notifications;
+export const selectUnreadNotificationCount = createSelector(
+  [selectNotifications],
+  (items) => items.filter((n) => !n.read).length
+);
+
+export const selectActiveBoard = createSelector(
+  [selectBoards, selectActiveBoardId],
+  (boards, activeBoardId) =>
+    boards.find((b) => b.id === activeBoardId) || boards[0]
+);
+
+export const selectHasActiveFilters = createSelector([selectFilters], (filters) =>
+  Boolean(
+    filters.query.trim() ||
+      filters.priorities.length > 0 ||
+      filters.labelIds.length > 0 ||
+      filters.assigneeIds.length > 0 ||
+      filters.dueFilter !== 'all'
+  )
+);
+
+export const selectActiveFilterCount = createSelector(
+  [selectFilters],
+  (filters) =>
+    filters.priorities.length +
+    filters.labelIds.length +
+    filters.assigneeIds.length +
+    (filters.dueFilter !== 'all' ? 1 : 0)
+);
+
+export const selectVisibleCardIds = createSelector(
+  [selectActiveBoard, selectFilters],
+  (board, filters) => {
+    const q = filters.query.trim().toLowerCase();
+    const ids = new Set<string>();
+    for (const card of Object.values(board.cards)) {
+      if (q) {
+        const hit =
+          card.title.toLowerCase().includes(q) ||
+          card.description.toLowerCase().includes(q) ||
+          (card.ticketKey && card.ticketKey.toLowerCase().includes(q));
+        if (!hit) continue;
+      }
+      if (filters.priorities.length > 0 && !filters.priorities.includes(card.priority)) {
+        continue;
+      }
+      if (
+        filters.labelIds.length > 0 &&
+        !filters.labelIds.some((lid) => card.labelIds.includes(lid))
+      ) {
+        continue;
+      }
+      if (
+        filters.assigneeIds.length > 0 &&
+        !filters.assigneeIds.some((mid) => card.assigneeIds.includes(mid))
+      ) {
+        continue;
+      }
+      if (filters.dueFilter !== 'all') {
+        const ds = getDueStatus(card.dueDate, card.completed);
+        if (filters.dueFilter === 'overdue' && ds !== 'overdue') continue;
+        if (filters.dueFilter === 'today' && ds !== 'today') continue;
+        if (
+          filters.dueFilter === 'week' &&
+          (card.completed || !isDueWithinDays(card.dueDate, 7))
+        ) {
+          continue;
+        }
+        if (filters.dueFilter === 'completed' && !card.completed) continue;
+      }
+      ids.add(card.id);
+    }
+    return ids;
+  }
+);
+
+export const selectBoardStats = createSelector([selectActiveBoard], (board) => {
+  const allCards = Object.values(board.cards);
+  const total = allCards.length;
+  const done = allCards.filter((c) => c.completed).length;
+  const overdue = allCards.filter(
+    (c) => getDueStatus(c.dueDate, c.completed) === 'overdue'
+  ).length;
+  const readyCol = board.columns.find((c) => c.role === 'ready');
+  const runningCol = board.columns.find((c) => c.role === 'running');
+  const readyCount = readyCol ? readyCol.cardIds.length : 0;
+  const runningCount = runningCol ? runningCol.cardIds.length : 0;
+  return { total, done, overdue, readyCount, runningCount };
+});
+
+export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
+  const readyCol = board.columns.find((c) => c.role === 'ready');
+  if (!readyCol) return [];
+  return readyCol.cardIds
+    .map((id) => board.cards[id])
+    .filter(
+      (c): c is NonNullable<typeof c> =>
+        Boolean(
+          c &&
+            !c.completed &&
+            c.agentStatus !== 'needs_decision' &&
+            c.agentStatus !== 'failed' &&
+            c.agentStatus !== 'stopped'
+        )
+    );
+});
+
+export const selectRunningTasks = createSelector([selectActiveBoard], (board) => {
+  const runningCol = board.columns.find((c) => c.role === 'running');
+  if (!runningCol) return [];
+  return runningCol.cardIds
+    .map((id) => board.cards[id])
+    .filter((c): c is NonNullable<typeof c> => Boolean(c));
+});
+
+export const selectNeedsDecisionTasks = createSelector([selectActiveBoard], (board) =>
+  Object.values(board.cards).filter((c) => c.agentStatus === 'needs_decision' && !c.completed)
+);
+
+export const selectReviewTasks = createSelector([selectActiveBoard], (board) => {
+  const reviewCol = board.columns.find((c) => c.role === 'review');
+  const ids = new Set(reviewCol ? reviewCol.cardIds : []);
+  return Object.values(board.cards).filter(
+    (c) => (ids.has(c.id) || c.agentStatus === 'review') && !c.completed
+  );
+});
+
+export const selectIssueTasks = createSelector([selectActiveBoard], (board) =>
+  Object.values(board.cards).filter(
+    (c) => (c.agentStatus === 'failed' || c.agentStatus === 'stopped') && !c.completed
+  )
+);
+
+export const selectActiveCard = createSelector(
+  [selectActiveBoard, selectActiveCardId],
+  (board, activeCardId) => (activeCardId ? board.cards[activeCardId] || null : null)
+);
+
+export const selectBoardToDelete = createSelector(
+  [selectBoards, selectConfirmDeleteBoardId],
+  (boards, id) => (id ? boards.find((b) => b.id === id) || null : null)
+);
+
+export const selectMemories = createSelector([selectBoards], (boards) =>
+  boards
+    .flatMap((board) =>
+      Object.values(board.cards)
+        .filter((card) => Boolean(card.memory))
+        .map((card) => ({
+          memory: card.memory!,
+          boardId: board.id,
+          boardTitle: board.title,
+        }))
+    )
+    .sort((a, b) =>
+      (b.memory.updatedAt || b.memory.approvedAt).localeCompare(
+        a.memory.updatedAt || a.memory.approvedAt
+      )
+    )
+);
+

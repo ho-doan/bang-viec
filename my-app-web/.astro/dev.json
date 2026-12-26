@@ -1,0 +1,22 @@
+{
+	"pid": 4447,
+	"port": 3000,
+	"url": "http://localhost:3000",
+	"urls": {
+		"local": [
+			"http://localhost:3000/"
+		],
+		"network": [
+			"http://169.254.8.1:3000/",
+			"http://169.254.9.1:3000/",
+			"http://169.254.169.1:3000/"
+		],
+		"networkInterfaceNames": [
+			"ipvlan-eth0",
+			"ipvlan-eth1",
+			"ipvlan-eth1"
+		]
+	},
+	"background": false,
+	"startedAt": "2026-12-25T11:15:09.041Z"
+}

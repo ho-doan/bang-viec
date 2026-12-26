@@ -1,0 +1,6 @@
+{
+  "name": "BảngViệc",
+  "description": "Ứng dụng quản lý công việc và dự án theo mô hình bảng Kanban lấy cảm hứng từ Trello, xây dựng bằng Astro và React.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}

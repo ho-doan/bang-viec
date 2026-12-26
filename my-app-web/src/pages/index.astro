@@ -1,0 +1,11 @@
+---
+import Layout from '../layouts/Layout.astro';
+import KanbanWorkspace from '../components/KanbanWorkspace';
+---
+
+<Layout
+  title="BảngViệc — Quản lý công việc theo bảng Kanban"
+  description="Không gian làm việc Kanban lấy cảm hứng từ Trello, hỗ trợ kéo thả, danh sách kiểm tra, hạn hoàn thành, chế độ danh sách và lịch."
+>
+  <KanbanWorkspace client:load />
+</Layout>
