@@ -1354,6 +1354,29 @@ async function run() {
     await page.evaluate(() => window.__bvDebug?.disable());
   });
 
+  await step('56a. Completed column updates in an open tab after a Workspace API write', async () => {
+    await waitForWorkspaceSave(page);
+    const { json: current } = await apiJson('/api/workspace');
+    const board = current.workspace.boards.find(({ id }) => id === current.workspace.activeBoardId);
+    const card = Object.values(board.cards).find(({ title }) => title === 'E2E Calendar Scheduled Task');
+    const done = board.columns.find(({ role }) => role === 'done');
+    const from = board.columns.find(({ id }) => id === card.columnId);
+    const completedColumn = page.locator('section').filter({ has: page.getByRole('heading', { name: done.title, exact: true }) });
+    const completedCard = completedColumn.getByText(card.title, { exact: true });
+    assert((await completedCard.count()) === 0, 'Calendar card was already in the completed column');
+
+    from.cardIds = from.cardIds.filter((id) => id !== card.id);
+    done.cardIds.unshift(card.id);
+    card.columnId = done.id;
+    card.completed = true;
+    const { status } = await apiJson('/api/workspace', {
+      method: 'PUT',
+      body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
+    });
+    assert(status === 200, 'External workspace write failed');
+    await completedCard.waitFor({ timeout: 12000 });
+  });
+
   await step('57. Backup & restore rejects invalid JSON cleanly without crashing', async () => {
     const tmpBadFile = path.join(SCREENSHOT_DIR, 'bad_backup.json');
     fs.writeFileSync(tmpBadFile, '{not-valid-json');

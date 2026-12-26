@@ -1,7 +1,13 @@
 use axum::Json;
 use axum::extract::State;
 use axum::extract::rejection::JsonRejection;
+use axum::http::HeaderMap;
 use axum::http::StatusCode;
+use axum::http::header::CACHE_CONTROL;
+use axum::http::header::ETAG;
+use axum::http::header::IF_NONE_MATCH;
+use axum::response::IntoResponse;
+use axum::response::Response;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceResponse;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceUpdate;
 use tracing::warn;
@@ -12,18 +18,36 @@ use crate::workspace_store::WorkspaceWriteError;
 
 pub(crate) async fn read(
     State(state): State<AppState>,
-) -> Result<Json<WorkspaceResponse>, ApiError> {
+    request_headers: HeaderMap,
+) -> Result<Response, ApiError> {
     let result = tokio::task::spawn_blocking(move || state.workspace().read())
         .await
         .map_err(storage_error)?
         .map_err(storage_error)?;
-    Ok(Json(result))
+    let etag = workspace_etag(&result);
+    let unchanged = request_headers.get_all(IF_NONE_MATCH).iter().any(|value| {
+        value.to_str().is_ok_and(|list| {
+            list.split(',')
+                .map(str::trim)
+                .any(|tag| tag == "*" || tag.strip_prefix("W/").unwrap_or(tag) == etag)
+        })
+    });
+    let response = if unchanged {
+        StatusCode::NOT_MODIFIED.into_response()
+    } else {
+        Json(result).into_response()
+    };
+    Ok((
+        [(ETAG, etag.as_str()), (CACHE_CONTROL, "private, no-cache")],
+        response,
+    )
+        .into_response())
 }
 
 pub(crate) async fn replace(
     State(state): State<AppState>,
     body: Result<Json<WorkspaceUpdate>, JsonRejection>,
-) -> Result<Json<WorkspaceResponse>, ApiError> {
+) -> Result<Response, ApiError> {
     let Json(body) = body.map_err(|error| {
         if error.status() == StatusCode::PAYLOAD_TOO_LARGE {
             ApiError(
@@ -46,7 +70,16 @@ pub(crate) async fn replace(
             }
             WorkspaceWriteError::Storage(error) => storage_error(error),
         })?;
-    Ok(Json(result))
+    let etag = workspace_etag(&result);
+    Ok((
+        [(ETAG, etag.as_str()), (CACHE_CONTROL, "private, no-cache")],
+        Json(result),
+    )
+        .into_response())
+}
+
+fn workspace_etag(workspace: &WorkspaceResponse) -> String {
+    format!("\"{}-{}\"", workspace.project_id, workspace.revision)
 }
 
 fn storage_error(error: impl std::fmt::Display) -> ApiError {

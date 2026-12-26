@@ -27,7 +27,7 @@ import {
 } from '@/lib/storage';
 import { store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
-import { retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
+import { refreshWorkspace, retryWorkspaceSync, saveWorkspaceDraft, startWorkspaceSync, useServerWorkspace } from '@/store/workspaceSync';
 import {
   addCard,
   addCardAgentLog,
@@ -808,15 +808,29 @@ function KanbanWorkspaceInner() {
     [dispatch, dispatchCardToAgent, pushCardNotification, showToast]
   );
 
-  // Poll lightly so tasks pushed by external AI agents or CLI worker updates appear live
+  // Refresh the board before publishing Ready tasks from it.
   useEffect(() => {
     if (!canSyncBridge) return;
-    void syncWithBridge(false);
-    const id = window.setInterval(() => {
-      void syncWithBridge(false);
-    }, 6000);
-    return () => window.clearInterval(id);
-  }, [canSyncBridge, syncWithBridge]);
+    let active = true;
+    let polling = false;
+    const poll = async () => {
+      if (polling) return;
+      polling = true;
+      try {
+        if (await dispatch(refreshWorkspace()) && active) await syncWithBridge(false);
+      } finally {
+        polling = false;
+      }
+    };
+    void poll();
+    const id = window.setInterval(poll, 6000);
+    window.addEventListener('focus', poll);
+    return () => {
+      active = false;
+      window.clearInterval(id);
+      window.removeEventListener('focus', poll);
+    };
+  }, [canSyncBridge, dispatch, syncWithBridge]);
 
   const handleOpenNewCardModal = (dueDate: string | null = null) => {
     const firstCol = activeBoard.columns[0];

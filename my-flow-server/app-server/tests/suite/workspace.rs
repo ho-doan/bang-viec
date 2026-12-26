@@ -1,7 +1,13 @@
 use axum::Router;
+use axum::body::Body;
+use axum::body::to_bytes;
+use axum::http::Request;
 use axum::http::StatusCode;
+use axum::http::header::ETAG;
+use axum::http::header::IF_NONE_MATCH;
 use serde_json::Value;
 use serde_json::json;
+use tower::ServiceExt;
 
 use crate::common::call;
 use crate::common::memory_file;
@@ -46,6 +52,36 @@ fn board_data() -> Value {
             }}
         }]
     })
+}
+
+#[tokio::test]
+async fn workspace_conditional_read_returns_changes_only_after_a_write() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let (status, headers, mut draft) = call(&app, "GET", PATH, "", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    let etag = headers[ETAG].to_str().unwrap();
+    let current = app
+        .clone()
+        .oneshot(
+            Request::get(PATH)
+                .header(IF_NONE_MATCH, format!("W/{etag}"))
+                .body(Body::empty())
+                .unwrap(),
+        )
+        .await
+        .unwrap();
+    assert_eq!(current.status(), StatusCode::NOT_MODIFIED);
+    assert_eq!(current.headers()[ETAG], etag);
+    assert!(to_bytes(current.into_body(), 0).await.unwrap().is_empty());
+
+    draft["workspace"] = board_data();
+    let (status, saved) = put(&app, &draft).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, headers, updated) = call(&app, "GET", PATH, "", &[("if-none-match", etag)]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_ne!(headers[ETAG], etag);
+    assert_eq!(updated, saved);
 }
 
 #[tokio::test]

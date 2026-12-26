@@ -25,22 +25,24 @@ interface WorkspaceResponse {
   revision: number;
   workspace: WorkspaceState | null;
   writeId?: string;
+  etag: string | null;
 }
 
 interface WorkspaceSyncState extends WorkspaceVersion {
   status: 'loading' | 'ready' | 'saving' | 'offline' | 'conflict' | 'invalid';
+  etag: string | null;
 }
 
 const emptyVersion: WorkspaceVersion = {
   projectId: null, revision: null, dirty: false, importPending: false, writeIds: [],
 };
-const initialState: WorkspaceSyncState = { ...emptyVersion, status: 'loading' };
+const initialState: WorkspaceSyncState = { ...emptyVersion, status: 'loading', etag: null };
 
 const workspaceSyncSlice = createSlice({
   name: 'workspaceSync',
   initialState,
   reducers: {
-    workspaceVersionChanged(state, action: PayloadAction<Partial<WorkspaceVersion>>) {
+    workspaceVersionChanged(state, action: PayloadAction<Partial<Omit<WorkspaceSyncState, 'status'>>>) {
       Object.assign(state, action.payload);
     },
     workspaceSyncStatusChanged(state, action: PayloadAction<WorkspaceSyncState['status']>) {
@@ -120,8 +122,53 @@ async function requestWorkspace(payload?: WorkspaceWrite): Promise<WorkspaceResp
   if (response.status === 409) throw new WorkspaceConflict();
   if ([400, 413].includes(response.status)) throw new WorkspaceRejected();
   if (!response.ok) throw new Error(`Workspace API HTTP ${response.status}`);
-  return response.json() as Promise<WorkspaceResponse>;
+  return readWorkspaceResponse(response);
 }
+
+async function readWorkspaceResponse(response: Response): Promise<WorkspaceResponse> {
+  const workspace = await response.json() as Omit<WorkspaceResponse, 'etag'>;
+  return { ...workspace, etag: response.headers.get('ETag') };
+}
+
+export const refreshWorkspace = () => async (dispatch: Dispatch, getState: () => RootState) => {
+  const before = getState();
+  const { status, dirty, importPending, projectId, revision, etag } = before.workspaceSync;
+  if (status !== 'ready' || dirty || importPending) return true;
+
+  try {
+    const response = await fetch(endpoint, {
+      cache: 'no-store',
+      signal: AbortSignal.timeout(4000),
+      headers: etag ? { 'If-None-Match': etag } : undefined,
+    });
+    if (response.status === 304) return true;
+    if (!response.ok) return false;
+    const remote = await readWorkspaceResponse(response);
+    const current = getState();
+    // A local edit or another synchronization may have finished during this read.
+    if (current.workspaceSync !== before.workspaceSync || workspaceChanged(before.workspace, current.workspace)) return true;
+
+    if (remote.projectId === projectId) {
+      if (remote.revision === revision) {
+        dispatch(workspaceVersionChanged({ etag: remote.etag }));
+        return true;
+      }
+      if (revision !== null && remote.revision < revision) return false;
+    }
+
+    const workspace = remote.workspace ?? createSeedWorkspace();
+    const activeBoardId = current.workspace.activeBoardId;
+    if (remote.projectId === projectId && workspace.boards.some((board) => board.id === activeBoardId)) {
+      workspace.activeBoardId = activeBoardId;
+    }
+    dispatch(hydrateWorkspace(workspace));
+    dispatch(workspaceVersionChanged({ ...emptyVersion, projectId: remote.projectId, revision: remote.revision, etag: remote.etag }));
+    saveWorkspaceCache(getState());
+    return true;
+  } catch {
+    return false;
+  }
+};
 
 export async function syncWorkspace(
   getState: () => RootState,
@@ -132,7 +179,7 @@ export async function syncWorkspace(
   if (mode === 'save' && (!meta().dirty || meta().status === 'conflict')) return;
 
   const remember = (remote: WorkspaceResponse, dirty: boolean, importPending = false, writeIds: string[] = []) => {
-    dispatch(workspaceVersionChanged({ projectId: remote.projectId, revision: remote.revision, dirty, importPending, writeIds }));
+    dispatch(workspaceVersionChanged({ projectId: remote.projectId, revision: remote.revision, dirty, importPending, writeIds, etag: remote.etag }));
     saveWorkspaceCache(getState());
   };
   const acknowledged = (remote: WorkspaceResponse) => remote.writeId !== undefined && meta().writeIds.includes(remote.writeId);
