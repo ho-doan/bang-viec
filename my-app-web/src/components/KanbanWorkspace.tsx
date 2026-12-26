@@ -124,12 +124,9 @@ import {
   selectCanUndo,
   selectFilters,
   selectHasActiveFilters,
-  selectIssueTasks,
   selectMembers,
-  selectNeedsDecisionTasks,
   selectNotifications,
   selectReadyTasks,
-  selectReviewTasks,
   selectRunningTasks,
   selectUnreadNotificationCount,
   selectVisibleCardIds,
@@ -216,9 +213,6 @@ function KanbanWorkspaceInner() {
   const bridgeConnected = useAppSelector((s) => s.agents.bridgeConnected);
   const readyTasks = useAppSelector(selectReadyTasks);
   const runningTasks = useAppSelector(selectRunningTasks);
-  const needsDecisionTasks = useAppSelector(selectNeedsDecisionTasks);
-  const reviewTasks = useAppSelector(selectReviewTasks);
-  const issueTasks = useAppSelector(selectIssueTasks);
   const notifications = useAppSelector(selectNotifications);
   const unreadNotificationCount = useAppSelector(selectUnreadNotificationCount);
 
@@ -1527,13 +1521,7 @@ function KanbanWorkspaceInner() {
 
         {viewMode === 'overview' && (
           <OverviewView
-            board={activeBoard}
             agents={agents}
-            readyTasks={readyTasks}
-            runningTasks={runningTasks}
-            needsDecisionTasks={needsDecisionTasks}
-            reviewTasks={reviewTasks}
-            issueTasks={issueTasks}
             onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
             onAnswerDecision={handleAnswerDecision}
             onApproveCard={handleApproveCard}

@@ -82,7 +82,7 @@ fn workspace_etag(workspace: &WorkspaceResponse) -> String {
     format!("\"{}-{}\"", workspace.project_id, workspace.revision)
 }
 
-fn storage_error(error: impl std::fmt::Display) -> ApiError {
+pub(super) fn storage_error(error: impl std::fmt::Display) -> ApiError {
     warn!(event = "workspace.storage_failed", %error);
     ApiError(
         StatusCode::INTERNAL_SERVER_ERROR,

@@ -43,6 +43,7 @@ import workflowReducer, {
 import { retryWorkflowSync, syncWorkflowCatalog, useServerWorkflows } from './workflowSync';
 import uiReducer, { setTheme, toggleTheme } from './uiSlice';
 import memoryReducer from './memorySlice';
+import overviewReducer from './overviewSlice';
 
 const persistenceMiddleware = createListenerMiddleware();
 
@@ -133,6 +134,7 @@ export const store = configureStore({
     workflows: workflowReducer,
     ui: uiReducer,
     memory: memoryReducer,
+    overview: overviewReducer,
   },
   middleware: (getDefaultMiddleware) =>
     getDefaultMiddleware().prepend(persistenceMiddleware.middleware),

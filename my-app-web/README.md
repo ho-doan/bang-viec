@@ -8,12 +8,14 @@
 
 ## Tính năng chính
 
-- **5 chế độ xem** (phím tắt `1`–`5`):
+- **7 chế độ xem** (phím tắt `0`–`6`):
+  - **Tổng quan (`0`)** hiển thị các việc cần quyết định, chờ duyệt, đang chạy, lỗi hoặc đã dừng, số việc hoàn thành và lối vào hàng đợi Ready.
   - **Bảng Kanban (`1`)**: kéo thả thẻ/cột, giới hạn WIP, lọc theo nhãn/ưu tiên/hạn/người phụ trách, hoàn tác/làm lại (`Ctrl/Cmd+Z`).
   - **Danh sách (`2`)**: xem dạng bảng gọn, đổi cột nhanh.
   - **Lịch (`3`)**: theo dõi hạn hoàn thành và tạo thẻ nhanh theo ngày.
   - **Agent CLI (`4`)**: quản lý hàng đợi FIFO, bật/tắt tự động nhận việc khi sang `Ready`, cấu hình **độ phức tạp** & **nhãn ưu tiên** cho từng Agent, sao chép lệnh chạy worker.
   - **Quy trình (`5`)**: tạo và chỉnh sửa luồng thực thi theo 4 giai đoạn (*Chuẩn bị → Thực thi code → Kiểm tra sau code → Bàn giao & Duyệt*).
+  - **Bộ nhớ (`6`)** xem và tìm lại kết quả cùng bằng chứng của các công việc đã lưu.
 - **Điều phối Agent CLI theo độ phức tạp & nhãn**:
   - 4 cấp độ phức tạp trên thẻ: `trivial` (**Nhẹ**), `simple` (**Đơn giản**), `medium` (**Trung bình**), `complex` (**Phức tạp**).
   - Thuật toán chọn Agent ưu tiên: **khớp độ phức tạp + nhãn** (`+3`) → **khớp độ phức tạp** (`+2`) → **khớp nhãn** (`+1`) → thứ tự **FIFO**.
@@ -90,6 +92,12 @@ npm start        # Axum phục vụ web và API tại cổng 3000
 
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
+### API Tổng quan
+
+`GET /api/overview` trả `projectId`, `revision` và `overview` của bảng đang chọn trong workspace. Dùng `GET /api/overview?boardId=<id>` để xem bảng cụ thể. Phần `overview` có tổng số thẻ, số đã hoàn thành và các nhóm ID thẻ Ready, Đang chạy, Cần quyết định, Chờ duyệt và Lỗi/Đã dừng. Project chưa có workspace đã lưu trả `overview: null`.
+
+Tab dùng kết quả tổng hợp của cùng phiên bản workspace để hiển thị các thẻ trong Redux. Cập nhật từ CLI tiếp tục vào bảng qua luồng `/api/queue/sync` hiện có. Trả lời quyết định, dừng, thử lại, trả lại sửa và duyệt thẻ dùng các API queue, workspace và memory hiện có.
+
 ### API cho Bảng, Danh sách và Lịch
 
 Ba màn hình dùng chung workspace qua `GET /api/workspace`. Phản hồi có `projectId`, `revision` và `workspace`. Workspace chứa bảng, thứ tự cột và thẻ, nhãn, thành viên và hạn dạng `YYYY-MM-DD`. Project mới trả `revision: 0` và `workspace: null` cho đến lần lưu đầu tiên.
@@ -117,7 +125,7 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | Biến | Bắt buộc | Mô tả |
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
-| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
+| `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API tổng quan, workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
 | `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
 | `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |

@@ -8,18 +8,15 @@ import {
   RotateCcw,
   Square,
 } from 'lucide-react';
-import type { Board, Card, CliAgent } from '@/types/kanban';
+import type { CliAgent } from '@/types/kanban';
 import { COMPLEXITY_META } from '@/types/kanban';
 import { formatRelativeTime } from '@/lib/date';
+import { useAppDispatch, useAppSelector } from '@/store/hooks';
+import { fetchOverview } from '@/store/overviewSlice';
+import { selectOverview } from '@/store/selectors';
 
 interface OverviewViewProps {
-  board: Board;
   agents: CliAgent[];
-  readyTasks: Card[];
-  runningTasks: Card[];
-  needsDecisionTasks: Card[];
-  reviewTasks: Card[];
-  issueTasks: Card[];
   onOpenCard: (cardId: string) => void;
   onAnswerDecision: (cardId: string, answer: string, resumeToReady: boolean) => void;
   onApproveCard: (cardId: string) => void;
@@ -30,13 +27,7 @@ interface OverviewViewProps {
 }
 
 export function OverviewView({
-  board,
   agents,
-  readyTasks,
-  runningTasks,
-  needsDecisionTasks,
-  reviewTasks,
-  issueTasks,
   onOpenCard,
   onAnswerDecision,
   onApproveCard,
@@ -45,6 +36,9 @@ export function OverviewView({
   onRetryCard,
   onSwitchView,
 }: OverviewViewProps) {
+  const dispatch = useAppDispatch();
+  const { boardId, totalCards, doneCards, readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks } = useAppSelector(selectOverview);
+  const { projectId, revision, dirty, status } = useAppSelector((state) => state.workspaceSync);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [revisionOpenId, setRevisionOpenId] = useState<string | null>(null);
   const [revisionDraft, setRevisionDraft] = useState('');
@@ -54,9 +48,13 @@ export function OverviewView({
     setMounted(true);
   }, []);
 
+  useEffect(() => {
+    if (status !== 'ready' || dirty || revision === null) return;
+    const request = dispatch(fetchOverview(boardId));
+    return () => request.abort();
+  }, [boardId, dirty, dispatch, projectId, revision, status]);
+
   const agentMap = new Map(agents.map((a) => [a.id, a]));
-  const totalCards = Object.keys(board.cards).length;
-  const doneCards = Object.values(board.cards).filter((c) => c.completed).length;
 
   const getElapsedMinutes = (iso?: string | null) => {
     if (!mounted || !iso) return 0;

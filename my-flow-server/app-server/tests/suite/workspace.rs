@@ -32,7 +32,7 @@ async fn put(app: &Router, body: &Value) -> (StatusCode, Value) {
     (status, result)
 }
 
-fn board_data() -> Value {
+pub(super) fn board_data() -> Value {
     const TIME: &str = "2026-12-26T14:00:00.000Z";
     json!({
         "version": 2, "activeBoardId": "board", "members": [],

@@ -29,6 +29,7 @@ use crate::memory_store::MemoryStore;
 use crate::queue::Queue;
 use crate::request_processors::ApiError;
 use crate::request_processors::memory;
+use crate::request_processors::overview;
 use crate::request_processors::queue;
 use crate::request_processors::research;
 use crate::request_processors::workflows;
@@ -107,7 +108,8 @@ pub(crate) fn api_router(
         workspace: WorkspaceStore::new(memory_file),
     }));
     let mut routes = Router::new();
-    let methods: [(&str, MethodRouter<AppState>); 10] = [
+    let methods: [(&str, MethodRouter<AppState>); 11] = [
+        ("/api/overview", get(overview::read)),
         ("/api/queue", get(queue::snapshot)),
         ("/api/queue/claim", post(queue::claim)),
         ("/api/queue/complete", post(queue::complete)),

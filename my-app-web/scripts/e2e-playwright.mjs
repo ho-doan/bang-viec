@@ -1191,6 +1191,9 @@ async function run() {
     const bv901Decision = page.locator('div.border-orange-200, div.dark\\:border-orange-900\\/70').filter({ hasText: 'BV-901' }).first();
     await bv901Decision.waitFor({ timeout: 9000 });
     assert((await bv901Decision.innerText()).includes(firstClaimRunId), `runId mismatch: expected ${firstClaimRunId}`);
+    await waitForWorkspaceSave(page);
+    const overviewWithDecision = await apiJson('/api/overview');
+    assert(overviewWithDecision.json.overview.needsDecisionCardIds.includes(ingestedCardId), 'CLI decision missing in Overview API');
 
     await bv901Decision.getByPlaceholder(/Nhập quyết định để Agent tiếp tục/).fill('Có, lưu vào DLQ 7 ngày');
     await bv901Decision.getByRole('button', { name: 'Trả lời & đưa lại Ready' }).click();
@@ -1375,6 +1378,28 @@ async function run() {
     });
     assert(status === 200, 'External workspace write failed');
     await completedCard.waitFor({ timeout: 12000 });
+  });
+
+  await step('56b. Overview renders its API response for the loaded workspace revision', async () => {
+    const request = page.waitForResponse((response) => response.url().includes('/api/overview?') && response.ok());
+    await openTab(page, 'Tổng quan');
+    const summary = await (await request).json();
+    const { totalCards, doneCards } = summary.overview;
+    await page.getByText(`${doneCards}/${totalCards}`, { exact: true }).waitFor();
+    await openTab(page, 'Bảng');
+
+    const path = /\/api\/overview\?/;
+    const alternateCount = doneCards === 0 ? 1 : 0;
+    await page.route(path, (route) => route.fulfill({
+      json: { ...summary, overview: { ...summary.overview, doneCards: alternateCount } },
+    }));
+    try {
+      await openTab(page, 'Tổng quan');
+      await page.getByText(`${alternateCount}/${totalCards}`, { exact: true }).waitFor();
+    } finally {
+      await page.unroute(path);
+      await openTab(page, 'Bảng');
+    }
   });
 
   await step('57. Backup & restore rejects invalid JSON cleanly without crashing', async () => {

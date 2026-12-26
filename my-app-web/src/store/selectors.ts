@@ -153,6 +153,43 @@ export const selectIssueTasks = createSelector([selectActiveBoard], (board) =>
   )
 );
 
+export const selectOverview = createSelector(
+  [
+    selectActiveBoard,
+    (state: RootState) => state.workspaceSync,
+    (state: RootState) => state.overview.response,
+    selectBoardStats,
+    selectReadyTasks,
+    selectRunningTasks,
+    selectNeedsDecisionTasks,
+    selectReviewTasks,
+    selectIssueTasks,
+  ],
+  (board, workspace, response, stats, readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks) => {
+    const server = response?.overview;
+    if (response && server?.boardId === board.id && workspace.status === 'ready' && !workspace.dirty
+      && response.projectId === workspace.projectId && response.revision === workspace.revision) {
+      const cards = (ids: string[]) => ids.map((id) => board.cards[id]).filter(Boolean);
+      return {
+        boardId: board.id,
+        totalCards: server.totalCards,
+        doneCards: server.doneCards,
+        readyTasks: cards(server.readyCardIds),
+        runningTasks: cards(server.runningCardIds),
+        needsDecisionTasks: cards(server.needsDecisionCardIds),
+        reviewTasks: cards(server.reviewCardIds),
+        issueTasks: cards(server.issueCardIds),
+      };
+    }
+    return {
+      boardId: board.id,
+      totalCards: stats.total,
+      doneCards: stats.done,
+      readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks,
+    };
+  }
+);
+
 export const selectActiveCard = createSelector(
   [selectActiveBoard, selectActiveCardId],
   (board, activeCardId) => (activeCardId ? board.cards[activeCardId] || null : null)
