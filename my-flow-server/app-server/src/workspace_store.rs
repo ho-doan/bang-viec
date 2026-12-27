@@ -4,6 +4,7 @@ use std::io;
 use std::path::Path;
 use std::path::PathBuf;
 
+use bangviec_app_server_protocol::protocol::workspace::Board;
 use bangviec_app_server_protocol::protocol::workspace::Workspace;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceDocument;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceResponse;
@@ -198,8 +199,48 @@ fn reconcile_run_state(workspace: &mut Workspace, queue: Option<&Queue>) -> bool
             }
             board.columns[ready].card_ids.extend(moved);
         }
+        changed |= move_blocked_cards_out_of_ready(board, &updated_at);
     }
     changed
+}
+
+fn move_blocked_cards_out_of_ready(board: &mut Board, updated_at: &str) -> bool {
+    let Some(ready) = board
+        .columns
+        .iter()
+        .position(|column| column.role.as_deref() == Some("ready"))
+    else {
+        return false;
+    };
+    let Some(backlog) = board
+        .columns
+        .iter()
+        .position(|column| column.role.as_deref() == Some("backlog"))
+    else {
+        return false;
+    };
+    let destination = board.columns[backlog].id.clone();
+    let mut moved = Vec::new();
+    let cards = &mut board.cards;
+    board.columns[ready].card_ids.retain(|id| {
+        let card = cards.get_mut(id).expect("validated workspace card");
+        if !matches!(
+            card.metadata.get("agentStatus").and_then(Value::as_str),
+            Some("failed" | "stopped" | "needs_decision")
+        ) {
+            return true;
+        }
+        card.column_id.clone_from(&destination);
+        card.updated_at = updated_at.to_owned();
+        moved.push(id.clone());
+        false
+    });
+    if moved.is_empty() {
+        return false;
+    }
+    board.columns[backlog].card_ids.extend(moved);
+    board.updated_at = updated_at.to_owned();
+    true
 }
 
 fn valid(workspace: &Workspace) -> bool {

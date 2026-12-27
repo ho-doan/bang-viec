@@ -184,15 +184,13 @@ function buildPrompt(task, memories, checkout, readOnly) {
   } else {
     parts.push('Nếu CLI hỗ trợ phát từng dòng tiến độ, khi bắt đầu bước hãy xuất một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Khi kết thúc bước hãy gửi cùng cấu trúc với status done hoặc skipped, kèm note và evidence. Giữ nguyên các bước đó trong báo cáo cuối. Nếu chỉ có câu trả lời cuối, chỉ xuất báo cáo.');
   }
-  parts.push('Worker báo tiến độ trong khi CLI chạy. Trả các bước thực sự đã thực hiện theo thứ tự, mỗi bước một lần. Chỉ ghi done sau khi kiểm đúng điều kiện và có evidence, ghi failed khi lỗi. Bỏ qua bằng skipped phải nêu lý do trong note. Không ghi bằng chứng chưa kiểm chứng. Ghi rõ lệnh đã chạy và kết quả thực tế. Không chép dữ liệu bí mật.');
+  parts.push('Worker báo tiến độ trong khi CLI chạy. Nếu outcome là done, steps phải chứa từng mã bước trong danh sách trên, đúng thứ tự và mỗi mã một lần. Dùng skipped cùng note khi một bước không áp dụng. Chỉ dùng done khi đã kiểm đúng điều kiện và ghi evidence thực tế. Nếu outcome là failed hoặc needs_decision, giữ các bước từ đầu đến điểm dừng, không nhảy qua bước chưa xử lý. Chỉ outcome failed mới có thể ghi failed ở bước cuối. Không ghi bằng chứng chưa kiểm chứng hoặc chép dữ liệu bí mật.');
   parts.push('Ghi sai lệch phát hiện được vào deviations với id ổn định, kind (coordination, execution, workflow, revision), expected, observed, evidence, cause, correction, prevention. Khi kiểm lại cùng sai lệch của thẻ chỉ ghi id và verification kèm kết quả kiểm chứng. Ghi luồng trước và sau sửa bằng Mermaid kèm diễn giải. Bỏ trường không áp dụng. Worker sẽ đo diff và commit độc lập.');
   parts.push('Kết thúc bằng đúng một dòng bắt đầu bằng BANGVIEC_REPORT và một dấu cách rồi đến JSON hợp lệ, không dùng khối Markdown. Chọn outcome là done, failed hoặc needs_decision. Không kèm lời dẫn hoặc giải thích sau JSON. Bắt buộc giữ nguyên taskId, agentId, runId của lượt này. Thay toàn bộ ví dụ bằng kết quả thực tế, gồm đủ các bước đã làm theo thứ tự.');
   parts.push(JSON.stringify({
-    taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: 'Kết quả, giới hạn',
-    steps: [{ stepId: task.steps[0].id, status: 'done', note: 'Việc thực hiện', evidence: 'Kết quả đã kiểm' }],
-    memory: { workSummary: 'Phần đã làm', approach: 'Cách thực hiện', decisionCriteria: 'Tiêu chí đã đối chiếu',
-      flowBefore: 'Trước sửa', flowAfter: 'Sau sửa', mermaidBefore: 'flowchart LR\nA-->B',
-      mermaidAfter: 'flowchart LR\nA-->C', deviations: [], handoff: 'Việc còn lại và cách kiểm tra lại', lessons: 'Bài học' },
+    taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', question: '',
+    steps: task.steps.map(({ id }) => ({ stepId: id, status: 'done', note: '', evidence: '' })),
+    memory: { workSummary: '', approach: '', decisionCriteria: '', deviations: [], handoff: '', lessons: '' },
   }));
   return parts.join('\n\n').trim();
 }

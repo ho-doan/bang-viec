@@ -105,18 +105,6 @@ export const selectRunningTasks = createSelector(
   })
 );
 
-export const selectBoardStats = createSelector([selectActiveBoard, selectRunningTasks], (board, running) => {
-  const allCards = Object.values(board.cards);
-  const total = allCards.length;
-  const done = allCards.filter((c) => c.completed).length;
-  const overdue = allCards.filter(
-    (c) => getDueStatus(c.dueDate, c.completed) === 'overdue'
-  ).length;
-  const readyCol = board.columns.find((c) => c.role === 'ready');
-  const readyCount = readyCol ? readyCol.cardIds.length : 0;
-  return { total, done, overdue, readyCount, runningCount: running.length };
-});
-
 export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
   const readyCol = board.columns.find((c) => c.role === 'ready');
   if (!readyCol) return [];
@@ -135,6 +123,19 @@ export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
         )
     );
 });
+
+export const selectBoardStats = createSelector(
+  [selectActiveBoard, selectRunningTasks, selectReadyTasks],
+  (board, running, ready) => {
+    const allCards = Object.values(board.cards);
+    const total = allCards.length;
+    const done = allCards.filter((c) => c.completed).length;
+    const overdue = allCards.filter(
+      (c) => getDueStatus(c.dueDate, c.completed) === 'overdue'
+    ).length;
+    return { total, done, overdue, readyCount: ready.length, runningCount: running.length };
+  }
+);
 
 const selectUnconfirmedTasks = createSelector([selectActiveBoard, selectRunningTasks], (board, running) => {
   const confirmed = new Set(running.map((card) => card.id));

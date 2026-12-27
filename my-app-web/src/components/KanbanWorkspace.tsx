@@ -384,60 +384,43 @@ function KanbanWorkspaceInner() {
           state.workspace.boards[0];
         if (!board) return;
 
-        const readyCol = board.columns.find((c) => c.role === 'ready');
         const labelMap = new Map(board.labels.map((l) => [l.id, l.name]));
-        const readyPayload = readyCol
-          ? readyCol.cardIds
-              .map((id) => board.cards[id])
-              .filter(
-                (c): c is Card =>
-                  Boolean(
-                    c &&
-                      !c.completed &&
-                      c.agentStatus !== 'assigned' &&
-                      c.agentStatus !== 'running' &&
-                      c.agentStatus !== 'failed' &&
-                      c.agentStatus !== 'stopped' &&
-                      c.agentStatus !== 'needs_decision'
-                  )
-              )
-              .map((c) => ({
-                cardId: c.id,
-                boardId: board.id,
-                previousRunId: c.currentRunId ?? null,
-                preferredAgentId: state.agents.autoDispatch
-                  ? pickBestAgentByComplexity(c, board, state.agents.agents, state.agents.queueOrder)?.id
-                  : null,
-                ticketKey: c.ticketKey ?? null,
-                title: c.title,
-                description: c.description,
-                repoUrl: c.repoUrl ?? null,
-                baseBranch: c.baseBranch ?? 'main',
-                taskBranch: c.taskBranch ?? null,
-                acceptanceCriteria: c.acceptanceCriteria ?? '',
-                labels: c.labelIds
-                  .map((lid) => labelMap.get(lid))
-                  .filter((n): n is string => Boolean(n)),
-                priority: c.priority,
-                complexity: c.complexity ?? 'medium',
-                workflowId: c.workflowId ?? null,
-                guardrails: c.guardrails,
-                permissions: c.permissions,
-                decisionAnswer: c.decisionAnswer ?? null,
-                revisionFeedback: c.revisionFeedback ?? null,
-                steps: (c.workflowSteps ?? []).map((st) => ({
-                  id: st.id,
-                  title: st.title,
-                  stage: st.stage,
-                  tool: st.tool,
-                  doneGate: st.doneGate,
-                  status: st.status,
-                  note: st.note,
-                  evidence: st.evidence,
-                })),
-                queuedAt: c.updatedAt,
-              }))
-          : [];
+        const readyPayload = selectReadyTasks(state).map((c) => ({
+          cardId: c.id,
+          boardId: board.id,
+          previousRunId: c.currentRunId ?? null,
+          preferredAgentId: state.agents.autoDispatch
+            ? pickBestAgentByComplexity(c, board, state.agents.agents, state.agents.queueOrder)?.id
+            : null,
+          ticketKey: c.ticketKey ?? null,
+          title: c.title,
+          description: c.description,
+          repoUrl: c.repoUrl ?? null,
+          baseBranch: c.baseBranch ?? 'main',
+          taskBranch: c.taskBranch ?? null,
+          acceptanceCriteria: c.acceptanceCriteria ?? '',
+          labels: c.labelIds
+            .map((lid) => labelMap.get(lid))
+            .filter((n): n is string => Boolean(n)),
+          priority: c.priority,
+          complexity: c.complexity ?? 'medium',
+          workflowId: c.workflowId ?? null,
+          guardrails: c.guardrails,
+          permissions: c.permissions,
+          decisionAnswer: c.decisionAnswer ?? null,
+          revisionFeedback: c.revisionFeedback ?? null,
+          steps: (c.workflowSteps ?? []).map((st) => ({
+            id: st.id,
+            title: st.title,
+            stage: st.stage,
+            tool: st.tool,
+            doneGate: st.doneGate,
+            status: st.status,
+            note: st.note,
+            evidence: st.evidence,
+          })),
+          queuedAt: c.updatedAt,
+        }));
 
         const traceId = createClientTraceId();
         const res = await fetch('/api/queue/sync', {
@@ -681,14 +664,14 @@ function KanbanWorkspaceInner() {
                 pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
                 appliedIds.push(ev.id);
               } else if (ev.type === 'failed') {
-                const readyDest = curBoard.columns.find((c) => c.role === 'ready');
-                if (readyDest && card.columnId !== readyDest.id) {
+                const backlog = curBoard.columns.find((c) => c.role === 'backlog');
+                if (backlog && card.columnId !== backlog.id) {
                   dispatch(
                     moveCard({
                       cardId: ev.cardId,
                       fromColumnId: card.columnId,
-                      toColumnId: readyDest.id,
-                      targetIndex: readyDest.cardIds.length,
+                      toColumnId: backlog.id,
+                      targetIndex: backlog.cardIds.length,
                       skipHistory: true,
                     })
                   );
@@ -952,14 +935,14 @@ function KanbanWorkspaceInner() {
       dispatch(releaseAgentAndRequeue({ agentId, completed: true }));
       showToast(`${agentName} đã xong và xếp lại hàng chờ việc tiếp theo.`);
     } else {
-      const readyCol = board.columns.find((c) => c.role === 'ready');
-      if (readyCol && card.columnId !== readyCol.id) {
+      const backlog = board.columns.find((c) => c.role === 'backlog');
+      if (backlog && card.columnId !== backlog.id) {
         dispatch(
           moveCard({
             cardId,
             fromColumnId: card.columnId,
-            toColumnId: readyCol.id,
-            targetIndex: readyCol.cardIds.length,
+            toColumnId: backlog.id,
+            targetIndex: backlog.cardIds.length,
             skipHistory: true,
           })
         );

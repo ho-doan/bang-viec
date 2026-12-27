@@ -56,6 +56,46 @@ pub(super) fn board_data() -> Value {
 }
 
 #[tokio::test]
+async fn workspace_keeps_blocked_cards_out_of_ready_without_losing_details() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let (_, mut draft) = get(&app).await;
+    draft["workspace"] = board_data();
+    let board = &mut draft["workspace"]["boards"][0];
+    let template = board["cards"]["task"].clone();
+    board["columns"][0]["cardIds"] = json!([]);
+    board["columns"][1]["cardIds"] = json!(["task", "failed", "stopped", "queued"]);
+    for (id, status) in [
+        ("task", "needs_decision"),
+        ("failed", "failed"),
+        ("stopped", "stopped"),
+        ("queued", "queued"),
+    ] {
+        let mut card = template.clone();
+        card["id"] = json!(id);
+        card["columnId"] = json!("ready");
+        card["agentStatus"] = json!(status);
+        card["agentSummary"] = json!("Chi tiết lượt cũ");
+        card["decisionQuestion"] = json!("Chọn một hướng xử lý?");
+        board["cards"][id] = card;
+    }
+    let (status, saved) = put(&app, &draft).await;
+    assert_eq!(status, StatusCode::OK);
+    let board = &saved["workspace"]["boards"][0];
+    assert_eq!(board["columns"][1]["cardIds"], json!(["queued"]));
+    assert_eq!(
+        board["columns"][0]["cardIds"],
+        json!(["task", "failed", "stopped"])
+    );
+    assert_eq!(
+        board["cards"]["task"]["decisionQuestion"],
+        "Chọn một hướng xử lý?"
+    );
+    assert_eq!(board["cards"]["failed"]["agentSummary"], "Chi tiết lượt cũ");
+    assert_eq!(board["cards"]["stopped"]["currentRunId"], "run-1");
+}
+
+#[tokio::test]
 async fn workspace_reports_a_worker_run_missing_from_the_queue_as_failed() {
     let project = tempfile::tempdir().unwrap();
     let path = memory_file(project.path());
@@ -213,6 +253,7 @@ async fn workspace_import_move_and_due_date_persist_per_project() {
     board["columns"][1]["cardIds"] = json!(["task"]);
     board["cards"]["task"]["columnId"] = json!("ready");
     board["cards"]["task"]["dueDate"] = json!("2027-02-01");
+    board["cards"]["task"]["agentStatus"] = json!("queued");
     saved["writeId"] = json!("move-2");
     let (status, updated) = put(&app, &saved).await;
     assert_eq!(status, StatusCode::OK);

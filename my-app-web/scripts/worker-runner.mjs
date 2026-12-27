@@ -1,6 +1,7 @@
 import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
+import { stripVTControlCharacters } from 'node:util';
 
 // No inherited bridge credentials, Git overrides, preload hooks or project secrets.
 // Login state stays with each provider's installed CLI.
@@ -49,6 +50,26 @@ function signalGroup(child, signal) {
   }
 }
 
+function exitSummary(cmd, code, stderr, stdout) {
+  const errorLines = stripVTControlCharacters(stdout).split(/\r?\n/).filter((line) =>
+    /^\s*(?:error\b|fatal\b|(?:you are )?not logged in\b)/i.test(line)
+  );
+  const diagnostic = stripVTControlCharacters(stderr) + '\n' + errorLines.join('\n');
+  const knownErrors = [
+    [/not logged in|not authenticated|authentication (?:failed|required)|invalid api key|\b(?:http|status(?: code)?)\s*[:=]?\s*401\b/i,
+      'CLI báo lỗi xác thực. Kiểm tra phiên hoặc API key của CLI.'],
+    [/rate limit|quota exceeded|insufficient.quota|\b(?:http|status(?: code)?)\s*[:=]?\s*429\b/i,
+      'Nhà cung cấp báo hết hạn mức hoặc giới hạn tần suất.'],
+    [/permission denied|operation not permitted|sandbox (?:denied|error)/i,
+      'CLI báo thiếu quyền hoặc bị sandbox chặn.'],
+    [/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b|failed to connect|network error/i,
+      'CLI báo lỗi kết nối mạng.'],
+  ];
+  const reason = knownErrors.find(([pattern]) => pattern.test(diagnostic))?.[1];
+  const exit = `Tiến trình ${cmd} kết thúc với mã ${code}.`;
+  return code === 0 ? exit : `${exit} ${reason || 'Worker chưa xác định được nguyên nhân từ thông báo CLI.'}`;
+}
+
 // The worker owns the CLI's process group on POSIX. Bound both the stop poll
 // and shutdown, including descendants that keep a pipe open or ignore TERM.
 export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, pollMs = 2500, graceMs = 1500 }) {
@@ -62,6 +83,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
     let escalation;
     let closed = false;
     let output = '';
+    let stderr = '';
     let lastBeat = Date.now();
     const stop = (reason) => {
       if (stopping || closed) return;
@@ -105,8 +127,9 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       output = (output + chunk).slice(-256_000);
       if (!stopping && !closed) onOutput?.(chunk, stop);
     });
-    // Never send an untrusted stderr stream to the board.
-    child.stderr.resume();
+    // Classify a bounded diagnostic locally without returning raw stderr.
+    child.stderr.setEncoding('utf8');
+    child.stderr.on('data', (chunk) => { stderr = (stderr + chunk).slice(-12_000); });
     child.once('error', (error) => {
       cleanup();
       reject(new Error(`Không thể chạy ${cmd} (${error.code || 'CLI'}).`));
@@ -117,7 +140,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       if (stopping) signalGroup(child, 'SIGKILL');
       resolve({
         exitCode: stopping ? 130 : code ?? 1, output,
-        summary: stopping || (signal ? `Tiến trình ${cmd} bị dừng bởi tín hiệu ${signal}.` : `Tiến trình ${cmd} kết thúc với mã ${code}.`),
+        summary: stopping || (signal ? `Tiến trình ${cmd} bị dừng bởi tín hiệu ${signal}.` : exitSummary(cmd, code ?? 1, stderr, output)),
       });
     });
   });

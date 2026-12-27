@@ -480,6 +480,11 @@ export function OverviewView({
                             {card.agentStatus === 'stopped' ? 'Đã dừng giữa chừng' : 'Lỗi thực thi'} · Thử lại {retry}/{maxRetry}
                             {card.complexity ? ` · ${COMPLEXITY_META[card.complexity].shortLabel}` : ''}
                           </div>
+                          {card.agentSummary && (
+                            <p className="mt-1 text-xs text-slate-700 dark:text-slate-200 break-words">
+                              {card.agentSummary}
+                            </p>
+                          )}
                         </button>
                         <button
                           type="button"

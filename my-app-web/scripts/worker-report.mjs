@@ -27,12 +27,19 @@ function memoryFields(input) {
 }
 
 function checkedStep(step, index, expected, outcome, count) {
-  if (!text(expected.id) || step?.stepId !== expected.id ||
-      !['done', 'skipped', 'failed'].includes(step.status) ||
-      (step.status === 'done' && expected.doneGate && !text(step.evidence)) ||
-      (step.status === 'skipped' && !text(step.note)) ||
+  const label = `Bước ${index + 1}`;
+  if (!text(expected.id) || step?.stepId !== expected.id) {
+    throw new Error(`${label}: báo cáo trả sai mã hoặc thứ tự bước.`);
+  }
+  if (!['done', 'skipped', 'failed'].includes(step.status) ||
       (step.status === 'failed' && (outcome !== 'failed' || index !== count - 1))) {
-    throw new Error(`Bước ${index + 1} sai thứ tự, trạng thái hoặc thiếu bằng chứng.`);
+    throw new Error(`${label}: trạng thái bước không hợp lệ với kết quả lượt.`);
+  }
+  if (step.status === 'done' && expected.doneGate && !text(step.evidence)) {
+    throw new Error(`${label}: agent đánh dấu hoàn thành nhưng chưa gửi bằng chứng.`);
+  }
+  if (step.status === 'skipped' && !text(step.note)) {
+    throw new Error(`${label}: agent bỏ qua bước mà chưa gửi lý do.`);
   }
   return { stepId: expected.id, status: step.status, ...select(step, ['note'], 500), ...select(step, ['evidence'], 1200) };
 }
@@ -57,7 +64,9 @@ export function parseReport(output, task) {
     throw new Error('BANGVIEC_REPORT thiếu tóm tắt hoặc có kết quả không hợp lệ.');
   }
   const { outcome } = report;
-  if (outcome === 'needs_decision' && !text(report.question)) throw new Error('Chưa có câu hỏi cần quyết định.');
+  if (outcome === 'needs_decision' && !text(report.question)) {
+    throw new Error('Agent báo cần quyết định nhưng không gửi câu hỏi. Lượt chưa có yêu cầu để người dùng trả lời.');
+  }
   const template = task.steps || [];
   if (!Array.isArray(report.steps) || report.steps.length > template.length ||
       (outcome === 'done' && (!template.length || report.steps.length !== template.length))) {

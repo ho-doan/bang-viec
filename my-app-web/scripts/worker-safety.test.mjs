@@ -98,3 +98,13 @@ test('streamed steps must match the current run and the final proof without dupl
   assert(cancelled);
   await assert.rejects(invalid.finish(), /không khớp/);
 });
+test('worker classifies authentication failure without exposing raw CLI stderr', async () => {
+  const result = await runProcess({
+    cmd: process.execPath,
+    args: ['-e', "console.error('Error: authentication failed, private-diagnostic-value'); process.exit(1);"],
+    cwd: process.cwd(), env: {}, timeoutMs: 3000, poll: async () => false,
+  });
+  assert.equal(result.exitCode, 1);
+  assert.match(result.summary, /lỗi xác thực/);
+  assert.doesNotMatch(result.summary, /private-diagnostic-value/);
+});
