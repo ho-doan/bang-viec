@@ -13,6 +13,7 @@ use super::workspace::storage_error;
 use super::{ApiError, ApiResult, BridgeJson, checkouts};
 use crate::memory_store::MemoryFilter;
 use crate::transport::AppState;
+use bangviec_app_server_protocol::protocol::realtime::Resource;
 
 static MERGING: Mutex<()> = Mutex::new(());
 
@@ -122,6 +123,27 @@ fn merge_reviewed_run(
         commit,
         &format!("Merge {}", card.title),
     )?;
+    if !state
+        .workspace()
+        .finish_merge(
+            &task.board_id,
+            &request.card_id,
+            &request.run_id,
+            name,
+            &merge_commit,
+        )
+        .map_err(|error| {
+            tracing::warn!(event = "merge.workspace_write_failed", %error, %merge_commit);
+            ApiError::conflict(
+                "Git đã merge. Chưa lưu được thẻ vào bảng. Dùng lại nút duyệt để lưu bù.",
+            )
+        })?
+    {
+        return Err(ApiError::conflict(
+            "Git đã merge nhưng thẻ đã đổi lượt trước khi máy chủ cập nhật bảng.",
+        ));
+    }
+    state.realtime().publish(Resource::Workspace);
     Ok(MergedRun {
         destination: name.clone(),
         commit: commit.to_owned(),

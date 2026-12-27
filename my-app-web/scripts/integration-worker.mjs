@@ -170,6 +170,10 @@ test('review approval imports only the confirmed worker commit and leaves drafts
   assert.equal(git(f.repo, 'rev-parse', 'HEAD'), merged.mergeCommit);
   assert.equal(git(f.repo, 'rev-list', '--parents', '-n', '1', 'HEAD'), `${merged.mergeCommit} ${parent} ${commit}`);
   assert.equal(await readFile(file, 'utf8'), 'reviewed change\n');
+  const completed = (await f.api('workspace')).workspace.boards[0].cards.local;
+  assert.equal(completed.completed, true);
+  assert.equal(completed.columnId, 'done');
+  assert.match(completed.activities[0].text, new RegExp(merged.mergeCommit));
   assert.deepEqual(await f.api('queue/merge', request), merged);
   await stop(worker);
 });

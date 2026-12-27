@@ -1337,7 +1337,6 @@ function KanbanWorkspaceInner() {
     if (!board || !card) return;
     const memory = await persistMemoryToServer(card, 'approve');
     if (!memory) return;
-    let mergeMessage = '';
     if (card.currentRunId && shouldMergeOnApproval(card, memory.evidence?.commit)) {
       try {
         const response = await fetch('/api/queue/merge', {
@@ -1348,17 +1347,14 @@ function KanbanWorkspaceInner() {
         const result = await response.json();
         if (!response.ok) throw new Error(result.error || `Merge lỗi HTTP ${response.status}.`);
         if (!result.mergeCommit || !result.destination) throw new Error('Máy chủ chưa xác nhận merge.');
-        const currentBoard = getCurrentBoard();
-        if (currentBoard?.id !== board.id || currentBoard.cards[cardId]?.currentRunId !== card.currentRunId) {
-          throw new Error(`Đã merge ${result.mergeCommit} vào ${result.destination}. Thẻ đã đổi lượt chạy.`);
-        }
-        mergeMessage = `Đã merge ${result.mergeCommit} vào ${result.destination}.`;
+        await dispatch(refreshWorkspace());
+        showToast(`Đã merge ${result.mergeCommit} vào ${result.destination}.`);
       } catch (error) {
         const text = error instanceof Error ? error.message : 'Chưa xác nhận được kết quả merge.';
         dispatch(addCardAgentLog({ cardId, runId: card.currentRunId, status: 'review', text }));
         showToast(text);
-        return;
       }
+      return;
     }
     if (doneCol && card.columnId !== doneCol.id) {
       dispatch(
@@ -1380,11 +1376,11 @@ function KanbanWorkspaceInner() {
           memory,
           evidence: memory.evidence,
           evidenceEdits: undefined,
-          activityText: mergeMessage || 'đã duyệt hoàn tất và lưu Bộ nhớ dài hạn',
+          activityText: 'đã duyệt hoàn tất và lưu Bộ nhớ dài hạn',
         },
       })
     );
-    showToast(mergeMessage || `Đã duyệt hoàn tất "${card.ticketKey || card.title}" và lưu vào Bộ nhớ.`);
+    showToast(`Đã duyệt hoàn tất "${card.ticketKey || card.title}" và lưu vào Bộ nhớ.`);
   };
 
   const handleRequestRevision = async (cardId: string, feedback: string) => {

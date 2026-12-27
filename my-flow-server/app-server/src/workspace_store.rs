@@ -5,6 +5,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use bangviec_app_server_protocol::protocol::workspace::Board;
+use bangviec_app_server_protocol::protocol::workspace::CardEntry;
 use bangviec_app_server_protocol::protocol::workspace::Workspace;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceDocument;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceResponse;
@@ -88,6 +89,66 @@ impl WorkspaceStore {
         document.revision = next_revision(revision).map_err(WorkspaceWriteError::Storage)?;
         project_document::write(&self.file, &document).map_err(WorkspaceWriteError::Storage)?;
         Ok(self.response(Some(document)))
+    }
+
+    pub(crate) fn finish_merge(
+        &self,
+        board_id: &str,
+        card_id: &str,
+        run_id: &str,
+        destination: &str,
+        commit: &str,
+    ) -> io::Result<bool> {
+        let _lock = project_document::lock(&self.file)?;
+        let Some(mut document) = self.load()? else {
+            return Ok(false);
+        };
+        let Some(board) = document
+            .workspace
+            .boards
+            .iter_mut()
+            .find(|board| board.id == board_id)
+        else {
+            return Ok(false);
+        };
+        let Some(card) = board.cards.get_mut(card_id).filter(|card| {
+            card.metadata.get("currentRunId").and_then(Value::as_str) == Some(run_id)
+        }) else {
+            return Ok(false);
+        };
+        if card.completed {
+            return Ok(true);
+        }
+        if let Some(done) = board
+            .columns
+            .iter()
+            .find(|column| column.role.as_deref() == Some("done"))
+        {
+            card.column_id.clone_from(&done.id);
+            for column in &mut board.columns {
+                column.card_ids.retain(|id| id != card_id);
+                if column.id == card.column_id {
+                    column.card_ids.insert(0, card_id.to_owned());
+                }
+            }
+        }
+        let timestamp = now();
+        card.completed = true;
+        card.updated_at.clone_from(&timestamp);
+        card.activities.insert(
+            0,
+            CardEntry {
+                id: format!("merge-{run_id}"),
+                author_id: "BảngViệc".to_owned(),
+                text: format!("Đã merge {commit} vào {destination}."),
+                created_at: timestamp.clone(),
+            },
+        );
+        board.updated_at = timestamp;
+        document.revision = next_revision(document.revision)?;
+        document.write_id = None;
+        project_document::write(&self.file, &document)?;
+        Ok(true)
     }
 
     fn load(&self) -> io::Result<Option<WorkspaceDocument>> {
