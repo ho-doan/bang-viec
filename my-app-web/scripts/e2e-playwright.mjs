@@ -145,6 +145,45 @@ async function run() {
     }
   }
 
+  await step('00. Agent CLI runtime mode hides only manual worker guidance when managed', async () => {
+    const runtimeContext = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+    const runtimePage = await runtimeContext.newPage();
+    let runtimeResponse = { status: 200, body: { managedWorkers: true } };
+    await runtimePage.route('**/api/runtime', async (route) => {
+      await route.fulfill({ status: runtimeResponse.status, contentType: 'application/json', body: JSON.stringify(runtimeResponse.body) });
+    });
+
+    try {
+      await runtimePage.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await openTab(runtimePage, 'Agent CLI');
+      const workerHeading = runtimePage.getByText('Chạy CLI Agent cục bộ', { exact: true });
+      const workerCopy = runtimePage.getByRole('button', { name: 'Chép lệnh chạy worker' });
+      const ingestHeading = runtimePage.getByText('Endpoint nạp task', { exact: true });
+      const ingestCopy = runtimePage.getByRole('button', { name: 'Chép URL nạp task' });
+
+      await workerHeading.waitFor({ state: 'hidden' });
+      assert((await workerCopy.count()) === 0, 'Managed workers must hide manual worker command and copy button');
+      await ingestHeading.waitFor({ state: 'visible' });
+      await ingestCopy.waitFor({ state: 'visible' });
+      assert((await runtimePage.getByText(`POST ${new URL(BASE_URL).origin}/api/queue/ingest`, { exact: true }).count()) === 1, 'Managed mode must retain task ingest URL');
+
+      runtimeResponse = { status: 200, body: { managedWorkers: false } };
+      await runtimePage.waitForTimeout(6200);
+      await workerHeading.waitFor({ state: 'visible' });
+      await workerCopy.waitFor({ state: 'visible' });
+      await ingestHeading.waitFor({ state: 'visible' });
+      await ingestCopy.waitFor({ state: 'visible' });
+
+      runtimeResponse = { status: 503, body: {} };
+      await runtimePage.waitForTimeout(6200);
+      await workerHeading.waitFor({ state: 'visible' });
+      await workerCopy.waitFor({ state: 'visible' });
+      await ingestCopy.waitFor({ state: 'visible' });
+    } finally {
+      await runtimeContext.close();
+    }
+  });
+
   // Shared state across ordered tests
   const createdTaskTitle = 'E2E Task — OAuth Refresh Flow';
   const duplicateTaskTitle = 'E2E Task — OAuth Refresh Flow (bản sao)';

@@ -33,6 +33,14 @@ struct Dispatcher {
     retry_after: HashMap<&'static str, Instant>,
 }
 
+struct ManagedWorkersStatus(AppState);
+
+impl Drop for ManagedWorkersStatus {
+    fn drop(&mut self) {
+        self.0.set_managed_workers(false);
+    }
+}
+
 pub(crate) fn start(
     state: AppState,
     address: SocketAddr,
@@ -62,6 +70,8 @@ pub(crate) fn start(
 
 impl Dispatcher {
     async fn run(mut self, state: AppState) {
+        state.set_managed_workers(true);
+        let _managed_workers_status = ManagedWorkersStatus(state.clone());
         let mut events = state.realtime().subscribe();
         let mut recover = true;
         loop {

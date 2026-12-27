@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef } from 'react';
+import { useCallback, useEffect, useRef, useState } from 'react';
 import { Provider } from 'react-redux';
 import type {
   AgentCliKey,
@@ -172,6 +172,29 @@ function KanbanWorkspaceInner() {
   const queueOrder = useAppSelector(selectAgentQueueOrder);
   const autoDispatch = useAppSelector(selectAutoDispatch);
   const bridgeConnected = useAppSelector((s) => s.agents.bridgeConnected);
+  const [managedWorkers, setManagedWorkers] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    const refreshRuntime = async () => {
+      try {
+        const response = await fetch('/api/runtime');
+        if (!response.ok) throw new Error('Runtime status unavailable');
+        const runtime: unknown = await response.json();
+        const confirmed = typeof runtime === 'object' && runtime !== null &&
+          'managedWorkers' in runtime && runtime.managedWorkers === true;
+        if (active) setManagedWorkers(confirmed);
+      } catch {
+        if (active) setManagedWorkers(false);
+      }
+    };
+    void refreshRuntime();
+    const interval = window.setInterval(() => void refreshRuntime(), 6000);
+    return () => {
+      active = false;
+      window.clearInterval(interval);
+    };
+  }, []);
   const readyTasks = useAppSelector(selectReadyTasks);
   const runningTasks = useAppSelector(selectRunningTasks);
   const notifications = useAppSelector(selectNotifications);
@@ -1655,6 +1678,7 @@ function KanbanWorkspaceInner() {
             readyTasks={readyTasks}
             runningTasks={runningTasks}
             bridgeConnected={bridgeConnected}
+            managedWorkers={managedWorkers}
             onToggleAutoDispatch={(enabled) => {
               dispatch(setAutoDispatch(enabled));
               showToast(

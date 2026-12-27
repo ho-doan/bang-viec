@@ -5,6 +5,7 @@ pub(crate) mod merge;
 pub(crate) mod overview;
 pub(crate) mod queue;
 pub(crate) mod research;
+pub(crate) mod runtime;
 pub(crate) mod workflows;
 pub(crate) mod workspace;
 
