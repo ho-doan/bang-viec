@@ -28,7 +28,7 @@ async fn put(app: &Router, catalog: &Value) -> (StatusCode, Value) {
 }
 
 #[tokio::test]
-async fn workflows_start_with_eight_defaults_and_save_edits_per_project() {
+async fn workflows_start_with_project_defaults_and_save_edits_per_project() {
     let project = tempfile::tempdir().unwrap();
     let path = memory_file(project.path());
     let app = test_router(path.clone(), None);
@@ -36,12 +36,14 @@ async fn workflows_start_with_eight_defaults_and_save_edits_per_project() {
     assert_eq!(defaults["revision"], 0);
     assert_eq!(defaults["defaults"], defaults["workflows"]);
     let templates = defaults["workflows"].as_array().unwrap();
-    assert_eq!(templates.len(), 8);
+    assert_eq!(templates.len(), 10);
     for id in [
         "wf_backend_migration",
         "wf_test_review",
         "wf_project_memory",
         "wf_web_api_debug",
+        "wf_spike",
+        "wf_code_review",
     ] {
         let template = templates.iter().find(|item| item["id"] == id).unwrap();
         let steps = template["steps"].as_array().unwrap();
@@ -108,4 +110,34 @@ async fn corrupt_workflow_file_stays_intact_and_api_reports_failure() {
     assert_eq!(status, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(put(&app, &edit).await.0, StatusCode::INTERNAL_SERVER_ERROR);
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "{invalid");
+}
+
+#[tokio::test]
+async fn older_catalogs_keep_safe_steps_for_new_reviews_and_spikes_without_being_rewritten() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let mut catalog = get(&app).await;
+    catalog["workflows"]
+        .as_array_mut()
+        .unwrap()
+        .retain(|item| item["id"] != "wf_code_review" && item["id"] != "wf_spike");
+    let (status, saved) = put(&app, &catalog).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, result) = crate::common::post(&app, "/api/queue/ingest", json!({
+        "targetRole":"ready", "tasks":[{"title":"Code review đồng bộ"}, {"title":"Spike bộ nhớ"}]
+    })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    for (index, id) in ["wf_code_review", "wf_spike"].iter().enumerate() {
+        let task = &result["ingested"][index]["task"];
+        assert_eq!(task["workflowId"], *id);
+        assert_eq!(task["steps"][0]["status"], "pending");
+    }
+    assert_eq!(get(&app).await, saved);
+    let explicit = json!({"title":"Explicit","workflowId":"wf_spike"});
+    assert_eq!(
+        crate::common::post(&app, "/api/queue/ingest", explicit)
+            .await
+            .0,
+        StatusCode::BAD_REQUEST
+    );
 }

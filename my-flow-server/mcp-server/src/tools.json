@@ -231,6 +231,13 @@
                     "null"
                   ],
                   "description": "Most recent run observed on this card, or null if it has never been observed to run."
+                },
+                "preferredAgentId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ],
+                  "description": "Break ties after matching complexity and labels."
                 }
               }
             }
@@ -348,6 +355,10 @@
                 "acceptanceCriteria": {
                   "type": "string"
                 },
+                "workflowId": {
+                  "type": "string",
+                  "description": "Select a project workflow from get_workflows. Omit to infer from title and labels."
+                },
                 "externalUrl": {
                   "type": [
                     "string",
@@ -391,6 +402,16 @@
             "items": {
               "type": "string"
             }
+          },
+          "newOnly": {
+            "type": "boolean",
+            "description": "Avoid restarting a run already claimed by this agent."
+          },
+          "requestId": {
+            "type": "string",
+            "minLength": 1,
+            "maxLength": 128,
+            "description": "Reuse the same requestId only to recover the response to an interrupted newOnly claim."
           }
         },
         "required": [
@@ -419,10 +440,8 @@
             "type": "string"
           },
           "runId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "minLength": 1
           },
           "message": {
             "type": "string"
@@ -431,7 +450,8 @@
         "required": [
           "cardId",
           "agentId",
-          "message"
+          "message",
+          "runId"
         ],
         "additionalProperties": false
       },
@@ -445,7 +465,7 @@
     "path": "/api/queue/step",
     "definition": {
       "name": "update_task_step",
-      "description": "Update one workflow step by ID or zero-based index and record evidence for the run.",
+      "description": "Use the runId from claim_task. Send status running, then done with evidence, failed or skipped with a reason in note.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -456,10 +476,8 @@
             "type": "string"
           },
           "runId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "minLength": 1
           },
           "stepId": {
             "type": "string"
@@ -487,7 +505,8 @@
         },
         "required": [
           "cardId",
-          "agentId"
+          "agentId",
+          "runId"
         ],
         "additionalProperties": false,
         "anyOf": [
@@ -524,10 +543,8 @@
             "type": "string"
           },
           "runId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "minLength": 1
           },
           "question": {
             "type": "string"
@@ -546,12 +563,15 @@
         "oneOf": [
           {
             "required": [
-              "question"
+              "question",
+              "agentId",
+              "runId"
             ]
           },
           {
             "required": [
-              "answer"
+              "answer",
+              "runId"
             ]
           }
         ]
@@ -592,7 +612,7 @@
     "path": "/api/queue/stop",
     "definition": {
       "name": "stop_task",
-      "description": "Request that the current agent stop a task.",
+      "description": "Request a stop for the exact run from claim_task. Check memorySaved. If false, stopping succeeded but the snapshot needs a same-run retry after storage is restored.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -607,10 +627,15 @@
           },
           "reason": {
             "type": "string"
+          },
+          "runId": {
+            "type": "string",
+            "minLength": 1
           }
         },
         "required": [
-          "cardId"
+          "cardId",
+          "runId"
         ],
         "additionalProperties": false
       },
@@ -624,7 +649,7 @@
     "path": "/api/queue/complete",
     "definition": {
       "name": "complete_task",
-      "description": "Report the result of a claimed run and optionally save its evidence and project memory.",
+      "description": "Save a run snapshot and its workflow steps. Nonzero exit codes fail the run. Include actual proof and memory. Review still requires a human decision. For needs_decision the first report is saved as pendingMemory and the task stays paused.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -635,10 +660,8 @@
             "type": "string"
           },
           "runId": {
-            "type": [
-              "string",
-              "null"
-            ]
+            "type": "string",
+            "minLength": 1
           },
           "outcome": {
             "type": "string",
@@ -660,15 +683,164 @@
             "type": "integer"
           },
           "evidence": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "prUrl": {
+                "type": "string",
+                "description": "URL of this task's PR",
+                "maxLength": 500
+              },
+              "diffSummary": {
+                "type": "string",
+                "description": "Files and change summary",
+                "maxLength": 1200
+              },
+              "diff": {
+                "type": "string",
+                "description": "Relevant unified diff with secrets removed",
+                "maxLength": 65536
+              },
+              "commit": {
+                "type": "string",
+                "description": "Actual Git SHA, omit if uncommitted",
+                "maxLength": 64,
+                "pattern": "^([0-9a-fA-F]{7,64})?$"
+              },
+              "testCommand": {
+                "type": "string",
+                "description": "Command actually executed for the supplied check log",
+                "maxLength": 1200
+              },
+              "testExitCode": {
+                "type": ["integer", "null"],
+                "description": "Exit status of that check, separate from the CLI exit code",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              "testLog": {
+                "type": "string",
+                "description": "Checks actually executed and their results",
+                "maxLength": 16000
+              }
+            },
+            "additionalProperties": false
           },
           "memory": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "workSummary": {
+                "type": "string",
+                "description": "Goal, scope, actual change and remaining work",
+                "maxLength": 16000
+              },
+              "approach": {
+                "type": "string",
+                "description": "Implementation and rationale",
+                "maxLength": 16000
+              },
+              "decisionCriteria": {
+                "type": "string",
+                "description": "Acceptance criteria and decisions",
+                "maxLength": 16000
+              },
+              "flowBefore": {
+                "type": "string",
+                "description": "Explain the original flow and failure point",
+                "maxLength": 16000
+              },
+              "mermaidBefore": {
+                "type": "string",
+                "description": "Original Mermaid diagram source, without Markdown fences",
+                "maxLength": 12000
+              },
+              "flowAfter": {
+                "type": "string",
+                "description": "Explain the updated flow and why it works",
+                "maxLength": 16000
+              },
+              "mermaidAfter": {
+                "type": "string",
+                "description": "Updated Mermaid diagram source, without Markdown fences",
+                "maxLength": 12000
+              },
+              "lessons": {
+                "type": "string",
+                "description": "Lessons for the next run",
+                "maxLength": 16000
+              },
+              "deviations": {
+                "type": "array",
+                "description": "Append a deviation using a stable id. Reuse the id to add a correction, prevention or verification. The observation is immutable. Only verify after a real check.",
+                "items": {
+                  "type": "object",
+                  "properties": {
+                    "id": {
+                      "type": "string"
+                    },
+                    "kind": {
+                      "enum": [
+                        "coordination",
+                        "execution",
+                        "workflow",
+                        "revision"
+                      ]
+                    },
+                    "runId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "agentId": {
+                      "type": [
+                        "string",
+                        "null"
+                      ]
+                    },
+                    "expected": {
+                      "type": "string"
+                    },
+                    "observed": {
+                      "type": "string"
+                    },
+                    "evidence": {
+                      "type": "string"
+                    },
+                    "cause": {
+                      "type": "string"
+                    },
+                    "reopen": {
+                      "type": "boolean",
+                      "description": "Set true with an existing id and no verification to reopen a check marked verified by mistake."
+                    },
+                    "correction": {
+                      "type": "string"
+                    },
+                    "prevention": {
+                      "type": "string"
+                    },
+                    "verification": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "id"
+                  ]
+                }
+              },
+              "handoff": {
+                "type": "string",
+                "maxLength": 16000,
+                "description": "Remaining work, risks, checks to repeat and suggested skills for the next session."
+              }
+            },
+            "additionalProperties": false
           }
         },
         "required": [
           "cardId",
-          "agentId"
+          "agentId",
+          "runId"
         ],
         "additionalProperties": false
       },
@@ -682,7 +854,7 @@
     "path": "/api/memory",
     "definition": {
       "name": "list_memories",
-      "description": "Search saved project memory by text, repository or label.",
+      "description": "Read the latest memory per task, including workflow outcomes, evidence, diagrams and deviations. Match a taskId exactly, use runId for a past run, or includeHistory for all versions.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -699,6 +871,19 @@
             "type": "integer",
             "minimum": 1,
             "maximum": 100
+          },
+          "taskId": {
+            "type": "string"
+          },
+          "runId": {
+            "type": "string"
+          },
+          "unresolvedOnly": {
+            "type": "boolean",
+            "description": "Return tasks that still have at least one deviation without verification."
+          },
+          "includeHistory": {
+            "type": "boolean"
           }
         },
         "required": [],
@@ -714,7 +899,7 @@
     "path": "/api/memory",
     "definition": {
       "name": "save_memory",
-      "description": "Save or update a project memory by taskId. Use ifMissing to seed a missing record only.",
+      "description": "Save or update memory by taskId. Include the current runId or expectedUpdatedAt for run-scoped records. Use ifMissing to seed a missing record only.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -767,28 +952,232 @@
             ]
           },
           "approach": {
-            "type": "string"
+            "type": "string",
+            "description": "Implementation and rationale",
+            "maxLength": 16000
           },
           "decisionCriteria": {
-            "type": "string"
+            "type": "string",
+            "description": "Acceptance criteria and decisions",
+            "maxLength": 16000
           },
           "flowBefore": {
-            "type": "string"
+            "type": "string",
+            "description": "Explain the original flow and failure point",
+            "maxLength": 16000
           },
           "flowAfter": {
-            "type": "string"
+            "type": "string",
+            "description": "Explain the updated flow and why it works",
+            "maxLength": 16000
           },
           "lessons": {
-            "type": "string"
+            "type": "string",
+            "description": "Lessons for the next run",
+            "maxLength": 16000
           },
           "evidence": {
-            "type": "object"
+            "type": "object",
+            "properties": {
+              "prUrl": {
+                "type": "string",
+                "description": "URL of this task's PR",
+                "maxLength": 500
+              },
+              "diffSummary": {
+                "type": "string",
+                "description": "Files and change summary",
+                "maxLength": 1200
+              },
+              "diff": {
+                "type": "string",
+                "description": "Relevant unified diff with secrets removed",
+                "maxLength": 65536
+              },
+              "commit": {
+                "type": "string",
+                "description": "Actual Git SHA, omit if uncommitted",
+                "maxLength": 64,
+                "pattern": "^([0-9a-fA-F]{7,64})?$"
+              },
+              "testCommand": {
+                "type": "string",
+                "description": "Command actually executed for the supplied check log",
+                "maxLength": 1200
+              },
+              "testExitCode": {
+                "type": ["integer", "null"],
+                "description": "Exit status of that check, separate from the CLI exit code",
+                "minimum": -2147483648,
+                "maximum": 2147483647
+              },
+              "testLog": {
+                "type": "string",
+                "description": "Checks actually executed and their results",
+                "maxLength": 16000
+              }
+            },
+            "additionalProperties": false
           },
           "revisionCount": {
             "type": "integer"
           },
           "approvedAt": {
-            "type": "string"
+            "type": "string",
+            "description": "Only for a human approval. To correct a legacy automatic timestamp, supply an empty string and the last expectedUpdatedAt."
+          },
+          "workSummary": {
+            "type": "string",
+            "description": "Goal, scope, actual change and remaining work",
+            "maxLength": 16000
+          },
+          "mermaidBefore": {
+            "type": "string",
+            "description": "Original Mermaid diagram source, without Markdown fences",
+            "maxLength": 12000
+          },
+          "mermaidAfter": {
+            "type": "string",
+            "description": "Updated Mermaid diagram source, without Markdown fences",
+            "maxLength": 12000
+          },
+          "deviations": {
+            "type": "array",
+            "description": "Append a deviation using a stable id. Reuse the id to add a correction, prevention or verification. The observation is immutable. Only verify after a real check.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "kind": {
+                  "enum": [
+                    "coordination",
+                    "execution",
+                    "workflow",
+                    "revision"
+                  ]
+                },
+                "runId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "agentId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "expected": {
+                  "type": "string"
+                },
+                "observed": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "cause": {
+                  "type": "string"
+                },
+                "reopen": {
+                  "type": "boolean",
+                  "description": "Set true with an existing id and no verification to reopen a check marked verified by mistake."
+                },
+                "correction": {
+                  "type": "string"
+                },
+                "prevention": {
+                  "type": "string"
+                },
+                "verification": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "id"
+              ]
+            }
+          },
+          "workflowId": {
+            "type": [
+              "string",
+              "null"
+            ]
+          },
+          "workflowSteps": {
+            "type": "array",
+            "maxItems": 30,
+            "description": "Ordered snapshot from the same run, with gates, results and attribution.",
+            "items": {
+              "type": "object",
+              "properties": {
+                "id": {
+                  "type": "string"
+                },
+                "title": {
+                  "type": "string"
+                },
+                "stage": {
+                  "type": "string"
+                },
+                "tool": {
+                  "type": "string"
+                },
+                "doneGate": {
+                  "type": "string"
+                },
+                "status": {
+                  "enum": [
+                    "pending",
+                    "running",
+                    "done",
+                    "skipped",
+                    "failed"
+                  ]
+                },
+                "note": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "updatedBy": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "updatedAt": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                },
+                "runId": {
+                  "type": [
+                    "string",
+                    "null"
+                  ]
+                }
+              },
+              "required": [
+                "id",
+                "title",
+                "status"
+              ]
+            }
+          },
+          "expectedUpdatedAt": {
+            "type": "string",
+            "description": "Reject stale changes using updatedAt from list_memories"
+          },
+          "handoff": {
+            "type": "string",
+            "maxLength": 16000,
+            "description": "Remaining work, risks, checks to repeat and suggested skills for the next session."
           }
         },
         "required": [

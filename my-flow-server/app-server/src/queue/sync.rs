@@ -49,6 +49,7 @@ impl Queue {
             });
             let priority = priority(item["priority"].as_str().unwrap_or_default());
             let complexity = item["complexity"].as_str().and_then(complexity);
+            let preferred_agent_id = limited(&item["preferredAgentId"], 64);
             let workflow_id = limited(&item["workflowId"], 64);
             let steps = item["steps"]
                 .as_array()
@@ -69,17 +70,11 @@ impl Queue {
             };
 
             if let Some(task) = self.tasks.get_mut(&card_id) {
-                if task.status == TaskStatus::Running {
+                if matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision) {
                     continue;
                 }
                 if task.status == TaskStatus::Ready {
                     task.protected_until = None;
-                    if let Some(workflow_id) = workflow_id {
-                        task.workflow_id = Some(Some(workflow_id));
-                    }
-                    if let Some(steps) = steps {
-                        task.steps = Some(steps);
-                    }
                 } else {
                     // The workspace may still show Ready while a newer run is ending.
                     if item
@@ -95,6 +90,13 @@ impl Queue {
                     self.revision += 1;
                     info!(event = "task.requeued", taskId = %task.task_id, runId = ?task.run_id);
                 }
+                if item.get("workflowId").is_some() {
+                    task.workflow_id = Some(workflow_id);
+                }
+                if item.get("steps").is_some() {
+                    task.steps = Some(steps.unwrap_or_default());
+                }
+                task.preferred_agent_id = preferred_agent_id;
                 task.pending_client_ack = Some(false);
                 task.details.title = title;
                 task.details.description = description;
@@ -107,8 +109,8 @@ impl Queue {
                 if let Some(task_branch) = task_branch {
                     task.details.task_branch = Some(task_branch);
                 }
-                if let Some(acceptance) = acceptance {
-                    task.details.acceptance_criteria = acceptance;
+                if item.get("acceptanceCriteria").is_some() {
+                    task.details.acceptance_criteria = acceptance.unwrap_or_default();
                 }
                 if let Some(labels) = labels.filter(|labels| !labels.is_empty()) {
                     task.details.labels = labels;
@@ -146,6 +148,7 @@ impl Queue {
                         priority,
                     },
                     complexity: complexity.unwrap_or_default(),
+                    preferred_agent_id,
                     workflow_id: Some(workflow_id),
                     steps: Some(steps.unwrap_or_default()),
                     guardrails: item.get("guardrails").cloned(),

@@ -158,7 +158,12 @@ async fn old_run_cannot_complete_or_report_progress_after_reclaim() {
     let task = json!({"cardId":"card","title":"Retry"});
     post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
     let (_, old) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
-    post(&app, "/api/queue/stop", json!({"cardId":"card"})).await;
+    post(
+        &app,
+        "/api/queue/stop",
+        json!({"cardId":"card","runId":old["task"]["runId"]}),
+    )
+    .await;
     let (_, _, stopped) = call(&app, "GET", "/api/queue/stop?cardId=card", "", &[]).await;
     assert_eq!(stopped["stop"], true);
     post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
@@ -231,7 +236,9 @@ async fn completion_preserves_a_pending_coordinator_decision() {
         "/api/queue/complete",
         json!({
             "cardId":"card","agentId":"codex","runId":run_id,"outcome":"done",
-            "exitCode":0,"memory":{"lessons":"This is not an approved result"}
+            "exitCode":0,"summary":"Partial results", "branch":"check/pending",
+            "evidence":{"commit":"aabbeef","testLog":"Verified locally"},
+            "memory":{"lessons":"This is not an approved result"}
         }),
     )
     .await;
@@ -239,6 +246,22 @@ async fn completion_preserves_a_pending_coordinator_decision() {
     assert_eq!(completion["task"]["status"], "needs_decision");
     assert_eq!(completion["task"]["decisionQuestion"], "Proceed?");
     assert!(completion["memory"].is_null());
+    assert_eq!(completion["requeued"], false);
+    let provisional = &completion["pendingMemory"];
+    assert_eq!(provisional["runStatus"], "needs_decision");
+    assert_eq!(provisional["approvedAt"], "");
+    assert_eq!(provisional["evidence"]["commit"], "aabbeef");
+    assert_eq!(provisional["lessons"], "This is not an approved result");
+    assert!(
+        provisional["resultSummary"]
+            .as_str()
+            .unwrap()
+            .contains("Proceed?")
+    );
+    let retry = json!({"cardId":"card","agentId":"codex","runId":run_id,
+        "summary":"Do not duplicate","evidence":{"commit":"0123456"}});
+    let (_, replay) = post(&app, "/api/queue/complete", retry).await;
+    assert_eq!(replay["task"], completion["task"]);
     let (_, _, snapshot) = call(&app, "GET", "/api/queue", "", &[]).await;
     assert!(snapshot["agentCurrentTask"]["codex"].is_null());
     assert_eq!(snapshot["events"][0]["type"], "decision");
@@ -246,10 +269,21 @@ async fn completion_preserves_a_pending_coordinator_decision() {
     let (status, _) = post(
         &app,
         "/api/queue/decision",
-        json!({"cardId":"card","answer":"Proceed","resumeToReady":true}),
+        json!({"cardId":"card","runId":run_id,"answer":"Proceed","resumeToReady":true}),
     )
     .await;
     assert_eq!(status, StatusCode::OK);
+    let (_, _, decisions) = call(&app, "GET", "/api/memory?taskId=card", "", &[]).await;
+    assert_eq!(decisions["memories"][0]["runStatus"], "needs_decision");
+    assert_eq!(decisions["memories"][0]["runId"], *run_id);
+    let handoff = decisions["memories"][0]["resultSummary"].as_str().unwrap();
+    assert!(
+        handoff.contains("Proceed?")
+            && handoff.contains("Trả lời")
+            && handoff.contains("Partial results")
+    );
+    assert_eq!(decisions["memories"][0]["evidence"]["commit"], "aabbeef");
+    assert_eq!(decisions["memories"][0]["taskBranch"], "check/pending");
     let (_, resumed) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
     assert_ne!(resumed["task"]["runId"], *run_id);
     assert_eq!(resumed["task"]["decisionAnswer"], "Proceed");
@@ -334,7 +368,12 @@ async fn a_stale_ready_snapshot_cannot_requeue_a_stopped_run() {
     post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
     let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
     let run_id = &claim["task"]["runId"];
-    post(&app, "/api/queue/stop", json!({"cardId":"card"})).await;
+    post(
+        &app,
+        "/api/queue/stop",
+        json!({"cardId":"card","runId":run_id}),
+    )
+    .await;
 
     let (_, stale) = post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
     assert_eq!(stale["tasks"][0]["status"], "stopped");
@@ -350,4 +389,462 @@ async fn a_stale_ready_snapshot_cannot_requeue_a_stopped_run() {
     task["previousRunId"] = run_id.clone();
     let (_, retry) = post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
     assert_eq!(retry["tasks"][0]["status"], "ready");
+}
+
+#[tokio::test]
+async fn workflow_audit_rejects_fictitious_progress_and_starts_retries_clean() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let mut card = json!({"cardId":"audit","title":"Inspect","workflowId":"fix","steps":[{"id":"verify","title":"Verify"}]});
+    post(&app, "/api/queue/sync", json!({"tasks":[card]})).await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run = &claim["task"]["runId"];
+    for (path, payload, expected) in [
+        (
+            "step",
+            json!({"agentId":"codex","runId":run,"stepId":"unknown"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "step",
+            json!({"agentId":"codex","runId":run,"stepIndex":42}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "step",
+            json!({"agentId":"codex","runId":run,"stepId":"verify","status":"typo"}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "step",
+            json!({"agentId":"codex","runId":run,"stepId":"verify","status":"skipped","note":" "}),
+            StatusCode::BAD_REQUEST,
+        ),
+        (
+            "step",
+            json!({"agentId":"kiro","stepId":"verify"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "step",
+            json!({"agentId":"codex","stepId":"verify"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "decision",
+            json!({"agentId":"kiro","question":"stale"}),
+            StatusCode::NOT_FOUND,
+        ),
+        (
+            "complete",
+            json!({"agentId":"codex","runId":run,"outcome":"typo"}),
+            StatusCode::BAD_REQUEST,
+        ),
+    ] {
+        let mut request = payload.clone();
+        request["cardId"] = "audit".into();
+        let (status, _) = post(&app, &format!("/api/queue/{path}"), request).await;
+        assert_eq!(status, expected, "{payload}");
+    }
+    let (_, _, snapshot) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(snapshot["revision"], 2);
+    let (status, _) = post(&app, "/api/queue/step", json!({
+        "cardId":"audit","agentId":"codex","runId":run,"stepId":"verify","status":"done","evidence":"old"
+    })).await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, completed) = post(
+        &app,
+        "/api/queue/complete",
+        json!({
+            "cardId":"audit","agentId":"codex","runId":run,"outcome":"done","exitCode":1
+        }),
+    )
+    .await;
+    assert_eq!(completed["task"]["status"], "failed");
+    assert_eq!(completed["task"]["steps"][0]["runId"], *run);
+    card["previousRunId"] = run.clone();
+    card["workflowId"] = "repeat".into();
+    card["steps"] = json!([{"id":"repeat","title":"Run again","status":"done","evidence":"stale","note":"old","updatedBy":"codex","runId":run}]);
+    post(&app, "/api/queue/sync", json!({"tasks":[card]})).await;
+    let (_, retry) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    assert_eq!(retry["task"]["workflowId"], "repeat");
+    assert_eq!(
+        retry["task"]["steps"],
+        json!([{"id":"repeat","title":"Run again","status":"pending"}])
+    );
+}
+
+#[tokio::test]
+async fn worker_claim_does_not_restart_an_active_run() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"one","title":"Run once"},{"cardId":"two","title":"Next"}]}),
+    )
+    .await;
+    let request = json!({"agentId":"kiro","newOnly":true});
+    let (_, first) = post(&app, "/api/queue/claim", request.clone()).await;
+    assert!(first["task"]["runId"].is_string());
+    let (_, duplicate) = post(&app, "/api/queue/claim", request).await;
+    assert!(duplicate["task"].is_null());
+    let (_, manual) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    assert_eq!(first, manual);
+}
+
+#[tokio::test]
+async fn ingest_selects_the_project_workflow_before_a_browser_connects() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let (status, _) = post(
+        &app,
+        "/api/queue/ingest",
+        json!({"title":"Check","workflowId":"absent","targetRole":"ready"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::BAD_REQUEST);
+    let (_, result) = post(
+        &app,
+        "/api/queue/ingest",
+        json!({"targetRole":"ready","tasks":[
+            {"title":"Spike storage","workflowId":"wf_code_review"},
+            {"title":"Spike sync"},
+            {"title":"Sửa lỗi lưu bộ nhớ"},
+            {"title":"code-review: race"},
+            {"title":"decode reviewer"},
+            {"title":"Mãspike"}
+        ]}),
+    )
+    .await;
+    for (i, id) in [
+        "wf_code_review",
+        "wf_spike",
+        "wf_bugfix",
+        "wf_code_review",
+        "wf_feature",
+        "wf_feature",
+    ]
+    .iter()
+    .enumerate()
+    {
+        assert_eq!(result["ingested"][i]["task"]["workflowId"], *id);
+    }
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    assert!(claim["task"]["steps"][0]["doneGate"].is_string());
+    assert_eq!(claim["task"]["steps"][0]["status"], "pending");
+}
+
+#[tokio::test]
+async fn stale_reports_without_identity_cannot_close_a_new_run_and_stop_keeps_steps() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    let card = json!({"cardId":"retry","title":"Check","steps":[{"id":"verify","title":"Verify"}]});
+    post(&app, "/api/queue/sync", json!({"tasks":[card]})).await;
+    let (_, first) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    let initial = &first["task"]["runId"];
+    post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"retry","agentId":"kiro","runId":initial,"outcome":"failed"}),
+    )
+    .await;
+    post(&app, "/api/queue/sync", json!({"tasks":[card]})).await;
+    let (_, second) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    let run = &second["task"]["runId"];
+    assert_ne!(run, initial);
+    for run_id in [
+        None,
+        Some(json!(null)),
+        Some(json!("")),
+        Some(json!(5)),
+        Some(initial.clone()),
+    ] {
+        let mut request = json!({"cardId":"retry","agentId":"kiro","message":"old","evidence":{"commit":"aaaaaaa"}});
+        if let Some(id) = run_id {
+            request["runId"] = id;
+        }
+        for path in ["/api/queue/progress", "/api/queue/complete"] {
+            assert_eq!(
+                post(&app, path, request.clone()).await.0,
+                StatusCode::NOT_FOUND,
+                "{request}"
+            );
+        }
+    }
+    let (status, _) = post(
+        &app,
+        "/api/queue/stop",
+        json!({"cardId":"retry","runId":initial,"reason":"late"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::CONFLICT);
+    post(&app,"/api/queue/step",json!({"cardId":"retry","agentId":"kiro","runId":run,"stepId":"verify","status":"running","evidence":"observed"})).await;
+    let (status, _) = post(
+        &app,
+        "/api/queue/stop",
+        json!({"cardId":"retry","runId":run,"reason":"Wrong checkout"}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (_, _, result) = call(&app, "GET", "/api/memory?taskId=retry", "", &[]).await;
+    let note = &result["memories"][0];
+    assert_eq!(note["runId"], *run);
+    assert_eq!(note["runStatus"], "stopped");
+    assert_eq!(note["resultSummary"], "Wrong checkout");
+    assert_eq!(note["workflowSteps"][0]["evidence"], "observed");
+    assert!(note["evidence"]["commit"].is_null());
+    assert_eq!(
+        note["deviations"].as_array().unwrap().len(),
+        1,
+        "only the failed first run is an incident"
+    );
+}
+
+#[tokio::test]
+async fn lost_claim_response_reuses_only_the_same_request_and_preference_breaks_ties() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    post(&app, "/api/queue/sync", json!({"tasks":[
+        {"cardId":"a","title":"A","preferredAgentId":"kiro","complexity":"complex"},
+        {"cardId":"b","title":"B","labels":["web"],"complexity":"simple"},
+        {"cardId":"c","title":"C","preferredAgentId":"kiro","labels":["web"],"complexity":"simple"}
+    ]})).await;
+    let claim = json!({"agentId":"kiro","newOnly":true,"requestId":"stable","preferredLabels":["web"],"preferredComplexities":["simple"]});
+    let (_, first) = post(&app, "/api/queue/claim", claim.clone()).await;
+    assert_eq!(first["task"]["cardId"], "c");
+    assert_eq!(post(&app, "/api/queue/claim", claim.clone()).await.1, first);
+    let mut other = claim.clone();
+    other["requestId"] = "other".into();
+    assert!(post(&app, "/api/queue/claim", other.clone()).await.1["task"].is_null());
+    post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"c","agentId":"kiro","runId":first["task"]["runId"]}),
+    )
+    .await;
+    assert_eq!(
+        post(&app, "/api/queue/claim", other).await.1["task"]["cardId"],
+        "b"
+    );
+}
+
+#[tokio::test]
+async fn coordinator_cannot_answer_or_stop_an_unrelated_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"task","title":"Guard"}]}),
+    )
+    .await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run = &claim["task"]["runId"];
+    for body in [
+        json!({"runId":run, "cardId":"task","answer":"Not asked", "resumeToReady":true}),
+        json!({"runId":"old","cardId":"task","answer":"stale", "resumeToReady":true}),
+    ] {
+        assert_eq!(
+            post(&app, "/api/queue/decision", body).await.0,
+            StatusCode::CONFLICT
+        );
+    }
+    assert_eq!(
+        post(&app, "/api/queue/stop", json!({"cardId":"task"}))
+            .await
+            .0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        post(
+            &app,
+            "/api/memory",
+            json!({"taskId":"task","title":"Stale"})
+        )
+        .await
+        .0,
+        StatusCode::CONFLICT
+    );
+    let question = json!({"cardId":"task","agentId":"codex","runId":run,"question":"Ready?"});
+    assert_eq!(
+        post(&app, "/api/queue/decision", question).await.0,
+        StatusCode::OK
+    );
+    for run_id in [json!(null), json!("old")] {
+        assert_eq!(
+            post(
+                &app,
+                "/api/queue/decision",
+                json!({"cardId":"task","runId":run_id,"answer":"stale","resumeToReady":true})
+            )
+            .await
+            .0,
+            StatusCode::CONFLICT
+        );
+    }
+    let (_, _, snap) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(snap["tasks"][0]["status"], "needs_decision");
+    assert_eq!(snap["tasks"][0]["decisionQuestion"], "Ready?");
+}
+
+#[tokio::test]
+async fn audit_survives_step_recovery_and_flags_a_different_branch() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"task","title":"Review",
+        "taskBranch":"task/expected","steps":[
+          {"id":"repro","title":"Reproduce","doneGate":"trace"},
+          {"id":"fix","title":"Fix","doneGate":"test"}
+        ]}]}),
+    )
+    .await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
+    let run = &claim["task"]["runId"];
+    for (step, status) in [("fix", "running"), ("fix", "running"), ("fix", "failed")] {
+        let request = json!({"cardId":"task","agentId":"kiro","runId":run,"stepId":step,
+            "status":status,"evidence":"reproducer missing"});
+        assert_eq!(
+            post(&app, "/api/queue/step", request).await.0,
+            StatusCode::OK
+        );
+    }
+    let (_, _, records) = call(
+        &app,
+        "GET",
+        "/api/memory?taskId=task&unresolvedOnly=true",
+        "",
+        &[],
+    )
+    .await;
+    let note = &records["memories"][0];
+    assert_eq!(note["runStatus"], "running");
+    assert_eq!(note["workflowSteps"][1]["status"], "failed");
+    assert_eq!(
+        note["deviations"].as_array().unwrap().len(),
+        2,
+        "repeating an update must not duplicate the finding"
+    );
+    for step in ["repro", "fix"] {
+        let request = json!({"cardId":"task","agentId":"kiro","runId":run,"stepId":step,
+            "status":"done","evidence":"trace and tests"});
+        assert_eq!(
+            post(&app, "/api/queue/step", request).await.0,
+            StatusCode::OK
+        );
+    }
+    let (_, result) = post(
+        &app,
+        "/api/queue/complete",
+        json!({"cardId":"task","agentId":"kiro","runId":run,
+        "outcome":"done","branch":"work/other","memory":{"handoff":"Confirm branch"}}),
+    )
+    .await;
+    let note = &result["memory"];
+    let issues = note["deviations"].as_array().unwrap();
+    assert_eq!(issues.len(), 3);
+    assert!(
+        issues
+            .iter()
+            .any(|d| d["kind"] == "coordination" && d["expected"] == "task/expected")
+    );
+    assert!(issues.iter().any(|d| d["kind"] == "workflow"));
+    assert!(
+        issues
+            .iter()
+            .any(|d| d["kind"] == "execution" && d["evidence"] == "reproducer missing")
+    );
+    assert!(
+        issues
+            .iter()
+            .all(|d| d["runId"] == *run && d["verification"] == "")
+    );
+    assert_eq!(note["workflowSteps"][1]["status"], "done");
+    assert_eq!(note["handoff"], "Confirm branch");
+}
+
+#[tokio::test]
+async fn only_a_claimed_step_can_create_work_or_an_event() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    let (_, before) = post(&app, "/api/queue/sync", json!({"tasks":[{"cardId":"task","title":"Guard","steps":[{"id":"proof","status":"pending"}]}]})).await;
+    let request = json!({"cardId":"task","agentId":"codex","stepId":"proof","status":"done","evidence":"not claimed"});
+    assert_eq!(
+        post(&app, "/api/queue/step", request).await.0,
+        StatusCode::NOT_FOUND
+    );
+    let (_, _, after) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(before["revision"], after["revision"]);
+    assert_eq!(after["tasks"][0]["steps"][0]["status"], "pending");
+    assert_eq!(after["events"], json!([]));
+}
+
+#[tokio::test]
+async fn unknown_coordinator_targets_do_not_report_success_or_add_events() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    for route in ["/api/queue/stop", "/api/queue/decision"] {
+        let body = json!({"cardId":"missing","agentId":"kiro","runId":"missing","answer":"stale"});
+        assert_eq!(
+            post(&app, route, body).await.0,
+            StatusCode::NOT_FOUND,
+            "{route}"
+        );
+    }
+    let (_, _, snap) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(snap["events"], json!([]));
+}
+
+#[tokio::test]
+async fn wrong_agent_cannot_stop_a_known_run() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"task","title":"Guard"}]}),
+    )
+    .await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run = &claim["task"]["runId"];
+    let stop = json!({"cardId":"task","agentId":"kiro","runId":run});
+    assert_eq!(
+        post(&app, "/api/queue/stop", stop).await.0,
+        StatusCode::CONFLICT
+    );
+    let (_, _, snap) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(snap["tasks"][0]["status"], "running");
+}
+
+#[tokio::test]
+async fn a_ready_sync_cannot_bypass_a_pending_decision() {
+    let dir = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(dir.path()), None);
+    let ready = json!({"tasks":[{"cardId":"task","title":"Guard"}]});
+    post(&app, "/api/queue/sync", ready.clone()).await;
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    let run = &claim["task"]["runId"];
+    let question = json!({"cardId":"task","agentId":"codex","runId":run,"question":"Deploy?"});
+    assert_eq!(
+        post(&app, "/api/queue/decision", question).await.0,
+        StatusCode::OK
+    );
+    let (_, after) = post(&app, "/api/queue/sync", ready).await;
+    assert_eq!(after["tasks"][0]["status"], "needs_decision");
+    assert_eq!(after["tasks"][0]["decisionQuestion"], "Deploy?");
+    assert!(
+        post(&app, "/api/queue/claim", json!({"agentId":"kiro"}))
+            .await
+            .1["task"]
+            .is_null()
+    );
+    let wrong =
+        json!({"cardId":"task","agentId":"kiro","runId":run,"answer":"yes","resumeToReady":true});
+    assert_eq!(
+        post(&app, "/api/queue/decision", wrong).await.0,
+        StatusCode::CONFLICT
+    );
 }

@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::memory::Evidence;
 
-#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "snake_case")]
 pub enum TaskStatus {
     #[default]
@@ -99,6 +99,10 @@ pub struct IngestedTask {
     pub source: String,
     pub external_url: Option<String>,
     pub target_role: TargetRole,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub workflow_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub steps: Option<Vec<Value>>,
 }
 
 #[derive(Clone, Debug, Serialize)]
@@ -120,7 +124,11 @@ pub struct QueueTask {
     pub complexity: Complexity,
     pub status: TaskStatus,
     pub assigned_agent_id: Option<String>,
-    // Absent for new ingest tasks, explicit null for client-synced tasks with no workflow.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub preferred_agent_id: Option<String>,
+    #[serde(skip)]
+    pub claim_request_id: Option<String>,
+    // Missing on legacy ingest tasks, explicit null if no workflow was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_id: Option<Option<String>>,
     #[serde(skip_serializing_if = "Option::is_none")]

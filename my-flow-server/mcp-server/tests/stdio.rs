@@ -169,6 +169,65 @@ async fn rust_mcp_tools_use_the_live_authenticated_api() {
         list["structuredContent"]["memories"][0]["taskId"],
         "mcp-test"
     );
+    let completed = stdio.tool("complete_task", json!({
+        "cardId":task["cardId"], "runId":task["runId"], "agentId":"codex", "outcome":"done",
+        "memory":{"workSummary":"Still reversible","mermaidBefore":"flowchart LR\nA-->B",
+            "flowBefore":"Old","mermaidAfter":"flowchart LR\nA-->C","flowAfter":"New",
+            "deviations":[{"id":"missing-scope","kind":"coordination","observed":"Missing scope","cause":"Skipped intake","prevention":"Read task first"}]},
+        "evidence":{"commit":"abcdef1234","diff":"-a\n+b","testCommand":"npm test","testExitCode":0,"testLog":"verified"}
+    })).await;
+    assert_eq!(completed["isError"], false);
+    let saved = stdio.tool("save_memory", json!({
+        "taskId":task["cardId"],"runId":task["runId"],"title":"MCP fixture",
+        "deviations":[{"id":"missing-scope","verification":"Compared task ID"}],
+        "workflowSteps":[{"id":"review","title":"Review","status":"done","evidence":"diff reviewed"}]
+    })).await;
+    assert_eq!(saved["isError"], false);
+    let notes = stdio
+        .tool(
+            "list_memories",
+            json!({
+                "taskId":task["cardId"],"runId":task["runId"],"includeHistory":true
+            }),
+        )
+        .await;
+    let record = &notes["structuredContent"]["memories"][0];
+    assert_eq!(record["workSummary"], "Still reversible");
+    assert_eq!(record["workflowSteps"][0]["title"], "Review");
+    assert_eq!(record["evidence"]["commit"], "abcdef1234");
+    assert_eq!(record["evidence"]["diff"], "-a\n+b");
+    assert_eq!(record["evidence"]["testCommand"], "npm test");
+    assert_eq!(record["evidence"]["testExitCode"], 0);
+    assert_eq!(record["evidence"]["testedCommit"], "abcdef1234");
+    assert_eq!(record["mermaidAfter"], "flowchart LR\nA-->C");
+    assert_eq!(record["deviations"][0]["observed"], "Missing scope");
+    assert_eq!(record["deviations"][0]["verifiedRunId"], task["runId"]);
+    assert_eq!(record["deviations"][0]["cause"], "Skipped intake");
+    let reopened = stdio
+        .tool(
+            "save_memory",
+            json!({
+                "taskId":task["cardId"],"runId":task["runId"],"title":"MCP fixture",
+                "expectedUpdatedAt":record["updatedAt"],
+                "deviations":[{"id":"missing-scope","reopen":true}]
+            }),
+        )
+        .await;
+    assert_eq!(reopened["isError"], false);
+    assert_eq!(
+        reopened["structuredContent"]["memory"]["deviations"][0]["verification"],
+        ""
+    );
+    let open = stdio
+        .tool(
+            "list_memories",
+            json!({"taskId":task["cardId"], "unresolvedOnly":true}),
+        )
+        .await;
+    assert_eq!(
+        open["structuredContent"]["memories"][0]["deviations"][0]["cause"],
+        "Skipped intake"
+    );
     let review = stdio
         .tool(
             "start_research_review",

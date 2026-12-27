@@ -99,6 +99,51 @@ impl Queue {
         }
     }
 
+    pub(crate) fn task(&self, card_id: &str) -> Option<&QueueTask> {
+        self.tasks.get(&truncate(card_id.trim(), 120))
+    }
+
+    pub(crate) fn accepts_report(
+        &self,
+        card_id: &str,
+        agent_id: Option<&str>,
+        run_id: &str,
+    ) -> bool {
+        self.task(card_id).is_none_or(|task| {
+            task.run_id
+                .as_deref()
+                .is_none_or(|current| current == run_id)
+                && task
+                    .assigned_agent_id
+                    .as_deref()
+                    .is_none_or(|agent| agent_id.is_none_or(|a| a == agent))
+        })
+    }
+
+    pub(crate) fn claim_new(
+        &mut self,
+        agent_id: &str,
+        labels: &[String],
+        complexities: &[String],
+        request_id: Option<&str>,
+    ) -> Option<QueueTask> {
+        let agent_id = truncate(agent_id.trim(), 64);
+        if let Some(active) = self
+            .agent_current_task
+            .get(&agent_id)
+            .and_then(Option::as_ref)
+            .and_then(|id| self.tasks.get(id))
+            .filter(|task| task.status == TaskStatus::Running)
+        {
+            return request_id
+                .filter(|id| active.claim_request_id.as_deref() == Some(*id))
+                .map(|_| active.clone());
+        }
+        let claimed = self.claim(&agent_id, labels, complexities)?;
+        self.tasks.get_mut(&claimed.card_id)?.claim_request_id = request_id.map(str::to_owned);
+        Some(claimed)
+    }
+
     pub(crate) fn claim(
         &mut self,
         agent_id: &str,
@@ -135,11 +180,25 @@ impl Queue {
                     .labels
                     .iter()
                     .any(|label| preferred_labels.contains(&label.to_lowercase()));
+                let suggested = task.preferred_agent_id.as_deref() == Some(&agent_id);
                 let score = 2 * u8::from(complexity_match) + u8::from(label_match);
-                (std::cmp::Reverse(score), task.queued_at.clone())
+                (std::cmp::Reverse(score), !suggested, task.queued_at.clone())
             })?;
         let run_id = new_id("run");
+        // A workflow is a template. Proof belongs only to the run that produced it.
+        for step in task
+            .steps
+            .iter_mut()
+            .flatten()
+            .filter_map(Value::as_object_mut)
+        {
+            for field in ["note", "evidence", "updatedAt", "updatedBy", "runId"] {
+                step.remove(field);
+            }
+            step.insert("status".into(), "pending".into());
+        }
         task.status = TaskStatus::Running;
+        task.claim_request_id = None;
         task.run_id = Some(run_id.clone());
         task.stop_requested = Some(false);
         task.assigned_agent_id = Some(agent_id.clone());
@@ -206,7 +265,7 @@ impl Queue {
     pub(crate) fn complete<T: Default>(
         &mut self,
         input: CompleteTask<'_>,
-        before_commit: impl FnOnce(&QueueTask) -> std::io::Result<T>,
+        before_commit: impl FnOnce(&mut QueueTask) -> std::io::Result<T>,
     ) -> std::io::Result<Option<(QueueTask, T)>> {
         let Some(stored_task) = self.tasks.get_mut(&truncate(input.card_id, 120)) else {
             return Ok(None);
@@ -219,23 +278,17 @@ impl Queue {
         }
         match task.status {
             TaskStatus::Ready => return Ok(None),
-            TaskStatus::NeedsDecision => {
-                if self
-                    .agent_current_task
-                    .get(&agent_id)
-                    .and_then(Option::as_deref)
-                    == Some(&task.card_id)
-                {
-                    self.release_agent(&agent_id, &task.card_id);
-                    self.revision += 1;
-                }
+            // A worker can finish while the coordinator is considering its question.
+            // Save the first report without unblocking the card or triggering review.
+            TaskStatus::NeedsDecision if task.finished_at.is_some() => {
                 return Ok(Some((task, T::default())));
             }
             TaskStatus::Review | TaskStatus::Failed | TaskStatus::Stopped => {
                 return Ok(Some((task, T::default())));
             }
-            TaskStatus::Running => {}
+            TaskStatus::Running | TaskStatus::NeedsDecision => {}
         }
+        let waiting = task.status == TaskStatus::NeedsDecision;
         let summary = trimmed(input.summary, 1500);
         let branch = trimmed(input.branch, 200).or_else(|| task.details.task_branch.clone());
         let (status, default_log, default_message) = match (task.stop_requested, input.failed) {
@@ -255,7 +308,9 @@ impl Queue {
                 "đã hoàn tất công việc, nộp bằng chứng và xếp hàng chờ việc tiếp theo",
             ),
         };
-        task.status = status;
+        if !waiting {
+            task.status = status;
+        }
         task.finished_at = Some(now());
         task.summary = summary.clone();
         task.branch = branch.clone();
@@ -266,13 +321,31 @@ impl Queue {
                 pr_url: trimmed(evidence["prUrl"].as_str(), 500).unwrap_or(existing.pr_url),
                 diff_summary: trimmed(evidence["diffSummary"].as_str(), 1200)
                     .unwrap_or(existing.diff_summary),
-                test_log: trimmed(evidence["testLog"].as_str(), 2000).unwrap_or(existing.test_log),
+                test_log: trimmed(evidence["testLog"].as_str(), 16000).unwrap_or(existing.test_log),
+                test_command: trimmed(evidence["testCommand"].as_str(), 1200)
+                    .unwrap_or(existing.test_command),
+                test_exit_code: evidence["testExitCode"]
+                    .as_i64()
+                    .and_then(|v| i32::try_from(v).ok()),
+                diff: evidence["diff"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .unwrap_or(existing.diff),
+                commit: trimmed(evidence["commit"].as_str(), 64).unwrap_or(existing.commit),
+                ..Evidence::default()
             });
         }
-        task.last_log = Some(summary.as_deref().unwrap_or(default_log).to_owned());
+        if !waiting {
+            task.last_log = Some(summary.as_deref().unwrap_or(default_log).to_owned());
+        }
         // Commit the transition only after requested memory has been saved.
-        let saved = before_commit(&task)?;
+        let saved = before_commit(&mut task)?;
         *stored_task = task.clone();
+        if waiting {
+            self.release_agent(&agent_id, &task.card_id);
+            self.revision += 1;
+            return Ok(Some((task, saved)));
+        }
         let message = summary.clone().unwrap_or_else(|| default_message.into());
         let result = Completion {
             summary,
@@ -321,6 +394,13 @@ impl Queue {
         reason: Option<&str>,
     ) -> Option<QueueTask> {
         let card_id = truncate(card_id.trim(), 120);
+        let existing = self.tasks.get(&card_id)?;
+        if matches!(
+            existing.status,
+            TaskStatus::Stopped | TaskStatus::Failed | TaskStatus::Review
+        ) {
+            return Some(existing.clone());
+        }
         let reason =
             trimmed(reason, 500).unwrap_or_else(|| "Đã dừng agent giữa chừng theo yêu cầu.".into());
         let task = self.tasks.get_mut(&card_id).map(|task| {
@@ -379,21 +459,16 @@ impl Queue {
         let card_id = truncate(card_id.trim(), 120);
         let agent_id = truncate(agent_id.trim(), 64);
         let question = truncate(question.trim(), 1200);
-        let mut task = self.tasks.get_mut(&card_id);
-        if let Some(run_id) = run_id.and_then(nonempty) {
-            let active = task.as_deref()?;
-            if !active_run_matches(active, &agent_id, Some(run_id)) {
-                return None;
-            }
+        let task = self.tasks.get_mut(&card_id)?;
+        if run_id.and_then(nonempty).is_none() || !active_run_matches(task, &agent_id, run_id) {
+            return None;
         }
-        if let Some(task) = task.as_deref_mut() {
-            task.status = TaskStatus::NeedsDecision;
-            task.decision_question = Some(Some(question.clone()));
-            task.last_log = Some(format!("Cần quyết định: {question}"));
-        }
+        task.status = TaskStatus::NeedsDecision;
+        task.decision_question = Some(Some(question.clone()));
+        task.last_log = Some(format!("Cần quyết định: {question}"));
         let event = queue_event(
             &card_id,
-            task.as_deref(),
+            Some(task),
             &agent_id,
             run_id,
             question.clone(),
@@ -411,6 +486,9 @@ impl Queue {
         resume: bool,
     ) -> Option<QueueTask> {
         let task = self.tasks.get_mut(&truncate(card_id.trim(), 120))?;
+        if task.status != TaskStatus::NeedsDecision {
+            return None;
+        }
         task.decision_answer = Some(Some(truncate(answer.trim(), 1200)));
         task.decision_question = Some(None);
         if resume {
@@ -424,70 +502,61 @@ impl Queue {
         Some(task.clone())
     }
 
-    pub(crate) fn update_step(&mut self, input: StepUpdate<'_>) -> Option<QueueEvent> {
+    pub(crate) fn update_step(
+        &mut self,
+        input: StepUpdate<'_>,
+        before_commit: impl FnOnce(&QueueTask, usize) -> std::io::Result<()>,
+    ) -> std::io::Result<Option<QueueEvent>> {
+        let Some(stored) = self.tasks.get_mut(&truncate(input.card_id.trim(), 120)) else {
+            return Ok(None);
+        };
+        let mut task = stored.clone();
+        let Some((event, index)) = Self::prepare_step(&mut task, input) else {
+            return Ok(None);
+        };
+        before_commit(&task, index)?;
+        *stored = task;
+        self.record(event.clone());
+        info!(event = "task.step_updated", taskId = %event.task_id, agentId = %event.agent_id, runId = ?event.run_id);
+        Ok(Some(event))
+    }
+
+    fn prepare_step(task: &mut QueueTask, input: StepUpdate<'_>) -> Option<(QueueEvent, usize)> {
         let card_id = truncate(input.card_id.trim(), 120);
         let agent_id = truncate(input.agent_id.trim(), 64);
-        let mut task = self.tasks.get_mut(&card_id);
-        if let Some(run_id) = input.run_id.and_then(nonempty) {
-            let active = task.as_deref()?;
-            if !active_run_matches(active, &agent_id, Some(run_id)) {
-                return None;
+        if !active_run_matches(task, &agent_id, input.run_id) {
+            return None;
+        }
+
+        let note = trimmed(input.note, 500);
+        let evidence = trimmed(input.evidence, 1200);
+        let steps = task.steps.as_mut()?;
+        let index = if let Some(id) = input.step_id.and_then(nonempty) {
+            steps.iter().position(|s| s["id"].as_str() == Some(id))?
+        } else {
+            index_from_number(input.step_index.as_ref()?)?
+        };
+        let step = steps.get_mut(index)?.as_object_mut()?;
+        let step_id = step.get("id").and_then(Value::as_str).map(str::to_owned);
+        let title = step
+            .get("title")
+            .and_then(Value::as_str)
+            .unwrap_or_default()
+            .to_owned();
+        step.insert("status".into(), input.status.as_str().into());
+        step.insert("updatedBy".into(), agent_id.clone().into());
+        step.insert("updatedAt".into(), now().into());
+        if let Some(run) = &task.run_id {
+            step.insert("runId".into(), run.clone().into());
+        }
+        for (key, value) in [("note", &note), ("evidence", &evidence)] {
+            if let Some(value) = value {
+                step.insert(key.into(), value.clone().into());
+            } else {
+                step.remove(key);
             }
         }
-        let note = input
-            .note
-            .and_then(nonempty)
-            .map(|note| truncate(note.trim(), 500));
-        let evidence = input
-            .evidence
-            .and_then(nonempty)
-            .map(|evidence| truncate(evidence.trim(), 1200));
-        let mut title = input
-            .step_id
-            .and_then(nonempty)
-            .map(str::to_owned)
-            .unwrap_or_else(|| {
-                format!(
-                    "Bước {}",
-                    input
-                        .step_index
-                        .as_ref()
-                        .and_then(Number::as_f64)
-                        .unwrap_or_default()
-                        + 1.0
-                )
-            });
-        if let Some(task) = task.as_deref_mut()
-            && let Some(steps) = task.steps.as_mut()
-        {
-            let index = input
-                .step_id
-                .and_then(nonempty)
-                .and_then(|id| {
-                    steps
-                        .iter()
-                        .position(|step| step["id"].as_str() == Some(id))
-                })
-                .or_else(|| input.step_index.as_ref().and_then(index_from_number));
-            if let Some(step) = index
-                .and_then(|index| steps.get_mut(index))
-                .and_then(Value::as_object_mut)
-            {
-                title = step
-                    .get("title")
-                    .and_then(Value::as_str)
-                    .unwrap_or(&title)
-                    .to_owned();
-                step.insert("status".into(), input.status.as_str().into());
-                if let Some(note) = &note {
-                    step.insert("note".into(), note.clone().into());
-                }
-                if let Some(evidence) = &evidence {
-                    step.insert("evidence".into(), evidence.clone().into());
-                }
-            }
-            task.last_log = Some(format!("Bước \"{title}\" → {}", input.status.as_str()));
-        }
+        task.last_log = Some(format!("Bước \"{title}\" → {}", input.status.as_str()));
         let note_suffix = note
             .as_deref()
             .and_then(nonempty)
@@ -498,21 +567,19 @@ impl Queue {
         );
         let event = queue_event(
             &card_id,
-            task.as_deref(),
+            Some(task),
             &agent_id,
             input.run_id,
             message,
             QueueEventKind::Step {
-                step_id: input.step_id.map(str::to_owned),
-                step_index: input.step_index,
+                step_id,
+                step_index: Some(Number::from(index)),
                 step_status: input.status,
                 step_note: note,
                 step_evidence: evidence,
             },
         );
-        self.record(event.clone());
-        info!(event = "task.step_updated", taskId = %event.task_id, agentId = %agent_id, runId = ?event.run_id, stepStatus = input.status.as_str());
-        Some(event)
+        Some((event, index))
     }
 
     fn release_agent(&mut self, agent_id: &str, card_id: &str) {
@@ -574,7 +641,7 @@ fn active_run_matches(task: &QueueTask, agent_id: &str, run_id: Option<&str>) ->
 fn run_matches(task: &QueueTask, run_id: Option<&str>) -> bool {
     run_id
         .and_then(nonempty)
-        .is_none_or(|incoming| task.run_id.as_deref() == Some(incoming))
+        .is_some_and(|incoming| task.run_id.as_deref() == Some(incoming))
 }
 
 fn trimmed(value: Option<&str>, limit: usize) -> Option<String> {

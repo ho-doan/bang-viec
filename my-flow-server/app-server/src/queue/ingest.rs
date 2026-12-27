@@ -5,6 +5,7 @@ use bangviec_app_server_protocol::protocol::queue::QueueEventKind;
 use bangviec_app_server_protocol::protocol::queue::QueueTask;
 use bangviec_app_server_protocol::protocol::queue::TargetRole;
 use bangviec_app_server_protocol::protocol::queue::TaskDetails;
+use bangviec_app_server_protocol::protocol::workflows::WorkflowTemplate;
 use chrono::Utc;
 use serde_json::Value;
 use tracing::info;
@@ -25,12 +26,38 @@ use crate::wire::text_or_empty;
 use crate::wire::truncate;
 use crate::wire::truthy;
 
+// Ingest may be claimed before any browser sync. Use the same choices as the web.
+fn infer_workflow(task: &TaskDetails) -> &'static str {
+    let text = format!("{} {}", task.labels.join(" "), task.title).to_lowercase();
+    let includes = |words: &[&str]| words.iter().any(|word| text.contains(word));
+    let words: Vec<_> = text
+        .split(|ch: char| !ch.is_alphanumeric())
+        .filter(|word| !word.is_empty())
+        .collect();
+    if words.contains(&"spike") || text.contains("thử nghiệm khả thi") {
+        "wf_spike"
+    } else if words.windows(2).any(|pair| pair == ["code", "review"])
+        || includes(&["rà soát mã", "rà soát thay đổi"])
+    {
+        "wf_code_review"
+    } else if includes(&["hotfix", "khẩn cấp", "production"]) {
+        "wf_hotfix"
+    } else if includes(&["bug", "lỗi", "fix", "sửa"]) {
+        "wf_bugfix"
+    } else if includes(&["refactor", "tối ưu", "hiệu năng"]) {
+        "wf_refactor"
+    } else {
+        "wf_feature"
+    }
+}
+
 impl Queue {
     pub(crate) fn ingest(
         &mut self,
         items: &[Value],
         source_agent: &str,
         default_role: TargetRole,
+        workflows: &[WorkflowTemplate],
     ) -> (Vec<IngestedItem>, u64) {
         let source_agent = truncate(nonempty(source_agent.trim()).unwrap_or("ai-agent"), 64);
         let mut ingested = Vec::new();
@@ -41,7 +68,9 @@ impl Queue {
                 continue;
             };
             let card_id = new_id("ing");
-            let task = IngestedTask {
+            let mut task = IngestedTask {
+                workflow_id: None,
+                steps: None,
                 details: TaskDetails {
                     ticket_key: trimmed(item["ticketKey"].as_str(), 64)
                         .or_else(|| trimmed(item["key"].as_str(), 64)),
@@ -76,6 +105,24 @@ impl Queue {
                     default_role
                 },
             };
+            let selected = item["workflowId"]
+                .as_str()
+                .and_then(nonempty)
+                .unwrap_or_else(|| infer_workflow(&task.details));
+            if let Some(template) = workflows.iter().find(|w| w.id == selected) {
+                task.workflow_id = Some(template.id.clone());
+                task.steps = Some(
+                    template
+                        .steps
+                        .iter()
+                        .map(|step| {
+                            let mut value = serde_json::json!(step);
+                            value["status"] = "pending".into();
+                            value
+                        })
+                        .collect(),
+                );
+            }
             if task.target_role == TargetRole::Ready {
                 self.tasks.insert(
                     card_id.clone(),
@@ -84,6 +131,8 @@ impl Queue {
                         task_id: card_id.clone(),
                         details: task.details.clone(),
                         complexity: task.complexity.unwrap_or_default(),
+                        workflow_id: task.workflow_id.clone().map(Some),
+                        steps: task.steps.clone(),
                         pending_client_ack: Some(true),
                         protected_until: Some(Utc::now().timestamp_millis() + PROTECTION_MS),
                         queued_at: queued_at.clone(),

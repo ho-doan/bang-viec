@@ -100,6 +100,7 @@ fn ingest_normalizes_input_and_only_queues_ready_tasks() {
         ],
         " intake ",
         TargetRole::Backlog,
+        &[],
     );
     assert_eq!(revision, 1);
     assert_eq!(items.len(), 2);
@@ -133,16 +134,16 @@ fn ingest_caps_batch_size_and_invalid_batches_do_not_advance_revision() {
     use bangviec_app_server_protocol::protocol::queue::TargetRole;
 
     let mut queue = Queue::default();
-    let (empty, revision) = queue.ingest(&[json!({})], "intake", TargetRole::Backlog);
+    let (empty, revision) = queue.ingest(&[json!({})], "intake", TargetRole::Backlog, &[]);
     assert!(empty.is_empty());
     assert_eq!(revision, 0);
     let items = (0..51)
         .map(|index| json!({"title": format!("Task {index}")}))
         .collect::<Vec<_>>();
     let mut exact_queue = Queue::default();
-    let (exact, _) = exact_queue.ingest(&items[..50], "intake", TargetRole::Backlog);
+    let (exact, _) = exact_queue.ingest(&items[..50], "intake", TargetRole::Backlog, &[]);
     assert_eq!(exact.len(), 50);
-    let (accepted, revision) = queue.ingest(&items, "intake", TargetRole::Backlog);
+    let (accepted, revision) = queue.ingest(&items, "intake", TargetRole::Backlog, &[]);
     assert_eq!(accepted.len(), 50);
     assert_eq!(revision, 1);
     assert_eq!(accepted.last().unwrap().task.details.title, "Task 49");
@@ -186,8 +187,12 @@ fn sync_protects_unacknowledged_ingest_and_preserves_running_tasks() {
     use bangviec_app_server_protocol::protocol::queue::TargetRole;
 
     let mut queue = Queue::default();
-    let (items, revision) =
-        queue.ingest(&[json!({"title": "Imported"})], "intake", TargetRole::Ready);
+    let (items, revision) = queue.ingest(
+        &[json!({"title": "Imported"})],
+        "intake",
+        TargetRole::Ready,
+        &[],
+    );
     let card_id = &items[0].card_id;
     let stale = queue.sync(&[], &[], revision as f64);
     assert_eq!(stale.tasks[0].card_id, *card_id);
@@ -292,33 +297,33 @@ fn workflow_step_id_wins_over_index_and_invalid_indices_do_not_update_steps() {
         &[],
         0.0,
     );
+    let claimed = queue.claim("codex", &[], &[]).unwrap();
     let update = |step_id, step_index, status| StepUpdate {
         card_id: "task",
         agent_id: "codex",
-        run_id: None,
+        run_id: claimed.run_id.as_deref(),
         step_id,
         step_index,
         status,
         note: Some(" proof "),
         evidence: None,
     };
-    let selected = queue
-        .update_step(update(Some("check"), Some(0.into()), StepStatus::Done))
-        .unwrap();
+    let mut apply = |input| queue.update_step(input, |_, _| Ok(())).unwrap();
+    let selected = apply(update(Some("check"), Some(0.into()), StepStatus::Done)).unwrap();
     assert!(selected.message.contains("Check"));
     for invalid in [json!(-1), json!(0.5), json!(10)] {
-        queue
-            .update_step(update(
+        assert!(
+            apply(update(
                 None,
                 serde_json::from_value(invalid).unwrap(),
                 StepStatus::Failed,
             ))
-            .unwrap();
+            .is_none()
+        );
     }
-    let fallback = queue
-        .update_step(update(Some("missing"), Some(0.into()), StepStatus::Running))
-        .unwrap();
-    assert!(fallback.message.contains("Build"));
+    assert!(apply(update(Some("missing"), Some(0.into()), StepStatus::Running)).is_none());
+    let indexed = apply(update(None, Some(0.into()), StepStatus::Running)).unwrap();
+    assert!(indexed.message.contains("Build"));
     let snapshot = queue.snapshot(0.0);
     let steps = snapshot.tasks[0].steps.as_ref().unwrap();
     assert_eq!(steps[0]["status"], "running");
@@ -330,7 +335,14 @@ fn workflow_step_id_wins_over_index_and_invalid_indices_do_not_update_steps() {
 fn snapshot_revisions_and_event_window_are_bounded() {
     let mut queue = Queue::default();
     for index in 0..(MAX_EVENTS + 3) {
-        queue.stop(&format!("task-{index}"), None, None);
+        queue.record(queue_event(
+            &format!("task-{index}"),
+            None,
+            "codex",
+            None,
+            "progress".into(),
+            QueueEventKind::Progress,
+        ));
     }
     let snapshot = queue.snapshot((MAX_EVENTS + 2) as f64);
     assert!(snapshot.has_updates);

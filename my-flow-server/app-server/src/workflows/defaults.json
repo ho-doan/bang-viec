@@ -7,10 +7,10 @@
     "steps": [
       {
         "id": "st_feat_1",
-        "title": "Phân tích yêu cầu & phạm vi ảnh hưởng",
+        "title": "Đối chiếu mục tiêu và tiêu chí trên thẻ",
         "stage": "prep",
         "tool": "claude / codex",
-        "doneGate": "Liệt kê rõ file cần sửa, API/schema liên quan và edge case"
+        "doneGate": "Xác nhận đúng thẻ, repo, nhánh và phần ngoài phạm vi. Nối từng tiêu chí với một kiểm tra cụ thể."
       },
       {
         "id": "st_feat_2",
@@ -21,10 +21,10 @@
       },
       {
         "id": "st_feat_3",
-        "title": "Triển khai code theo module gọn gàng",
+        "title": "Triển khai từng thay đổi nhỏ có kiểm thử",
         "stage": "code",
         "tool": "codex / cursor / antigravity",
-        "doneGate": "Hoàn tất logic, không hardcode secret, tái sử dụng component chung"
+        "doneGate": "Chọn một tiêu chí, viết kiểm thử cho hành vi, triển khai vừa đủ và chạy lại trước khi chuyển sang tiêu chí tiếp theo."
       },
       {
         "id": "st_feat_4",
@@ -42,17 +42,17 @@
       },
       {
         "id": "st_feat_6",
-        "title": "Tự review diff & kiểm tra lại trên trình duyệt",
+        "title": "Đối chiếu diff theo yêu cầu và chuẩn repo",
         "stage": "check",
         "tool": "git diff / dev server",
-        "doneGate": "Không sót debug log, không sửa ngoài phạm vi task"
+        "doneGate": "Ghi riêng phần đúng, thiếu hoặc vượt yêu cầu và phần vi phạm quy ước có nguồn. Nêu ai đã kiểm tra, không tự nhận đánh giá độc lập."
       },
       {
         "id": "st_feat_7",
-        "title": "Tạo PR, tóm tắt kết quả & chuyển Chờ duyệt",
+        "title": "Bàn giao kết quả và phần còn lại",
         "stage": "ship",
         "tool": "git / gh pr / BảngViệc",
-        "doneGate": "Đính kèm link PR hoặc tóm tắt thay đổi và bằng chứng test"
+        "doneGate": "Ghi mốc phiên bản, bước đã thực hiện, bằng chứng, việc cần kiểm lại ở phiên sau. Chỉ tạo PR khi được phép."
       }
     ]
   },
@@ -64,17 +64,17 @@
     "steps": [
       {
         "id": "st_bug_1",
-        "title": "Tái hiện lỗi theo đúng bước người dùng gặp",
+        "title": "Tái hiện lỗi bằng một phép thử lặp lại được",
         "stage": "prep",
         "tool": "log / dev server / curl",
-        "doneGate": "Ghi nhận điều kiện tái hiện và lỗi thực tế"
+        "doneGate": "Ghi lệnh, dữ liệu tối thiểu, mong đợi và kết quả thất bại trước khi sửa. Che thông tin nhạy cảm."
       },
       {
         "id": "st_bug_2",
-        "title": "Khoanh vùng & xác định root cause",
+        "title": "Kiểm tra giả thuyết và xác định nguyên nhân",
         "stage": "prep",
         "tool": "grep / git blame / debugger",
-        "doneGate": "Chỉ ra chính xác dòng/logic gây lỗi"
+        "doneGate": "So sánh các giả thuyết bằng cách đổi từng điều kiện. Ghi bằng chứng loại trừ và vị trí gây lỗi."
       },
       {
         "id": "st_bug_3",
@@ -85,10 +85,10 @@
       },
       {
         "id": "st_bug_4",
-        "title": "Bổ sung test chống tái phát lỗi",
+        "title": "Kiểm tra lại đúng ca lỗi và giữ test hồi quy",
         "stage": "check",
         "tool": "vitest / playwright",
-        "doneGate": "Test fail trước khi fix và pass sau khi fix"
+        "doneGate": "Cùng phép thử thất bại trước sửa phải đạt sau sửa. Chạy lại tình huống gốc và kiểm tra trường hợp biên."
       },
       {
         "id": "st_bug_5",
@@ -99,10 +99,10 @@
       },
       {
         "id": "st_bug_6",
-        "title": "Tạo PR kèm bằng chứng đã fix",
+        "title": "Bàn giao bản sửa và bằng chứng",
         "stage": "ship",
         "tool": "git / gh pr / BảngViệc",
-        "doneGate": "Có nguyên nhân gốc, cách sửa và kết quả xác minh"
+        "doneGate": "Ghi nguyên nhân, diff, commit nếu có, kết quả trước và sau, rủi ro còn lại và cách kiểm lại. Chỉ tạo PR khi được phép."
       }
     ]
   },
@@ -368,6 +368,78 @@
         "stage": "ship",
         "tool": "Diff / Bộ nhớ dự án",
         "doneGate": "Ghi nguồn dữ liệu, nguyên nhân, bằng chứng trước–sau và trạng thái web cho người kiểm thử."
+      }
+    ]
+  },
+  {
+    "id": "wf_spike",
+    "name": "Thử nghiệm khả thi (Spike)",
+    "description": "Kiểm chứng một giả thuyết rủi ro trên dữ liệu tách biệt trước khi quyết định triển khai.",
+    "accentColor": "#0D9488",
+    "steps": [
+      {
+        "id": "st_spike_1",
+        "title": "Kiểm tra điều đã biết và chốt giả thuyết",
+        "stage": "prep",
+        "tool": "Bộ nhớ / tiêu chí",
+        "doneGate": "Dẫn ghi chú hoặc thử nghiệm liên quan. Ghi điều kiện, thao tác, kết quả mong đợi và ngưỡng đánh giá."
+      },
+      {
+        "id": "st_spike_2",
+        "title": "Dựng phép thử nhỏ có thể chạy lại",
+        "stage": "code",
+        "tool": "Môi trường tạm",
+        "doneGate": "Ghi phiên bản, dữ liệu, lệnh, cách quan sát và giới hạn. Không đưa bản thử vào vận hành."
+      },
+      {
+        "id": "st_spike_3",
+        "title": "Thử đối chứng và trường hợp biên",
+        "stage": "check",
+        "tool": "Test / nhật ký",
+        "doneGate": "Có ít nhất kết quả ca chính và một trường hợp lỗi hoặc biên. So sánh với cùng tiêu chí."
+      },
+      {
+        "id": "st_spike_4",
+        "title": "Ghi kết luận và quyết định tiếp theo",
+        "stage": "ship",
+        "tool": "Bộ nhớ",
+        "doneGate": "Ghi đạt, bác bỏ hoặc chưa đủ dữ kiện kèm bằng chứng, điều kiện áp dụng và câu hỏi còn mở."
+      }
+    ]
+  },
+  {
+    "id": "wf_code_review",
+    "name": "Rà soát thay đổi theo hai tiêu chí",
+    "description": "Rà soát chỉ đọc từ mốc mã cụ thể. Tách đánh giá theo yêu cầu khỏi đánh giá theo quy ước.",
+    "accentColor": "#7C3AED",
+    "steps": [
+      {
+        "id": "st_code_review_1",
+        "title": "Chốt mốc so sánh và tài liệu gốc",
+        "stage": "prep",
+        "tool": "Git / thẻ công việc",
+        "doneGate": "Ghi SHA gốc, phạm vi diff, file chưa theo dõi, yêu cầu và quy ước áp dụng."
+      },
+      {
+        "id": "st_code_review_2",
+        "title": "Đối chiếu thay đổi với yêu cầu",
+        "stage": "code",
+        "tool": "Diff / tiêu chí",
+        "doneGate": "Ghi yêu cầu còn thiếu, sai hoặc vượt phạm vi kèm file và vị trí. Nếu thiếu đặc tả ghi rõ giới hạn."
+      },
+      {
+        "id": "st_code_review_3",
+        "title": "Đối chiếu với quy ước của repo",
+        "stage": "check",
+        "tool": "AGENTS.md / kiểm thử",
+        "doneGate": "Tách vi phạm quy định có dẫn nguồn khỏi nhận xét chủ quan. Kiểm chứng nhận định quan trọng."
+      },
+      {
+        "id": "st_code_review_4",
+        "title": "Bàn giao hai kết quả và giới hạn",
+        "stage": "ship",
+        "tool": "Bộ nhớ",
+        "doneGate": "Ghi kết quả từng phần, mức ảnh hưởng, phép kiểm, người rà soát và việc cần sửa. Không tự duyệt."
       }
     ]
   }

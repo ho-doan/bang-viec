@@ -24,13 +24,20 @@ fn loads_and_updates_the_typescript_memory_file() {
 
     let mut store = MemoryStore::load(path.clone());
     let found = store
-        .list("SINGLE-FLIGHT", "example.com", "workflow", 1)
+        .list(
+            "SINGLE-FLIGHT",
+            "example.com",
+            "workflow",
+            1,
+            MemoryFilter::default(),
+        )
         .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].evidence.test_log, "Passed");
     store
         .upsert(MemoryInput {
             task_id: "existing".into(),
+            run_id: Some("run_original".into()),
             title: "Công việc".into(),
             lessons: Some("Bài học".into()),
             ..MemoryInput::default()
@@ -38,7 +45,9 @@ fn loads_and_updates_the_typescript_memory_file() {
         .unwrap();
 
     let mut reloaded = MemoryStore::load(path);
-    let found = reloaded.list("bài học", "", "workflow", 1).unwrap();
+    let found = reloaded
+        .list("bài học", "", "workflow", 1, MemoryFilter::default())
+        .unwrap();
     assert_eq!(found.len(), 1);
     assert_eq!(found[0].run_id.as_deref(), Some("run_original"));
     assert_eq!(found[0].approved_at, "2026-12-26T00:00:00.000Z");
@@ -59,7 +68,13 @@ fn case_insensitive_search_ranks_matches_then_uses_timestamp_and_honors_limit() 
     }).to_string()).unwrap();
     let mut store = MemoryStore::load(path);
     let results = store
-        .list(" RED BLUE ", " EXAMPLE.TEST/WORKSPACE ", "TEAM", 2)
+        .list(
+            " RED BLUE ",
+            " EXAMPLE.TEST/WORKSPACE ",
+            "TEAM",
+            2,
+            MemoryFilter::default(),
+        )
         .unwrap();
     assert_eq!(
         results

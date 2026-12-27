@@ -128,7 +128,11 @@ pub(crate) async fn publish_mutation(
         _ => None,
     };
     let queue_revision = (resource == Some(Resource::Queue)).then(|| state.queue().revision());
-    let completing = path == "/api/queue/complete" && request.method() == Method::POST;
+    let writes_memory = request.method() == Method::POST
+        && matches!(
+            path,
+            "/api/queue/step" | "/api/queue/decision" | "/api/queue/stop" | "/api/queue/complete"
+        );
     let response = next.run(request).await;
     if response.status().is_success()
         && let Some(resource) = resource
@@ -136,7 +140,7 @@ pub(crate) async fn publish_mutation(
         if queue_revision.is_none_or(|previous| previous != state.queue().revision()) {
             state.realtime().publish(resource);
         }
-        if completing {
+        if writes_memory {
             state.realtime().publish(Resource::Memory);
         }
     }
