@@ -1,0 +1,222 @@
+use std::collections::HashMap;
+use std::net::IpAddr;
+use std::net::SocketAddr;
+use std::path::Path;
+use std::path::PathBuf;
+use std::process::Stdio;
+use std::time::Duration;
+
+use bangviec_app_server_protocol::protocol::agents::AgentId;
+use bangviec_app_server_protocol::protocol::queue::TaskStatus;
+use bangviec_app_server_protocol::protocol::realtime::Resource;
+use tokio::process::ChildStdin;
+use tokio::process::Command;
+use tokio::sync::broadcast;
+use tokio::task::JoinHandle;
+use tokio::task::JoinSet;
+use tokio::time::Instant;
+use tracing::info;
+use tracing::warn;
+
+use crate::startup_config::StartupConfig;
+use crate::transport::AppState;
+
+const RETRY_DELAY: Duration = Duration::from_secs(30);
+
+struct Dispatcher {
+    script: PathBuf,
+    root: PathBuf,
+    url: String,
+    token: Option<String>,
+    children: HashMap<&'static str, ChildStdin>,
+    exits: JoinSet<(&'static str, std::io::Result<std::process::ExitStatus>)>,
+    retry_after: HashMap<&'static str, Instant>,
+}
+
+pub(crate) fn start(
+    state: AppState,
+    address: SocketAddr,
+    script: &Path,
+    config: &StartupConfig,
+) -> Option<JoinHandle<()>> {
+    let ip = match address.ip() {
+        ip if ip.is_loopback() => ip,
+        IpAddr::V4(ip) if ip.is_unspecified() => IpAddr::from([127, 0, 0, 1]),
+        IpAddr::V6(ip) if ip.is_unspecified() => IpAddr::from(std::net::Ipv6Addr::LOCALHOST),
+        _ => {
+            warn!(event = "dispatch.loopback_unavailable", %address);
+            return None;
+        }
+    };
+    let dispatcher = Dispatcher {
+        script: script.to_path_buf(),
+        root: config.project_root.clone(),
+        url: format!("http://{}", SocketAddr::new(ip, address.port())),
+        token: config.token.clone(),
+        children: HashMap::new(),
+        exits: JoinSet::new(),
+        retry_after: HashMap::new(),
+    };
+    Some(tokio::spawn(dispatcher.run(state)))
+}
+
+impl Dispatcher {
+    async fn run(mut self, state: AppState) {
+        let mut events = state.realtime().subscribe();
+        let mut recover = true;
+        loop {
+            if recover {
+                if let Err(error) = recover_ready_tasks(&state) {
+                    warn!(event = "dispatch.ready_recovery_failed", %error);
+                }
+                recover = false;
+            }
+            self.retry_after.retain(|_, until| *until > Instant::now());
+            if let Err(error) = self.dispatch(&state) {
+                warn!(event = "dispatch.schedule_failed", %error);
+            }
+
+            let wake = self.retry_after.values().min().copied();
+            tokio::select! {
+                event = events.recv() => match event {
+                    Ok(Resource::Workspace | Resource::All) | Err(broadcast::error::RecvError::Lagged(_)) => {
+                        recover = true;
+                    }
+                    Ok(_) => {}
+                    Err(broadcast::error::RecvError::Closed) => break,
+                },
+                result = self.exits.join_next(), if !self.exits.is_empty() => {
+                    if let Some(Ok((agent, status))) = result {
+                        self.children.remove(agent);
+                        match status {
+                            Ok(status) if status.success() => {
+                                info!(event = "dispatch.worker_exited", agentId = agent, %status);
+                            }
+                            result => {
+                                warn!(event = "dispatch.worker_exited", agentId = agent, ?result);
+                                self.retry_after.insert(agent, Instant::now() + RETRY_DELAY);
+                            }
+                        }
+                    }
+                },
+                _ = async {
+                    match wake {
+                        Some(instant) => tokio::time::sleep_until(instant).await,
+                        None => std::future::pending().await,
+                    }
+                } => {}
+            }
+        }
+    }
+
+    fn dispatch(&mut self, state: &AppState) -> std::io::Result<()> {
+        let settings = state.agents().read()?.document.settings;
+        if !settings.auto_dispatch {
+            return Ok(());
+        }
+        let queue = state.queue().read()?.snapshot(0.0);
+        let active = |agent: &str| {
+            queue
+                .agent_current_task
+                .get(agent)
+                .is_some_and(Option::is_some)
+        };
+        let reserved = self.children.keys().filter(|agent| !active(agent)).count();
+        let ready = queue
+            .tasks
+            .iter()
+            .filter(|task| task.status == TaskStatus::Ready && !task.recovery_pending);
+        for task in ready.skip(reserved) {
+            let agent = settings
+                .queue_order
+                .iter()
+                .filter_map(|id| {
+                    let agent = local_agent(*id)?;
+                    let profile = settings
+                        .agents
+                        .iter()
+                        .find(|profile| profile.id == *id && !profile.paused)?;
+                    if active(agent)
+                        || self.children.contains_key(agent)
+                        || self.retry_after.contains_key(agent)
+                    {
+                        return None;
+                    }
+                    let score = 2 * u8::from(profile.complexity_levels.contains(&task.complexity))
+                        + u8::from(
+                            task.details
+                                .labels
+                                .iter()
+                                .any(|label| profile.preferred_labels.contains(label)),
+                        );
+                    let suggested = task.preferred_agent_id.as_deref() == Some(agent);
+                    Some((std::cmp::Reverse((score, suggested)), agent))
+                })
+                .min_by_key(|(rank, _)| *rank)
+                .map(|(_, agent)| agent);
+            let Some(agent) = agent else { break };
+            if let Err(error) = self.spawn(agent) {
+                warn!(event = "dispatch.worker_start_failed", agentId = agent, %error);
+                self.retry_after.insert(agent, Instant::now() + RETRY_DELAY);
+            }
+        }
+        Ok(())
+    }
+
+    fn spawn(&mut self, agent: &'static str) -> std::io::Result<()> {
+        let mut command = Command::new("node");
+        command
+            .arg(&self.script)
+            .args([
+                "--managed-once",
+                "--url",
+                &self.url,
+                "--agent",
+                agent,
+                "--repo",
+            ])
+            .arg(&self.root)
+            // Closing the parent end tells the worker to stop its CLI process group.
+            .stdin(Stdio::piped())
+            .env_remove("AGENT_BRIDGE_TOKEN");
+        if let Some(token) = &self.token {
+            command.env("AGENT_BRIDGE_TOKEN", token);
+        }
+        let mut child = command.spawn()?;
+        let input = child
+            .stdin
+            .take()
+            .ok_or_else(|| std::io::Error::other("Missing worker stdin pipe"))?;
+        info!(event = "dispatch.worker_started", agentId = agent, pid = ?child.id());
+        self.children.insert(agent, input);
+        self.exits.spawn(async move { (agent, child.wait().await) });
+        Ok(())
+    }
+}
+
+fn local_agent(id: AgentId) -> Option<&'static str> {
+    match id {
+        AgentId::Codex => Some("codex"),
+        AgentId::Cursor => Some("cursor"),
+        AgentId::Kiro => Some("kiro"),
+        AgentId::Claude | AgentId::Antigravity => None,
+    }
+}
+
+fn recover_ready_tasks(state: &AppState) -> std::io::Result<()> {
+    let mut store = state.queue();
+    let queue = store.read()?;
+    if !queue.has_restored_ready() {
+        return Ok(());
+    }
+    let Some(workspace) = state.workspace().read()?.workspace else {
+        return Ok(());
+    };
+    let mut next = queue.clone();
+    if next.confirm_restored_ready(&workspace) {
+        let lock = store.begin()?;
+        store.commit(next, lock)?;
+        state.realtime().publish(Resource::Queue);
+    }
+    Ok(())
+}

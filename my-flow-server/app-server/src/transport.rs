@@ -94,13 +94,23 @@ impl AppState {
     }
 }
 
-pub(crate) async fn serve(config: StartupConfig, api: Router) -> io::Result<()> {
+pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
     let listener = TcpListener::bind((config.host.as_str(), config.port)).await?;
-    let dist = config.dist_dir;
+    let (api, state) = api_and_state(
+        &config.memory_file,
+        config.token.as_deref(),
+        Some(config.review_worker.clone()),
+        Some(config.project_root.clone()),
+    );
+    let dist = &config.dist_dir;
     let app = api
         .route_service("/about", ServeFile::new(dist.join("about/index.html")))
         .fallback_service(ServeDir::new(dist));
     let addr = listener.local_addr()?;
+    let dispatcher = config
+        .agent_worker
+        .as_ref()
+        .and_then(|worker| crate::dispatch::start(state, addr, worker, &config));
     info!(event = "server.listening", %addr);
     if config.notify_dev_ready {
         let mut output = io::stdout().lock();
@@ -111,7 +121,13 @@ pub(crate) async fn serve(config: StartupConfig, api: Router) -> io::Result<()> 
         listener,
         app.into_make_service_with_connect_info::<SocketAddr>(),
     )
-    .with_graceful_shutdown(shutdown_signal())
+    .with_graceful_shutdown(async move {
+        shutdown_signal().await;
+        if let Some(dispatcher) = dispatcher {
+            dispatcher.abort();
+            let _ = dispatcher.await;
+        }
+    })
     .await
 }
 
@@ -121,6 +137,15 @@ pub(crate) fn api_router(
     worker: Option<PathBuf>,
     project_root: Option<PathBuf>,
 ) -> Router {
+    api_and_state(memory_file, token, worker, project_root).0
+}
+
+fn api_and_state(
+    memory_file: &std::path::Path,
+    token: Option<&str>,
+    worker: Option<PathBuf>,
+    project_root: Option<PathBuf>,
+) -> (Router, AppState) {
     let memory = MemoryStore::load(memory_file.to_owned());
     let queue = QueueStore::load(memory_file, &memory);
     let workspace = WorkspaceStore::new(memory_file);
@@ -188,13 +213,14 @@ pub(crate) fn api_router(
         ))
         .layer(middleware::from_fn(trace_request))
         .with_state(state.clone());
-    match worker {
+    let api = match worker {
         Some(worker) => bridge.merge(research::router(Arc::new(Research::new(
             worker,
             state.realtime().clone(),
         )))),
         None => bridge,
-    }
+    };
+    (api, state)
 }
 
 async fn authorize(

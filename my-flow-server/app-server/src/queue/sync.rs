@@ -5,8 +5,10 @@ use bangviec_app_server_protocol::protocol::queue::QueueSnapshot;
 use bangviec_app_server_protocol::protocol::queue::QueueTask;
 use bangviec_app_server_protocol::protocol::queue::TaskDetails;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
+use bangviec_app_server_protocol::protocol::workspace::Workspace;
 use chrono::Utc;
 use serde_json::Value;
+use serde_json::json;
 use tracing::info;
 
 use super::Queue;
@@ -20,12 +22,110 @@ use crate::wire::truncate;
 use crate::wire::truthy;
 
 impl Queue {
+    pub(crate) fn has_restored_ready(&self) -> bool {
+        self.tasks
+            .values()
+            .any(|task| task.status == TaskStatus::Ready && task.recovery_pending)
+    }
+
+    pub(crate) fn confirm_restored_ready(&mut self, workspace: &Workspace) -> bool {
+        let revision = self.revision;
+        let mut incoming = Vec::new();
+        for board in &workspace.boards {
+            for card in board
+                .columns
+                .iter()
+                .filter(|column| column.role.as_deref() == Some("ready"))
+                .flat_map(|column| column.card_ids.iter())
+                .filter_map(|id| board.cards.get(id))
+            {
+                let Some(task) = self.tasks.get(&card.id) else {
+                    continue;
+                };
+                let status = card.metadata.get("agentStatus").and_then(Value::as_str);
+                let previous_run_id = card.metadata.get("currentRunId").and_then(Value::as_str);
+                if !task.recovery_pending
+                    || task.status != TaskStatus::Ready
+                    || (!task.board_id.is_empty() && task.board_id != board.id)
+                    || (task.claim_request_id.is_some()
+                        && task.run_id.as_deref() != previous_run_id)
+                    || card.completed
+                    || !matches!(status, None | Some("idle" | "queued"))
+                {
+                    continue;
+                }
+                let labels = board
+                    .labels
+                    .iter()
+                    .filter(|label| card.label_ids.contains(&label.id))
+                    .map(|label| &label.name)
+                    .collect::<Vec<_>>();
+                let mut item = json!({
+                    "cardId": card.id, "boardId": board.id, "title": card.title,
+                    "description": card.description, "priority": card.priority, "labels": labels,
+                    "preferredAgentId": task.preferred_agent_id,
+                    "previousRunId": previous_run_id,
+                    "queuedAt": card.updated_at,
+                });
+                for key in [
+                    "ticketKey",
+                    "repoUrl",
+                    "baseBranch",
+                    "taskBranch",
+                    "acceptanceCriteria",
+                    "complexity",
+                    "workflowId",
+                    "guardrails",
+                    "permissions",
+                    "decisionAnswer",
+                    "revisionFeedback",
+                ] {
+                    if let Some(value) = card.metadata.get(key) {
+                        item[key] = value.clone();
+                    }
+                }
+                if let Some(steps) = card.metadata.get("workflowSteps") {
+                    item["steps"] = steps.clone();
+                }
+                incoming.push(item);
+            }
+        }
+        self.sync_ready_items(&incoming);
+        self.revision != revision
+    }
+
     pub(crate) fn sync(
         &mut self,
         incoming: &[Value],
         agent_ids: &[Value],
         since: f64,
     ) -> QueueSnapshot {
+        let incoming_ids = self.sync_ready_items(incoming);
+
+        // Ingested tasks are protected until the client has observed them.
+        let now = Utc::now().timestamp_millis();
+        self.tasks.retain(|id, task| {
+            let protected = task.pending_client_ack == Some(true)
+                || task.protected_until.is_some_and(|until| until > now);
+            if task.status == TaskStatus::Ready && !protected && !incoming_ids.contains(id) {
+                self.revision += 1;
+                info!(event = "task.evicted", taskId = %task.task_id, reason = "not_in_client_ready_sync");
+                return false;
+            }
+            true
+        });
+
+        for id in agent_ids {
+            let id = truncate(&js_string(id), 64);
+            if !self.agent_queue_order.contains(&id) {
+                self.agent_queue_order.push(id.clone());
+            }
+            self.agent_status.entry(id).or_insert(AgentStatus::Queued);
+        }
+        self.snapshot(since)
+    }
+
+    fn sync_ready_items(&mut self, incoming: &[Value]) -> HashSet<String> {
         let mut incoming_ids = HashSet::new();
         for item in incoming {
             let (Some(card_id), Some(title)) = (item["cardId"].as_str(), item["title"].as_str())
@@ -184,28 +284,7 @@ impl Queue {
                 self.revision += 1;
             }
         }
-
-        // Ingested tasks are protected until the client has observed them.
-        let now = Utc::now().timestamp_millis();
-        self.tasks.retain(|id, task| {
-            let protected = task.pending_client_ack == Some(true)
-                || task.protected_until.is_some_and(|until| until > now);
-            if task.status == TaskStatus::Ready && !protected && !incoming_ids.contains(id) {
-                self.revision += 1;
-                info!(event = "task.evicted", taskId = %task.task_id, reason = "not_in_client_ready_sync");
-                return false;
-            }
-            true
-        });
-
-        for id in agent_ids {
-            let id = truncate(&js_string(id), 64);
-            if !self.agent_queue_order.contains(&id) {
-                self.agent_queue_order.push(id.clone());
-            }
-            self.agent_status.entry(id).or_insert(AgentStatus::Queued);
-        }
-        self.snapshot(since)
+        incoming_ids
     }
 }
 

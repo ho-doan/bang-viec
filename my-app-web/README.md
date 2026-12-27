@@ -117,10 +117,12 @@ Skill [bangviec](../skills/bangviec/SKILL.md) hướng dẫn chọn đúng works
 ```bash
 npm run lint     # tsc --noEmit
 npm run build    # Build web tĩnh và binary Rust release
-npm start        # Axum phục vụ web và API tại cổng 3000
+npm start        # Axum phục vụ web và API, tự mở worker khi có việc Ready
 ```
 
-Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Axum lưu hàng đợi theo project vào `queue.json` cạnh dữ liệu Bộ nhớ. Mỗi kho chỉ có một tiến trình server giữ khóa. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
+Production mặc định dùng cổng 3000. Khi **Tự động nhận việc khi sang Ready** bật, Axum khởi chạy worker Codex, Cursor hoặc Kiro theo cấu hình project. Mỗi tiến trình nhận tối đa một lượt rồi thoát. Việc mới trong hàng đợi đánh thức bộ điều phối ngay cả khi trình duyệt đã đóng. Các CLI tương ứng cần được cài và đăng nhập trên máy chạy production. Worker do Axum khởi chạy kết nối qua loopback, nên dùng `HOST=127.0.0.1` hoặc bind mọi địa chỉ với token đã cấu hình.
+
+Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Truyền `--manage-workers` để chạy giống `npm start`. Axum lưu hàng đợi theo project vào `queue.json` cạnh dữ liệu Bộ nhớ. Mỗi kho chỉ có một tiến trình server giữ khóa. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
 ### API Tổng quan
 
@@ -234,8 +236,8 @@ Thứ tự mặc định ưu tiên Codex, Cursor và Kiro. Claude Code và Antig
 
 ## Kết nối CLI Agent cục bộ (`scripts/agent-worker.mjs`)
 
-### 1. Chạy worker chờ nhận việc
-Mở terminal tại thư mục dự án trên máy cá nhân:
+### 1. Chạy worker riêng trong môi trường phát triển hoặc từ máy khác
+Dùng các lệnh này với `npm run dev` hoặc khi Axum chạy riêng với worker. Với `npm start` trên cùng máy, Axum tự mở worker khi hàng đợi có việc phù hợp.
 
 ```bash
 node scripts/agent-worker.mjs --url http://localhost:3000 --agent codex --model gpt-6-luna

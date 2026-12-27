@@ -284,7 +284,7 @@ function failedRun(summary, handoff, code = 1) {
 
 async function runCli(task, factory, model, root, matched) {
   let handoff = 'Chưa chạy CLI. Đối chiếu cấu hình project và hàng đợi.';
-  const poll = () => checkShouldStop(task.cardId, task.runId);
+  const poll = () => closing || checkShouldStop(task.cardId, task.runId);
   try {
     if (!matched) throw new Error('Máy chủ chưa xác nhận thư mục project. Cần cập nhật máy chủ và worker đồng bộ.');
     if (!task.workflowId || !Array.isArray(task.steps) || !task.steps.length || task.steps.some((s) => !s?.id) ||
@@ -344,12 +344,18 @@ async function loop() {
   logWorker('info', 'worker.started', { baseUrl, intervalMs, preferredLabels, preferredComplexities });
   let requestId = randomUUID();
   const close = () => { closing = true; };
+  const managed = process.argv.includes('--managed-once');
+  if (managed) {
+    process.stdin.once('end', close);
+    process.stdin.resume();
+  }
   process.on('SIGTERM', close);
   process.on('SIGINT', close);
   while (!closing) {
     try {
       const profile = await loadAgentProfile();
       if (profile?.paused) {
+        if (managed) break;
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;
       }
@@ -442,10 +448,13 @@ async function loop() {
       logWorker('error', 'worker.poll_error', {
         error: err instanceof Error ? err.message : String(err),
       });
+      if (managed) process.exitCode = 1;
     }
 
+    if (managed) break;
     if (!closing) await new Promise((r) => setTimeout(r, intervalMs));
   }
+  if (managed) process.stdin.destroy();
 }
 
 async function pushTasksFromFile(filePath) {

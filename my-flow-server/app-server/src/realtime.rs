@@ -27,13 +27,17 @@ impl Realtime {
     pub(crate) fn publish(&self, resource: Resource) {
         let _ = self.0.send(resource);
     }
+
+    pub(crate) fn subscribe(&self) -> broadcast::Receiver<Resource> {
+        self.0.subscribe()
+    }
 }
 
 pub(crate) async fn upgrade(
     State(state): State<AppState>,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    let events = state.realtime().0.subscribe();
+    let events = state.realtime().subscribe();
     Ok(ws
         .max_frame_size(1024)
         .max_message_size(1024)

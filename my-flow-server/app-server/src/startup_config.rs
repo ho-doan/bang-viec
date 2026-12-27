@@ -9,6 +9,7 @@ pub(crate) struct StartupConfig {
     pub(crate) port: u16,
     pub(crate) dist_dir: PathBuf,
     pub(crate) review_worker: PathBuf,
+    pub(crate) agent_worker: Option<PathBuf>,
     pub(crate) memory_file: PathBuf,
     pub(crate) project_root: PathBuf,
     pub(crate) notify_dev_ready: bool,
@@ -77,6 +78,9 @@ impl StartupConfig {
             review_worker: setting("BANGVIEC_REVIEW_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),
+            agent_worker: env::args_os()
+                .any(|arg| arg == "--manage-workers")
+                .then(|| web_dir.join("scripts/agent-worker.mjs")),
             notify_dev_ready: env::var_os("BANGVIEC_DEV_READY").is_some(),
             log_level: setting("LOG_LEVEL").unwrap_or_default(),
             token,

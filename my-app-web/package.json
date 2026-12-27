@@ -6,7 +6,7 @@
   "scripts": {
     "dev": "node --env-file-if-exists=.env scripts/dev.mjs",
     "build": "astro build && cargo build --manifest-path ../my-flow-server/Cargo.toml --locked --release",
-    "start": "cargo run --manifest-path ../my-flow-server/Cargo.toml --locked --release",
+    "start": "cargo run --manifest-path ../my-flow-server/Cargo.toml --locked --release -- --manage-workers",
     "preview": "npm start",
     "clean": "rm -rf dist .astro",
     "lint": "tsc --noEmit",

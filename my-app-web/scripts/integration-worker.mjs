@@ -58,16 +58,16 @@ async function fixture(t) {
   });
   let port = 0;
   let server;
-  const boot = async () => {
+  const boot = async (managed = false) => {
     if (server) await stop(server);
-    server = start(serverBin, [], { PORT: String(port) });
+    server = start(serverBin, managed ? ['--manage-workers'] : [], { PORT: String(port) });
     port = await until(() => server.logs.match(/BANGVIEC_READY=(\d+)/)?.[1], 'Server startup failed');
   };
   await boot();
   const url = 'http://127.0.0.1:' + port;
-  const api = async (path, body, status = 200) => {
+  const api = async (path, body, status = 200, method = body ? 'POST' : 'GET') => {
     const response = await fetch(url + '/api/' + path, {
-      method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(3000),
+      method, headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(3000),
     });
     const json = await response.json();
     assert.equal(response.status, status, JSON.stringify(json));
@@ -89,7 +89,7 @@ if (process.env.AGENT_BRIDGE_TOKEN) process.exit(2);
 const prompt = process.argv.at(-1);
 const info = JSON.parse(prompt.split('\\n').at(-1));
 const marker = path.join(__dirname, 'launched');
-fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId}) + '\\n');
+fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid}) + '\\n');
 const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
@@ -104,6 +104,7 @@ const gate = setInterval(() => {
 `, { mode: 0o755 });
   return {
     boot, url, api, add, worker, snapshot, launched, sha, repo, runs, directory,
+    serverLogs: () => server.logs,
     competing: () => start(serverBin, [], { PORT: '0' }),
     finish: () => writeFile(join(directory, 'finish'), ''),
   };
@@ -150,6 +151,86 @@ test('two workers, one checkout, authenticated restart, receipt and no work on a
   assert.equal(git(f.repo, 'status', '--porcelain'), '');
   await f.boot();
   assert.equal((await f.snapshot()).status, 'review');
+});
+
+test('production starts workers on demand and recovers saved Ready cards without a browser', { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const setAuto = async (autoDispatch) => {
+    const config = await f.api('agents');
+    config.settings.autoDispatch = autoDispatch;
+    config.settings.queueOrder = ['codex'];
+    for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex';
+    await f.api('agents', config, 200, 'PUT');
+  };
+
+  await setAuto(false);
+  await f.boot(true);
+  await f.add();
+  await wait(400);
+  assert.equal((await f.snapshot()).status, 'ready');
+  assert.doesNotMatch(f.serverLogs(), /dispatch.worker_started/);
+  await setAuto(true);
+  await until(() => existsSync(f.launched), 'Production did not dispatch the Ready task');
+  await f.finish();
+  await until(async () => (await f.snapshot()).status === 'review', 'Production worker did not submit');
+  await until(() => f.serverLogs().includes('dispatch.worker_exited'), 'Production worker stayed alive');
+  await wait(350);
+  assert.equal((f.serverLogs().match(/dispatch\.worker_started/g) ?? []).length, 1);
+
+  await f.boot();
+  const savedTask = {
+    cardId: 'saved', boardId: 'test', title: 'Ready after restart', baseBranch: 'main',
+    workflowId: 'wf_code_review', steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
+  };
+  await f.api('queue/sync', { tasks: [savedTask, { ...savedTask, cardId: 'stale' }] });
+  const workspace = await f.api('workspace');
+  const stamp = new Date().toISOString();
+  await f.api('workspace', { ...workspace, workspace: {
+    version: 2, activeBoardId: 'test', members: [],
+    boards: [{
+      id: 'test', title: 'Test', description: '', theme: 'blue', starred: false, labels: [],
+      createdAt: stamp, updatedAt: stamp,
+      columns: [{ id: 'ready', title: 'Ready', role: 'ready', wipLimit: null, cardIds: ['saved'] }],
+      cards: { saved: {
+        id: 'saved', title: savedTask.title, columnId: 'ready', description: '', priority: 'medium',
+        labelIds: [], assigneeIds: [], dueDate: null, completed: false, coverColor: null,
+        checklist: [], comments: [], activities: [], createdAt: stamp, updatedAt: stamp,
+        agentStatus: 'queued', workflowId: savedTask.workflowId, workflowSteps: savedTask.steps,
+      } },
+    }],
+  } }, 200, 'PUT');
+  await f.boot(true);
+  await until(async () => (await f.api('queue')).tasks.find(({ cardId }) => cardId === 'saved')?.status === 'review',
+    'Restored Ready task was never dispatched');
+  const queue = await f.api('queue');
+  const stale = queue.tasks.find(({ cardId }) => cardId === 'stale');
+  assert.equal(stale.status, 'ready');
+  assert.equal(stale.recoveryPending, true);
+  assert.equal(stale.runId, null);
+  assert.equal((await readFile(f.launched, 'utf8')).trim().split('\n').length, 2);
+});
+
+test('stopping production shuts down the CLI owned by its worker', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.boot(true);
+  await f.add();
+  const pid = await until(async () => {
+    if (!existsSync(f.launched)) return;
+    const raw = (await readFile(f.launched, 'utf8')).trim();
+    return raw && JSON.parse(raw).pid;
+  }, 'Managed CLI did not start');
+  const runId = (await f.snapshot()).runId;
+  await f.boot();
+  await until(() => {
+    try {
+      process.kill(pid, 0);
+      return false;
+    } catch (error) {
+      if (error.code !== 'ESRCH') throw error;
+      return true;
+    }
+  }, 'CLI outlived its parent server');
+  assert.equal((await f.snapshot()).runId, runId);
 });
 
 for (const [title, overrides, expected, invoked] of [
