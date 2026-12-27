@@ -145,6 +145,39 @@ async function run() {
     }
   }
 
+  let runtimeResponse = { status: 200, body: { managedWorkers: true } };
+  await page.route('**/api/runtime', async (route) => {
+    await route.fulfill({ status: runtimeResponse.status, contentType: 'application/json', body: JSON.stringify(runtimeResponse.body) });
+  });
+
+  await step('00. Agent CLI runtime mode hides only manual worker guidance when managed', async () => {
+    await page.goto(BASE_URL, { waitUntil: 'networkidle' });
+    await openTab(page, 'Agent CLI');
+    const workerHeading = page.getByText('Chạy CLI Agent cục bộ', { exact: true });
+    const workerCopy = page.getByRole('button', { name: 'Chép lệnh chạy worker' });
+    const ingestHeading = page.getByText('Endpoint nạp task', { exact: true });
+    const ingestCopy = page.getByRole('button', { name: 'Chép URL nạp task' });
+
+    await workerHeading.waitFor({ state: 'hidden' });
+    assert((await workerCopy.count()) === 0, 'Managed workers must hide manual worker command and copy button');
+    await ingestHeading.waitFor({ state: 'visible' });
+    await ingestCopy.waitFor({ state: 'visible' });
+    assert((await page.getByText(`POST ${new URL(BASE_URL).origin}/api/queue/ingest`, { exact: true }).count()) === 1, 'Managed mode must retain task ingest URL');
+
+    runtimeResponse = { status: 200, body: { managedWorkers: false } };
+    await page.waitForTimeout(6200);
+    await workerHeading.waitFor({ state: 'visible' });
+    await workerCopy.waitFor({ state: 'visible' });
+    await ingestHeading.waitFor({ state: 'visible' });
+    await ingestCopy.waitFor({ state: 'visible' });
+
+    runtimeResponse = { status: 503, body: {} };
+    await page.waitForTimeout(6200);
+    await workerHeading.waitFor({ state: 'visible' });
+    await workerCopy.waitFor({ state: 'visible' });
+    await ingestCopy.waitFor({ state: 'visible' });
+  });
+
   // Shared state across ordered tests
   const createdTaskTitle = 'E2E Task — OAuth Refresh Flow';
   const duplicateTaskTitle = 'E2E Task — OAuth Refresh Flow (bản sao)';
