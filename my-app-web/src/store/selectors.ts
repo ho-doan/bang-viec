@@ -1,5 +1,6 @@
 import { createSelector } from '@reduxjs/toolkit';
 import { getDueStatus, isDueWithinDays } from '@/lib/date';
+import { isConfirmedWorkerRun, isManualAssignment } from '@/lib/workflowReview';
 import type { Board, TaskMemory } from '@/types/kanban';
 import type { RootState } from './index';
 
@@ -96,7 +97,15 @@ export const selectVisibleCardIds = createSelector(
   }
 );
 
-export const selectBoardStats = createSelector([selectActiveBoard], (board) => {
+export const selectRunningTasks = createSelector(
+  [selectActiveBoard, (state: RootState) => state.agents.bridgeTasks],
+  (board, tasks) => (tasks ?? []).flatMap((task) => {
+    const card = board.cards[task.cardId];
+    return card && isConfirmedWorkerRun(card, board.id, task) ? [card] : [];
+  })
+);
+
+export const selectBoardStats = createSelector([selectActiveBoard, selectRunningTasks], (board, running) => {
   const allCards = Object.values(board.cards);
   const total = allCards.length;
   const done = allCards.filter((c) => c.completed).length;
@@ -104,10 +113,8 @@ export const selectBoardStats = createSelector([selectActiveBoard], (board) => {
     (c) => getDueStatus(c.dueDate, c.completed) === 'overdue'
   ).length;
   const readyCol = board.columns.find((c) => c.role === 'ready');
-  const runningCol = board.columns.find((c) => c.role === 'running');
   const readyCount = readyCol ? readyCol.cardIds.length : 0;
-  const runningCount = runningCol ? runningCol.cardIds.length : 0;
-  return { total, done, overdue, readyCount, runningCount };
+  return { total, done, overdue, readyCount, runningCount: running.length };
 });
 
 export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
@@ -120,6 +127,8 @@ export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
         Boolean(
           c &&
             !c.completed &&
+            c.agentStatus !== 'assigned' &&
+            c.agentStatus !== 'running' &&
             c.agentStatus !== 'needs_decision' &&
             c.agentStatus !== 'failed' &&
             c.agentStatus !== 'stopped'
@@ -127,12 +136,11 @@ export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
     );
 });
 
-export const selectRunningTasks = createSelector([selectActiveBoard], (board) => {
-  const runningCol = board.columns.find((c) => c.role === 'running');
-  if (!runningCol) return [];
-  return runningCol.cardIds
-    .map((id) => board.cards[id])
-    .filter((c): c is NonNullable<typeof c> => Boolean(c));
+const selectUnconfirmedTasks = createSelector([selectActiveBoard, selectRunningTasks], (board, running) => {
+  const confirmed = new Set(running.map((card) => card.id));
+  return Object.values(board.cards).filter((card) =>
+    !card.completed && (isManualAssignment(card) || card.agentStatus === 'running') && !confirmed.has(card.id)
+  );
 });
 
 export const selectNeedsDecisionTasks = createSelector([selectActiveBoard], (board) =>
@@ -161,11 +169,12 @@ export const selectOverview = createSelector(
     selectBoardStats,
     selectReadyTasks,
     selectRunningTasks,
+    selectUnconfirmedTasks,
     selectNeedsDecisionTasks,
     selectReviewTasks,
     selectIssueTasks,
   ],
-  (board, workspace, response, stats, readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks) => {
+  (board, workspace, response, stats, readyTasks, runningTasks, unconfirmedTasks, needsDecisionTasks, reviewTasks, issueTasks) => {
     const server = response?.overview;
     if (response && server?.boardId === board.id && workspace.status === 'ready' && !workspace.dirty
       && response.projectId === workspace.projectId && response.revision === workspace.revision) {
@@ -175,7 +184,8 @@ export const selectOverview = createSelector(
         totalCards: server.totalCards,
         doneCards: server.doneCards,
         readyTasks: cards(server.readyCardIds),
-        runningTasks: cards(server.runningCardIds),
+        runningTasks,
+        unconfirmedTasks,
         needsDecisionTasks: cards(server.needsDecisionCardIds),
         reviewTasks: cards(server.reviewCardIds),
         issueTasks: cards(server.issueCardIds),
@@ -185,7 +195,7 @@ export const selectOverview = createSelector(
       boardId: board.id,
       totalCards: stats.total,
       doneCards: stats.done,
-      readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks,
+      readyTasks, runningTasks, unconfirmedTasks, needsDecisionTasks, reviewTasks, issueTasks,
     };
   }
 );

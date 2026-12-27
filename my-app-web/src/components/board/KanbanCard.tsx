@@ -1,7 +1,10 @@
 import React from 'react';
 import { ArrowRight, CheckSquare, MessageSquare, Workflow } from 'lucide-react';
 import type { Card, CliAgent, ColumnRole, Label, Member } from '@/types/kanban';
-import { AGENT_STATUS_META, COMPLEXITY_META } from '@/types/kanban';
+import { COMPLEXITY_META } from '@/types/kanban';
+import { cardAgentStatusMeta } from '@/lib/workflowReview';
+import { useAppSelector } from '@/store/hooks';
+import { selectRunningTasks } from '@/store/selectors';
 import {
   AvatarStack,
   CheckboxButton,
@@ -48,7 +51,10 @@ export function KanbanCard({
     (s) => s.status === 'done' || s.status === 'skipped'
   ).length;
   const wfTotal = wfSteps.length;
-  const agentStatus = card.agentStatus && card.agentStatus !== 'idle' ? card.agentStatus : null;
+  const confirmed = useAppSelector((state) => selectRunningTasks(state).includes(card));
+  const agentStatus = card.agentStatus && card.agentStatus !== 'idle'
+    ? cardAgentStatusMeta(card, confirmed)
+    : null;
   const showSendToReady = columnRole === 'backlog' && Boolean(onSendToReady);
 
   return (
@@ -143,8 +149,8 @@ export function KanbanCard({
               </span>
             )}
             {agentStatus && (
-              <span className={`font-medium whitespace-nowrap ${AGENT_STATUS_META[agentStatus].colorClass}`}>
-                {AGENT_STATUS_META[agentStatus].label}
+              <span className={`font-medium whitespace-nowrap ${agentStatus.colorClass}`}>
+                {agentStatus.label}
               </span>
             )}
           </div>

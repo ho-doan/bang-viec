@@ -329,7 +329,6 @@ function KanbanWorkspaceInner() {
       }
       const runId = overrideRunId || createRunId();
       const replacesRun = card.currentRunId !== runId;
-      const now = new Date().toISOString();
       const runningCol = board.columns.find((c) => c.role === 'running');
       dispatch(assignAgentToCard({ agentId, cardId }));
 
@@ -350,14 +349,14 @@ function KanbanWorkspaceInner() {
           cardId,
           patch: {
             assignedAgentId: agentId,
-            agentStatus: 'running',
+            agentStatus: overrideRunId ? 'running' : 'assigned',
             agentSummary: null,
             ...(replacesRun ? {
               agentBranch: null, evidence: undefined, evidenceEdits: undefined, workflowSteps: freshSteps(card.workflowSteps),
             } : {}),
             currentRunId: runId,
             runSource: overrideRunId ? 'worker' : 'manual',
-            runStartedAt: now,
+            runStartedAt: overrideRunId ? new Date().toISOString() : null,
             decisionQuestion: null,
           },
         })
@@ -368,11 +367,10 @@ function KanbanWorkspaceInner() {
         addCardAgentLog({
           cardId,
           runId,
-          status: 'running',
           text: overrideRunId ? `Worker CLI ${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.` : `Điều phối thủ công cho ${agent.name}. Chưa xác nhận qua worker.`,
         })
       );
-      showToast(overrideRunId ? `${agent.name} đã nhận việc "${label}" (${runId}).` : `Đã giao thủ công cho ${agent.name}.`);
+      showToast(overrideRunId ? `${agent.name} đã nhận việc "${label}" (${runId}).` : `Đã giao thủ công cho ${agent.name}. Chưa khởi chạy CLI.`);
       return true;
     },
     [dispatch, showToast]
@@ -399,6 +397,8 @@ function KanbanWorkspaceInner() {
                   Boolean(
                     c &&
                       !c.completed &&
+                      c.agentStatus !== 'assigned' &&
+                      c.agentStatus !== 'running' &&
                       c.agentStatus !== 'failed' &&
                       c.agentStatus !== 'stopped' &&
                       c.agentStatus !== 'needs_decision'
@@ -842,15 +842,16 @@ function KanbanWorkspaceInner() {
 
     dispatch(moveCard({ cardId, fromColumnId, toColumnId, targetIndex }));
 
+    const hasAssignment = prevCard.agentStatus === 'running' || prevCard.agentStatus === 'assigned';
     if (fromColumnId !== toColumnId && destCol.role === 'ready') {
-      if (prevAgentId && prevCard.agentStatus === 'running') {
+      if (prevAgentId && hasAssignment) {
         dispatch(releaseAgentAndRequeue({ agentId: prevAgentId, completed: false }));
       }
       showToast('Đã đưa thẻ vào Ready chờ Agent CLI xác nhận.');
       void syncWithBridge(false);
     } else if (
       fromColumnId !== toColumnId &&
-      prevCard.agentStatus === 'running' &&
+      hasAssignment &&
       prevAgentId &&
       (destCol.role === 'review' || destCol.role === 'done' || destCol.role === 'backlog')
     ) {
@@ -992,6 +993,8 @@ function KanbanWorkspaceInner() {
       if (
         !card ||
         card.completed ||
+        card.agentStatus === 'assigned' ||
+        card.agentStatus === 'running' ||
         card.agentStatus === 'failed' ||
         card.agentStatus === 'stopped' ||
         card.agentStatus === 'needs_decision'
@@ -1653,7 +1656,7 @@ function KanbanWorkspaceInner() {
             }}
             onCompleteAgentTask={handleCompleteAgentTask}
             onLogAgentProgress={(cardId, text) => {
-              dispatch(addCardAgentLog({ cardId, text, status: 'running' }));
+              dispatch(addCardAgentLog({ cardId, text }));
               showToast('Đã ghi log tiến độ.');
             }}
             onTogglePauseAgent={(agentId) => dispatch(toggleAgentPaused(agentId))}

@@ -1,4 +1,5 @@
 import type { Card, CardWorkflowStep, Deviation, TaskEvidence } from '@/types/kanban';
+import { AGENT_STATUS_META } from '@/types/kanban';
 
 export interface BridgeTask {
   cardId: string;
@@ -18,6 +19,26 @@ export interface BridgeTask {
   taskBranch?: string | null;
   workflowId?: string | null;
   steps?: CardWorkflowStep[];
+}
+
+export function isManualAssignment(card: Card) {
+  return !card.completed && (card.agentStatus === 'assigned' ||
+    (card.agentStatus === 'running' && card.runSource === 'manual'));
+}
+
+export function isConfirmedWorkerRun(card: Card, boardId: string, task?: BridgeTask) {
+  return !card.completed && card.agentStatus === 'running' && card.runSource !== 'manual' &&
+    task?.status === 'running' && !task.recoveryPending && task.cardId === card.id &&
+    (!task.boardId || task.boardId === boardId) && Boolean(task.runId) && task.runId === card.currentRunId &&
+    Boolean(task.assignedAgentId) && task.assignedAgentId === card.assignedAgentId;
+}
+
+export function cardAgentStatusMeta(card: Card, confirmed: boolean) {
+  if (isManualAssignment(card)) return AGENT_STATUS_META.assigned;
+  if (card.agentStatus === 'running' && !confirmed) {
+    return { ...AGENT_STATUS_META.queued, label: 'Chờ xác nhận lượt chạy' };
+  }
+  return AGENT_STATUS_META[card.agentStatus || 'idle'];
 }
 
 export function resolvedStep(step: CardWorkflowStep) {

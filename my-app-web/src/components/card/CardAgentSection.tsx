@@ -20,7 +20,7 @@ import type {
   TaskGuardrails,
   TaskPermissions,
 } from '@/types/kanban';
-import { AGENT_STATUS_META } from '@/types/kanban';
+import { cardAgentStatusMeta, isManualAssignment } from '@/lib/workflowReview';
 import { getAgentMatchScore, getRecommendedAgents } from '@/lib/complexity';
 import {
   DEFAULT_TASK_GUARDRAILS,
@@ -28,6 +28,7 @@ import {
 } from '@/lib/taskMeta';
 import { currentEvidence } from '@/lib/memory';
 import { useAppSelector } from '@/store/hooks';
+import { selectRunningTasks } from '@/store/selectors';
 import { TestResult } from '../memory/MemoryDetails';
 import { buildAgentCommand } from '@/lib/jiraParser';
 import { formatRelativeTime } from '@/lib/date';
@@ -73,7 +74,9 @@ export function CardAgentSection({
   const [showRevisionInput, setShowRevisionInput] = useState(false);
 
   const currentCol = board.columns.find((c) => c.id === card.columnId);
-  const statusMeta = AGENT_STATUS_META[card.agentStatus || 'idle'];
+  const confirmed = useAppSelector((state) => selectRunningTasks(state).includes(card));
+  const statusMeta = cardAgentStatusMeta(card, confirmed);
+  const manual = isManualAssignment(card);
   const assignedAgent = card.assignedAgentId
     ? agents.find((a) => a.id === card.assignedAgentId)
     : null;
@@ -237,7 +240,7 @@ export function CardAgentSection({
             }}
             className="h-8 px-2.5 rounded-md border border-[#2557D6] bg-white dark:bg-[#192234] text-[12px] font-medium text-[#1E46B0] dark:text-blue-300 focus:outline-none"
           >
-            <option value="">Giao cho Agent rảnh...</option>
+            <option value="">Giao thủ công cho Agent...</option>
             {idleAgents.map(({ agent: a, complexityMatch }) => (
               <option key={a.id} value={a.id}>
                 {a.name} ({a.cliBin}){complexityMatch ? ' · phù hợp' : ''}
@@ -258,11 +261,11 @@ export function CardAgentSection({
             </button>
             <button
               type="button"
-              onClick={() => onStopCard('Đã dừng agent giữa chừng từ chi tiết thẻ.')}
+              onClick={() => onStopCard(manual ? 'Đã hủy giao thủ công.' : 'Đã dừng agent giữa chừng từ chi tiết thẻ.')}
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium border border-red-300 dark:border-red-900 bg-white dark:bg-[#192234] text-red-700 dark:text-red-400 hover:bg-red-50 dark:hover:bg-red-950/40"
             >
               <Square className="w-3 h-3 fill-current" />
-              <span>Dừng giữa chừng</span>
+              <span>{manual ? 'Hủy giao thủ công' : 'Dừng giữa chừng'}</span>
             </button>
             <button
               type="button"

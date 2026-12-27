@@ -8,7 +8,7 @@ export function WorkflowReview({ card }: { card: Card }) {
   const connected = useAppSelector((s) => s.agents.bridgeConnected);
   const checkedAt = useAppSelector((s) => s.agents.lastSyncAt);
   const memory = useAppSelector((s) => s.memory.records.find((m) => m.taskId === card.id)) ?? card.memory;
-  if (card.completed || !['running', 'review'].includes(card.agentStatus ?? '')) return null;
+  if (card.completed || !['assigned', 'running', 'review'].includes(card.agentStatus ?? '')) return null;
   const { warnings, next } = inspectWorkflow(card, boardId, task, connected);
   const unresolved = memory?.deviations?.filter((d) => !d.verification?.trim()) ?? [];
   if (!warnings.length && !next && !unresolved.length) return null;

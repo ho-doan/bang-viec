@@ -13,7 +13,7 @@ import { COMPLEXITY_META } from '@/types/kanban';
 import { currentEvidence } from '@/lib/memory';
 import { TestResult } from '../memory/MemoryDetails';
 import { WorkflowReview } from '../card/WorkflowReview';
-import { inspectWorkflow, resolvedStep } from '@/lib/workflowReview';
+import { cardAgentStatusMeta, inspectWorkflow, isManualAssignment, resolvedStep } from '@/lib/workflowReview';
 import { formatRelativeTime } from '@/lib/date';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchOverview } from '@/store/overviewSlice';
@@ -41,7 +41,7 @@ export function OverviewView({
   onSwitchView,
 }: OverviewViewProps) {
   const dispatch = useAppDispatch();
-  const { boardId, totalCards, doneCards, readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks } = useAppSelector(selectOverview);
+  const { boardId, totalCards, doneCards, readyTasks, runningTasks, unconfirmedTasks, needsDecisionTasks, reviewTasks, issueTasks } = useAppSelector(selectOverview);
   const records = useAppSelector((s) => s.memory.records);
   const { projectId, revision, dirty, status } = useAppSelector((state) => state.workspaceSync);
   const bridge = useAppSelector((state) => state.agents);
@@ -60,7 +60,7 @@ export function OverviewView({
     return () => request.abort();
   }, [boardId, dirty, dispatch, projectId, revision, status]);
 
-  const agentMap = new Map(agents.map((a) => [a.id, a]));
+  const agentMap = new Map<string, CliAgent>(agents.map((a) => [a.id, a]));
 
   const getElapsedMinutes = (iso?: string | null) => {
     if (!mounted || !iso) return 0;
@@ -423,6 +423,33 @@ export function OverviewView({
                 </div>
               )}
             </section>
+
+            {unconfirmedTasks.length > 0 && (
+              <section className="space-y-3">
+                <h3 className="text-[14px] font-semibold text-slate-900 dark:text-white">
+                  Chưa xác nhận thực thi ({unconfirmedTasks.length})
+                </h3>
+                <div className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
+                  {unconfirmedTasks.map((card) => {
+                    const status = cardAgentStatusMeta(card, false);
+                    const agent = card.assignedAgentId ? agentMap.get(card.assignedAgentId) : undefined;
+                    return (
+                      <div key={card.id} className="p-4 space-y-1">
+                        <button type="button" onClick={() => onOpenCard(card.id)}
+                          className="text-left text-[13.5px] font-semibold text-slate-900 dark:text-white hover:underline">
+                          {card.ticketKey && <span className="font-mono text-slate-500 mr-1.5">{card.ticketKey}</span>}
+                          {card.title}
+                        </button>
+                        <p className={`text-[11.5px] ${status.colorClass}`}>
+                          {agent ? `${agent.name} · ` : ''}{status.label}
+                          {isManualAssignment(card) && ' · Chưa có worker nhận việc'}
+                        </p>
+                      </div>
+                    );
+                  })}
+                </div>
+              </section>
+            )}
 
             {issueTasks.length > 0 && (
               <section className="space-y-3">

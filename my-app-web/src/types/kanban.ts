@@ -45,6 +45,7 @@ export type ColumnRole = 'backlog' | 'ready' | 'running' | 'review' | 'done' | '
 export type CardAgentStatus =
   | 'idle'
   | 'queued'
+  | 'assigned'
   | 'running'
   | 'needs_decision'
   | 'review'
@@ -356,6 +357,7 @@ export const AGENT_STATUS_META: Record<
 > = {
   idle: { label: 'Chưa giao', colorClass: 'text-slate-500 dark:text-slate-400' },
   queued: { label: 'Chờ Agent', colorClass: 'text-amber-700 dark:text-amber-400' },
+  assigned: { label: 'Đã giao thủ công', colorClass: 'text-amber-700 dark:text-amber-400' },
   running: { label: 'Agent đang chạy', colorClass: 'text-[#1E46B0] dark:text-blue-400' },
   needs_decision: {
     label: 'Cần bạn quyết định',

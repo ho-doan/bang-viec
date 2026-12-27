@@ -14,6 +14,7 @@ import type { AgentCliKey, Board, Card, CliAgent, Complexity } from '@/types/kan
 import { COMPLEXITY_META } from '@/types/kanban';
 import { COMPLEXITY_ORDER, getAgentMatchScore } from '@/lib/complexity';
 import { buildAgentCommand } from '@/lib/jiraParser';
+import { isManualAssignment } from '@/lib/workflowReview';
 import { retryAgentSettings, useServerAgentSettings } from '@/store/agentSettingsSync';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { PriorityIndicator } from '@/components/shared';
@@ -90,6 +91,7 @@ export function AgentPoolView({
     .map((id) => agentMap.get(id))
     .filter((a): a is CliAgent => Boolean(a && a.status === 'queued'));
   const activeAgents = agents.filter((a) => a.status === 'running');
+  const runningAgentIds = new Set(runningTasks.map((card) => card.assignedAgentId));
   const pausedAgents = agents.filter((a) => a.status === 'paused');
 
   const orderedAgents = [...activeAgents, ...queuedAgents, ...pausedAgents];
@@ -104,7 +106,7 @@ export function AgentPoolView({
               Điều phối hàng đợi CLI Agent
             </h2>
             <p className="text-[13px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {queuedAgents.length} chờ việc · {activeAgents.length} đang chạy ·{' '}
+              {queuedAgents.length} chờ việc · {runningAgentIds.size} đang chạy ·{' '}
               {readyTasks.length} Ready · {bridgeConnected ? 'API đã nối' : 'Chưa nối API'}
             </p>
           </div>
@@ -136,7 +138,7 @@ export function AgentPoolView({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12.5px] font-medium bg-[#2557D6] text-white hover:bg-[#1E46B0] disabled:opacity-45 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>Giao việc tiếp theo</span>
+              <span>Giao thủ công việc tiếp theo</span>
             </button>
           </div>
         </div>
@@ -220,7 +222,11 @@ export function AgentPoolView({
                             }`}
                           >
                             {agent.status === 'running'
-                              ? 'Đang chạy'
+                              ? runningAgentIds.has(agent.id)
+                                ? 'Worker đã nhận việc'
+                                : currentCard && isManualAssignment(currentCard)
+                                  ? 'Đã giao thủ công'
+                                  : 'Chờ xác nhận lượt chạy'
                               : agent.status === 'queued'
                               ? `Chờ việc (#${queueIdx + 1})`
                               : 'Tạm dừng'}
@@ -536,7 +542,7 @@ export function AgentPoolView({
                             }}
                             className="h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11.5px] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#2557D6]"
                           >
-                            <option value="">Giao cho...</option>
+                            <option value="">Giao thủ công cho...</option>
                             {queuedAgents
                               .map((a) => ({ agent: a, ...getAgentMatchScore(a, task, board) }))
                               .sort((a, b) => b.score - a.score)

@@ -5,6 +5,7 @@ use axum::extract::RawQuery;
 use axum::extract::State;
 use bangviec_app_server_protocol::protocol::overview::BoardOverview;
 use bangviec_app_server_protocol::protocol::overview::OverviewResponse;
+use bangviec_app_server_protocol::protocol::queue::TaskStatus;
 use bangviec_app_server_protocol::protocol::workspace::Board;
 use bangviec_app_server_protocol::protocol::workspace::Card;
 use serde_json::Value;
@@ -12,6 +13,7 @@ use serde_json::Value;
 use super::ApiError;
 use super::QueryParams;
 use super::workspace::storage_error;
+use crate::queue::Queue;
 use crate::transport::AppState;
 
 pub(crate) async fn read(
@@ -20,6 +22,7 @@ pub(crate) async fn read(
 ) -> Result<Json<OverviewResponse>, ApiError> {
     let params = QueryParams::parse(query);
     let response = tokio::task::spawn_blocking(move || {
+        let queue = state.queue();
         let snapshot = state.workspace().read().map_err(storage_error)?;
         let overview = if let Some(workspace) = snapshot.workspace {
             let requested = params.get("boardId");
@@ -33,7 +36,7 @@ pub(crate) async fn read(
                 .iter()
                 .find(|board| board.id == board_id)
                 .ok_or_else(|| ApiError::not_found("Không tìm thấy bảng."))?;
-            Some(summarize(board))
+            Some(summarize(board, queue.read().ok()))
         } else {
             None
         };
@@ -48,7 +51,7 @@ pub(crate) async fn read(
     Ok(Json(response))
 }
 
-fn summarize(board: &Board) -> BoardOverview {
+fn summarize(board: &Board, queue: Option<&Queue>) -> BoardOverview {
     let column_ids = |role| {
         board
             .columns
@@ -61,7 +64,10 @@ fn summarize(board: &Board) -> BoardOverview {
         .filter(|id| {
             board.cards.get(*id).is_some_and(|card| {
                 !card.completed
-                    && !matches!(status(card), Some("needs_decision" | "failed" | "stopped"))
+                    && !matches!(
+                        status(card),
+                        Some("assigned" | "running" | "needs_decision" | "failed" | "stopped")
+                    )
             })
         })
         .cloned()
@@ -72,11 +78,31 @@ fn summarize(board: &Board) -> BoardOverview {
         total_cards: board.cards.len(),
         done_cards: 0,
         ready_card_ids,
-        running_card_ids: column_ids("running")
+        running_card_ids: board
+            .columns
             .iter()
+            .flat_map(|column| &column.card_ids)
             .filter(|id| {
                 board.cards.get(*id).is_some_and(|card| {
-                    !card.completed && !matches!(status(card), Some("failed" | "stopped"))
+                    !card.completed
+                        && status(card) == Some("running")
+                        && card.metadata.get("runSource").and_then(Value::as_str) != Some("manual")
+                        && queue.and_then(|queue| queue.task(id)).is_some_and(|task| {
+                            task.status == TaskStatus::Running
+                                && !task.recovery_pending
+                                && (task.board_id.is_empty() || task.board_id == board.id)
+                                && task.run_id.as_deref().is_some_and(|run| {
+                                    Some(run)
+                                        == card.metadata.get("currentRunId").and_then(Value::as_str)
+                                })
+                                && task.assigned_agent_id.as_deref().is_some_and(|agent| {
+                                    Some(agent)
+                                        == card
+                                            .metadata
+                                            .get("assignedAgentId")
+                                            .and_then(Value::as_str)
+                                })
+                        })
                 })
             })
             .cloned()

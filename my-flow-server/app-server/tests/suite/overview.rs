@@ -26,6 +26,9 @@ async fn overview_projects_the_requested_board_with_the_existing_task_groups() {
         ("stopped", "ready", "stopped", false),
         ("done", "ready", "review", true),
         ("running", "running", "running", false),
+        ("manual", "running", "running", false),
+        ("assigned", "running", "assigned", false),
+        ("unconfirmed", "running", "running", false),
         ("review-role", "review", "idle", false),
         ("review-status", "backlog", "review", false),
     ];
@@ -48,6 +51,31 @@ async fn overview_projects_the_requested_board_with_the_existing_task_groups() {
         placed["completed"] = json!(completed);
         board["cards"][id] = placed;
     }
+    board["cards"]["manual"]["runSource"] = json!("manual");
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/queue/sync",
+        &json!({ "tasks": [{"cardId": "running", "boardId": "board", "title": "Run"}] })
+            .to_string(),
+        &[("content-type", "application/json")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, _, claim) = call(
+        &app,
+        "POST",
+        "/api/queue/claim",
+        r#"{"agentId":"codex"}"#,
+        &[("content-type", "application/json")],
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(claim["task"]["cardId"], "running");
+    assert!(claim["task"]["runId"].is_string());
+    board["cards"]["running"]["currentRunId"] = claim["task"]["runId"].clone();
+    board["cards"]["running"]["assignedAgentId"] = json!("codex");
+    board["cards"]["running"]["runSource"] = json!("worker");
     let mut second = board_data()["boards"][0].clone();
     second["id"] = json!("other");
     workspace["boards"].as_array_mut().unwrap().push(second);
@@ -66,7 +94,7 @@ async fn overview_projects_the_requested_board_with_the_existing_task_groups() {
     assert_eq!(
         response["overview"],
         json!({
-            "boardId": "board", "totalCards": 9, "doneCards": 1,
+            "boardId": "board", "totalCards": 12, "doneCards": 1,
             "readyCardIds": ["ready-z", "ready-a"], "runningCardIds": ["running"],
             "needsDecisionCardIds": ["decision"], "reviewCardIds": ["review-role", "review-status"],
             "issueCardIds": ["failed", "stopped"],
