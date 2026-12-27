@@ -169,7 +169,6 @@ fn merge_commit(
         .filter(|hash| full_hash(hash))
         .ok_or_else(|| ApiError::conflict(HISTORY))?;
     if !full_hash(start)
-        || start == commit
         || checked(path, &["rev-parse", "--show-toplevel"], CHECKOUT)? != checkout.path
         || checked(path, &["branch", "--show-current"], CHECKOUT)? != checkout.branch
         || checked(path, &["rev-parse", "HEAD"], CHECKOUT)? != commit

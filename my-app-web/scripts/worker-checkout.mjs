@@ -100,7 +100,7 @@ export function prepareCheckout(root, task, runsDir = process.env.BANGVIEC_RUNS_
   return checkout;
 }
 
-export function inspectCheckout({ cwd, start, branch }, readOnly) {
+export function inspectCheckout({ cwd, start, branch, base }, readOnly) {
   if (repositoryRoot(cwd) !== cwd || git(cwd, ['branch', '--show-current']) !== branch) {
     throw new Error('CLI đã đổi thư mục hoặc nhánh ngoài phạm vi được giao.');
   }
@@ -108,9 +108,10 @@ export function inspectCheckout({ cwd, start, branch }, readOnly) {
   const dirty = Boolean(git(cwd, ['status', '--porcelain', '--untracked-files=normal']));
   if (readOnly && (dirty || head !== start)) throw new Error('CLI đã thay đổi mã trong lượt chỉ đọc.');
   if (head !== start) git(cwd, ['merge-base', '--is-ancestor', start, head]);
-  const diffSummary = git(cwd, ['diff', '--no-ext-diff', '--shortstat', start, '--']);
+  const fork = !readOnly && base ? git(cwd, ['merge-base', base, head]) : start;
+  const diffSummary = git(cwd, ['diff', '--no-ext-diff', '--shortstat', fork, '--']);
   return {
-    commit: head !== start && !dirty ? head : undefined,
+    commit: head !== fork && !dirty ? head : undefined,
     diffSummary: [diffSummary, dirty && 'Còn thay đổi chưa commit trong bản sao.'].filter(Boolean).join(' · '),
     dirty,
   };

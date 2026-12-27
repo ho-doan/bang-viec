@@ -72,5 +72,7 @@ test('a review of an existing task branch uses that exact commit, never the curr
   assert.equal(checkout.start, branch);
   assert.equal(git(checkout.cwd, 'rev-parse', 'HEAD'), branch);
   assert.equal(inspectCheckout(checkout, true).commit, undefined);
+  assert.equal(inspectCheckout(checkout, false).commit, branch);
+  assert.match(inspectCheckout(checkout, false).diffSummary, /1 file changed/);
   assert.equal(git(repo, 'branch', '--show-current'), 'main');
 });
