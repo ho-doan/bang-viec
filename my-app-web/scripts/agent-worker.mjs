@@ -108,6 +108,7 @@ async function loadAgentProfile() {
 
 const reviewWorkflows = new Set(['wf_code_review', 'wf_cli_review', 'wf_test_review']);
 const preflightStepId = 'perplexity_preflight';
+const memoryReviewStepId = 'gemini_memory_review';
 
 function workflowGuidance(task) {
   if (reviewWorkflows.has(task.workflowId)) {
@@ -269,7 +270,7 @@ async function progress(task, message, currentStepId) {
 async function publishReport(task, report) {
   const ids = identity(task);
   for (const step of report.steps) {
-    const { event } = await postJson('/api/queue/step', { ...ids, ...step });
+    const { event } = await postJson('/api/queue/step', { ...ids, ...step, source: report.source });
     if (event?.cardId !== task.cardId || event.runId !== task.runId || event.agentId !== agentId ||
         event.stepId !== step.stepId || event.stepStatus !== step.status) {
       throw new Error('Bước được xác nhận không khớp với báo cáo của worker.');
@@ -285,7 +286,7 @@ async function publishReport(task, report) {
 
 async function reviewBeforeCoding(task, poll, deadline) {
   const stepId = preflightStepId;
-  await publishReport(task, { steps: [{ stepId, status: 'running', note: 'BảngViệc đang rà soát với Perplexity.' }] });
+  await publishReport(task, { source: 'preflight', steps: [{ stepId, status: 'running', note: 'BảngViệc đang rà soát với Perplexity.' }] });
   try {
     const limit = Math.min(deadline, Date.now() + 240_000);
     let reviewId;
@@ -308,7 +309,7 @@ async function reviewBeforeCoding(task, poll, deadline) {
             ? `Phiên Perplexity ${result.sessionUrl}`
             : `Phiên Perplexity ${reviewId}`;
           const sourceText = sources.slice(0, 6).map(({ title, url }) => `${title} — ${url}`).join('\n');
-          await publishReport(task, { steps: [{ stepId, status: 'done',
+          await publishReport(task, { source: 'preflight', steps: [{ stepId, status: 'done',
             note: `Perplexity đã nộp kết quả với ${sources.length} nguồn.`,
             evidence: `${reference}\n${sources[0].url}\n${result.answer}`.slice(0, 1200),
           }] });
@@ -320,10 +321,40 @@ async function reviewBeforeCoding(task, poll, deadline) {
     throw new Error('Hết thời gian chờ Perplexity. Kiểm tra phiên dưới Agent CLI rồi thử lại.');
   } catch (error) {
     if (await poll() === false) {
-      await publishReport(task, { steps: [{ stepId, status: 'failed', note: error.message.slice(0, 500) }] });
+      await publishReport(task, { source: 'preflight', steps: [{ stepId, status: 'failed', note: error.message.slice(0, 500) }] });
     }
     throw error;
   }
+}
+
+async function reviewMemory(task, memory, poll, deadline) {
+  const stepId = memoryReviewStepId;
+  const budget = Math.min(75_000, deadline - Date.now());
+  const write = (status, note, evidence) => publishReport(task, {
+    source: 'memory_review', steps: [{ stepId, status, note, evidence }],
+  });
+  if (budget < 10_000) {
+    await write('skipped', 'Thời gian còn lại của lượt không đủ để Gemini đọc bàn giao.');
+    return '';
+  }
+  await write('running', 'Gemini đang đọc bàn giao của lượt này.');
+  let result;
+  try {
+    const { reviewHandoff } = await import('./gemini/worker.mjs');
+    const fields = {
+      objective: task.title, acceptanceCriteria: task.acceptanceCriteria,
+      outcome: memory.workSummary, approach: memory.approach,
+      handoff: memory.handoff, lessons: memory.lessons,
+    };
+    const text = JSON.stringify(fields).replace(/(?:[A-Za-z]:\\\\|\/Users\/|\/home\/|\/private\/)[^\s",]+/g, '[đường dẫn cục bộ]');
+    result = await reviewHandoff(token ? text.replaceAll(token, '[đã ẩn]') : text, budget);
+  } catch {
+    if (await poll() === false) await write('skipped', 'Gemini khách chưa trả được kết quả. Người duyệt có thể đối chiếu Bộ nhớ.');
+    return '';
+  }
+  if (await poll() !== false) throw new Error('Lượt đã dừng trước khi ghi nhận kết quả Gemini.');
+  await write('done', 'Gemini đã đối chiếu các ý người đọc hiểu được và thông tin còn thiếu.', result.answer.slice(0, 1200));
+  return `Gemini đọc lại Bộ nhớ bàn giao\n${result.answer}`;
 }
 
 function failedRun(summary, handoff, code = 1) {
@@ -365,8 +396,10 @@ async function runCli(task, factory, model, root, matched) {
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) throw new Error('Giới hạn thời gian không hợp lệ.');
     const deadline = Date.now() + Math.round(minutes * 60_000);
     const preflightIndex = task.steps.findIndex((step) => step.id === preflightStepId);
-    if (preflightIndex > 0 || (preflightIndex === 0 && task.steps.length === 1)) {
-      throw new Error('Đặt bước Perplexity ở đầu quy trình và giữ các bước tiếp theo cho worker.');
+    const memoryReviewIndex = task.steps.findIndex((step) => step.id === memoryReviewStepId);
+    const cliTask = { ...task, steps: task.steps.filter((step) => ![preflightStepId, memoryReviewStepId].includes(step.id)) };
+    if (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== task.steps.length - 1) || !cliTask.steps.length) {
+      throw new Error('Đặt bước Perplexity ở đầu, Gemini ở cuối và giữ các bước thực hiện cho CLI.');
     }
     if (preflightIndex === 0) {
       const profile = await loadAgentProfile();
@@ -375,7 +408,6 @@ async function runCli(task, factory, model, root, matched) {
       }
       research = await reviewBeforeCoding(task, poll, deadline);
     }
-    const cliTask = preflightIndex === 0 ? { ...task, steps: task.steps.slice(1) } : task;
     const memories = await fetchRelevantMemories(task);
     const noShell = task.permissions?.autoRunTest === false;
     readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
@@ -397,21 +429,36 @@ async function runCli(task, factory, model, root, matched) {
           const index = task.steps.findIndex((step) => step.id === stepId);
           return progress(task, `Đang làm bước ${index + 1} · ${task.steps[index].title}`, stepId);
         }, { progressOnly: true })
-      : liveSteps(cliTask, (step) => publishReport(task, { steps: [step] }));
+      : liveSteps(cliTask, (step) => publishReport(task, { source: 'live', steps: [step] }));
+    let processStart = Promise.resolve();
+    let pid;
+    const lifecycle = (cliEvent, extra, message) => postJson('/api/queue/progress', {
+      ...identity(task), cliEvent, pid, ...extra, message,
+    }).catch((error) => {
+      logWorker('warn', 'cli.trace_failed', { ...identity(task), cliEvent, status: error.status });
+    });
     const cli = await runProcess({
       onOutput: live.push,
+      onSpawn: (processId) => {
+        pid = processId;
+        processStart = lifecycle('started', {}, 'Tiến trình CLI đã khởi chạy.');
+      },
       ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs, poll,
       heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
     });
+    await processStart;
+    if (pid) await lifecycle('exited', { exitCode: cli.exitCode }, `Tiến trình CLI đã thoát với mã ${cli.exitCode}.`);
     await live.finish();
     if (cli.exitCode) return failure(cli.summary, cli.exitCode);
     const observed = evidenceFromCheckout();
     const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
-    await publishReport(task, { ...report, steps: live.remaining(report) });
+    await publishReport(task, { ...report, source: 'final', steps: live.remaining(report) });
+    const readingReview = report.outcome === 'done' && memoryReviewIndex >= 0
+      ? await reviewMemory(task, report.memory, poll, deadline) : '';
     return {
       summary: report.summary, exitCode: report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
-      memory: { ...report.memory, handoff: [handoff, research, report.memory.handoff].filter(Boolean).join('\n\n').slice(0, 16_000) },
+      memory: { ...report.memory, handoff: [handoff, research, readingReview, report.memory.handoff].filter(Boolean).join('\n\n').slice(0, 16_000) },
       ...observed,
     };
   } catch (error) {

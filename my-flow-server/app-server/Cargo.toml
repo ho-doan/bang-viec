@@ -4,6 +4,9 @@ version.workspace = true
 edition.workspace = true
 publish.workspace = true
 
+[features]
+embedded-web = []
+
 [dependencies]
 axum.workspace = true
 bangviec-app-server-protocol.workspace = true

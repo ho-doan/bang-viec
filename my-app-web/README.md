@@ -170,6 +170,10 @@ Tính năng cần Google Chrome trên máy chạy Axum. Chrome lưu phiên trong
 
 Các mẫu Tính năng, Sửa lỗi, Điều tra Web ↔ API, Refactor, Spike và Rà soát kiểm thử có bước đầu **Rà soát yêu cầu, mục tiêu và hướng tiếp cận**. Khi nhận thẻ có bước này, BảngViệc gửi tiêu đề, mô tả và tiêu chí của thẻ tới Perplexity để rà câu hỏi còn thiếu, giả định, hướng xử lý và cách kiểm chứng. Worker nhận kết quả trước khi sửa mã. Bước và Bộ nhớ của đúng lượt lưu kết luận cùng nguồn. Khi Perplexity hết phiên hoặc quá thời gian chờ, thẻ ghi lỗi trên bước này để điều phối xử lý và thử lại. Áp dụng lại mẫu quy trình đã cập nhật cho thẻ đang lưu bộ bước cũ nếu cần chạy bước mới.
 
+Các mẫu Tính năng, Sửa lỗi và Chuyển kho Bộ nhớ có bước cuối **Đọc lại Bộ nhớ bàn giao**. Gemini trên web ở chế độ khách đọc phần bàn giao và nêu mục tiêu, lý do chọn cách làm, bằng chứng và điểm còn thiếu. Giao diện lưu nhận xét vào bước và Bộ nhớ của lượt. Khi Gemini khách không khả dụng hoặc hết thời gian, bước lưu lý do bỏ qua để người duyệt kiểm tra.
+
+Log JSON của Axum có `workflow.cli.started`, `workflow.cli.exited`, `workflow.step.accepted` và `workflow.run.completed` cùng `run_id`. `source` trên mục bước phân biệt báo trực tiếp khi CLI chạy, báo cáo cuối, Perplexity, Gemini và cập nhật API. Kết quả lượt đếm số bước theo quy trình, đã báo và đã xử lý. Thông tin này cho biết server đã nhận sự kiện nào khi nào; người duyệt vẫn đối chiếu nội dung bằng chứng với Git và kết quả kiểm thử.
+
 Kiểm thử server từ thư mục `my-app-web`:
 
 ```bash

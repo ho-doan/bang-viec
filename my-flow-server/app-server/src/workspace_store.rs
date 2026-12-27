@@ -304,7 +304,7 @@ fn move_blocked_cards_out_of_ready(board: &mut Board, updated_at: &str) -> bool 
     true
 }
 
-fn valid(workspace: &Workspace) -> bool {
+pub(crate) fn valid(workspace: &Workspace) -> bool {
     let mut board_ids = HashSet::new();
     let mut member_ids = HashSet::new();
     workspace.version == 2

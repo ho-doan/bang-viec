@@ -117,7 +117,7 @@ fn defaults() -> &'static [WorkflowTemplate] {
     })
 }
 
-fn valid_catalog(workflows: &[WorkflowTemplate]) -> bool {
+pub(crate) fn valid_catalog(workflows: &[WorkflowTemplate]) -> bool {
     let mut template_ids = HashSet::new();
     !workflows.is_empty()
         && workflows.iter().all(|workflow| {

@@ -6,7 +6,8 @@ import { stripVTControlCharacters } from 'node:util';
 // No inherited bridge credentials, Git overrides, preload hooks or project secrets.
 // Login state stays with each provider's installed CLI.
 export function cliEnvironment(agent) {
-  const keys = ['HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LOGNAME', 'USER', 'TMPDIR', 'TEMP', 'TMP', 'SHELL', 'SystemRoot'];
+  const keys = ['HOME', 'LANG', 'LC_ALL', 'LC_CTYPE', 'LOGNAME', 'USER', 'TMPDIR', 'TEMP', 'TMP', 'SHELL',
+    'SystemRoot', 'USERPROFILE', 'APPDATA', 'LOCALAPPDATA', 'ComSpec', 'PATHEXT', 'HOMEDRIVE', 'HOMEPATH'];
   const auth = { codex: ['CODEX_API_KEY', 'OPENAI_API_KEY'], claude: ['ANTHROPIC_API_KEY'], cursor: ['CURSOR_API_KEY'] };
   const env = Object.fromEntries([...keys, ...(auth[agent] ?? [])]
     .filter((key) => process.env[key] && process.env[key] !== process.env.AGENT_BRIDGE_TOKEN)
@@ -84,11 +85,12 @@ function codexMessage(line) {
   return '';
 }
 
-export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, stdoutFormat, pollMs = 2500, graceMs = 1500 }) {
+export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, onSpawn, stdoutFormat, pollMs = 2500, graceMs = 1500 }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
     });
+    if (onSpawn) child.once('spawn', () => onSpawn(child.pid));
     let stopping = '';
     let checking = false;
     let failures = 0;

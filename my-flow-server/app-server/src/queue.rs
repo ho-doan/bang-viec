@@ -1,6 +1,7 @@
 mod checkpoint;
 mod ingest;
 pub(crate) use checkpoint::QueueStore;
+pub(crate) use checkpoint::portable_checkpoint;
 mod sync;
 
 use std::collections::BTreeMap;

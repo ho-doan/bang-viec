@@ -1,3 +1,7 @@
+use std::fs::OpenOptions;
+use std::io;
+use std::path::Path;
+use std::sync::Mutex;
 use std::time::Instant;
 
 use axum::extract::Request;
@@ -8,22 +12,30 @@ use tracing::Level;
 use tracing::debug;
 use tracing::error;
 use tracing::warn;
+use tracing_subscriber::fmt::writer::MakeWriterExt;
 
 use crate::wire::new_id;
 
-pub(crate) fn init(level: &str) {
+pub(crate) fn init(level: &str, trace_path: &Path) -> io::Result<()> {
     let level = match level.trim().to_ascii_lowercase().as_str() {
         "debug" => Level::DEBUG,
         "warn" => Level::WARN,
         "error" => Level::ERROR,
         _ => Level::INFO,
     };
+    let trace = OpenOptions::new()
+        .create(true)
+        .append(true)
+        .open(trace_path)?;
+    let workflow_trace =
+        Mutex::new(trace).with_filter(|metadata| metadata.target() == "bangviec.workflow");
     tracing_subscriber::fmt()
         .with_max_level(level)
         .json()
         .flatten_event(true)
-        .with_writer(std::io::stderr)
+        .with_writer(std::io::stderr.and(workflow_trace))
         .init();
+    Ok(())
 }
 
 pub(crate) async fn trace_request(request: Request, next: Next) -> Response {

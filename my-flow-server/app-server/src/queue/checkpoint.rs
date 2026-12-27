@@ -187,6 +187,36 @@ fn reconcile(queue: &mut Queue, memory: &MemoryStore) {
     }
 }
 
+pub(crate) fn portable_checkpoint(
+    value: serde_json::Value,
+    memory_file: &Path,
+) -> io::Result<serde_json::Value> {
+    let mut data: Checkpoint = serde_json::from_value(value).map_err(io::Error::other)?;
+    if data.version != FORMAT {
+        return Err(io::Error::other("Unsupported queue backup version"));
+    }
+    data.project_id = project_document::path_and_id(memory_file, "queue").1;
+    data.queue.agent_current_task.clear();
+    data.queue.agent_status.clear();
+    data.requests.clear();
+    data.recent_claims.clear();
+    for task in &mut data.queue.tasks {
+        if task.status == TaskStatus::Running {
+            task.status = TaskStatus::Failed;
+            let message =
+                "Lượt cũ đã dừng khi chuyển dữ liệu sang máy khác. Thử lại để giao một lượt mới.";
+            task.summary = Some(message.into());
+            task.last_log = Some(message.into());
+            task.finished_at = Some(crate::wire::now());
+            task.current_step_id = None;
+        }
+        task.recovery_pending = false;
+    }
+    let value = serde_json::to_value(data).map_err(io::Error::other)?;
+    restore(serde_json::from_value(value.clone()).map_err(io::Error::other)?)?;
+    Ok(value)
+}
+
 fn restore(checkpoint: Checkpoint) -> io::Result<Queue> {
     let saved = checkpoint.queue;
     let mut queue = Queue {

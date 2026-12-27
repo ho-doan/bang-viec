@@ -249,7 +249,17 @@ pub(crate) async fn progress(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    update_queue(state, move |_state, queue| {
+    let cli_event = match body["cliEvent"].as_str() {
+        Some("started") => Some("workflow.cli.started"),
+        Some("exited") => Some("workflow.cli.exited"),
+        _ => None,
+    };
+    let reports_live_step = body["currentStepId"].as_str().is_some();
+    let pid = body["pid"]
+        .as_u64()
+        .filter(|pid| *pid > 0 && u32::try_from(*pid).is_ok());
+    let exit_code = body["exitCode"].as_i64();
+    let result = update_queue(state, move |_state, queue| {
         let (Some(card_id), Some(agent_id), Some(message)) = (
             text(&body["cardId"]),
             text(&body["agentId"]),
@@ -268,14 +278,37 @@ pub(crate) async fn progress(
             .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ đang chạy cho agent này"))?;
         Ok(Json(json!({ "task": task })))
     })
-    .await
+    .await?;
+    let task = &result.0["task"];
+    let card = task["cardId"].as_str().unwrap_or_default();
+    let run = task["runId"].as_str().unwrap_or_default();
+    let agent = task["assignedAgentId"].as_str().unwrap_or_default();
+    if let (Some(event), Some(pid)) = (cli_event, pid) {
+        tracing::info!(target: "bangviec.workflow",
+            event,
+            card_id = card,
+            run_id = run,
+            agent_id = agent,
+            pid,
+            exit_code
+        );
+    } else if reports_live_step && let Some(step) = task["currentStepId"].as_str() {
+        tracing::info!(target: "bangviec.workflow",
+            event = "workflow.current_step",
+            card_id = card,
+            run_id = run,
+            agent_id = agent,
+            step_id = step
+        );
+    }
+    Ok(result)
 }
 
 pub(crate) async fn complete(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    update_queue(state, move |state, queue| {
+    let result = update_queue(state, move |state, queue| {
         let (Some(card_id), Some(agent_id)) = (text(&body["cardId"]), text(&body["agentId"]))
         else {
             return Err(ApiError::bad_request("Thiếu cardId hoặc agentId"));
@@ -332,7 +365,35 @@ pub(crate) async fn complete(
             json!({ "task": task, "memory": memory, "requeued": true }),
         ))
     })
-    .await
+    .await?;
+    let task = &result.0["task"];
+    let id = task["runId"].as_str().unwrap_or_default();
+    let steps: &[Value] = task["steps"]
+        .as_array()
+        .map(Vec::as_slice)
+        .unwrap_or_default();
+    let reported = steps
+        .iter()
+        .filter(|step| step["runId"].as_str() == Some(id))
+        .count();
+    let resolved = steps
+        .iter()
+        .filter(|step| {
+            step["runId"].as_str() == Some(id)
+                && matches!(step["status"].as_str(), Some("done" | "skipped"))
+        })
+        .count();
+    tracing::info!(target: "bangviec.workflow",
+        event = "workflow.run.completed",
+        run_id = id,
+        card_id = task["cardId"].as_str().unwrap_or_default(),
+        agent_id = task["assignedAgentId"].as_str().unwrap_or_default(),
+        status = task["status"].as_str().unwrap_or_default(),
+        expected_steps = steps.len(),
+        reported_steps = reported,
+        resolved_steps = resolved
+    );
+    Ok(result)
 }
 
 pub(crate) async fn stop_poll(
@@ -461,7 +522,14 @@ pub(crate) async fn decision(
 }
 
 pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): BridgeJson) -> ApiResult {
-    update_queue(state, move |state, queue| {
+    let source = match body["source"].as_str() {
+        Some("live") => "live",
+        Some("final") => "final",
+        Some("preflight") => "preflight",
+        Some("memory_review") => "memory_review",
+        _ => "api",
+    };
+    let result = update_queue(state, move |state, queue| {
         let step_id = body["stepId"].as_str().map(str::trim);
         let step_index = number(&body["stepIndex"]);
         let missing = || ApiError::bad_request("Thiếu cardId, agentId hoặc stepId/stepIndex.");
@@ -503,7 +571,18 @@ pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): Bridge
             .ok_or_else(|| ApiError::not_found("Không tìm thấy lượt chạy đang hoạt động"))?;
         Ok(Json(json!({ "ok": true, "event": event })))
     })
-    .await
+    .await?;
+    let event = &result.0["event"];
+    tracing::info!(target: "bangviec.workflow",
+        event = "workflow.step.accepted",
+        source,
+        card_id = event["cardId"].as_str().unwrap_or_default(),
+        run_id = event["runId"].as_str().unwrap_or_default(),
+        agent_id = event["agentId"].as_str().unwrap_or_default(),
+        step_id = event["stepId"].as_str().unwrap_or_default(),
+        status = event["stepStatus"].as_str().unwrap_or_default()
+    );
+    Ok(result)
 }
 
 fn revision(value: &str) -> f64 {

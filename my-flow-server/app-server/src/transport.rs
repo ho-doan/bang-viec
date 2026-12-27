@@ -114,6 +114,14 @@ pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
         Some(config.project_root.clone()),
     );
     let dist = &config.dist_dir;
+    #[cfg(feature = "embedded-web")]
+    let app = if !dist.is_dir() {
+        api.fallback(crate::embedded_web::asset)
+    } else {
+        api.route_service("/about", ServeFile::new(dist.join("about/index.html")))
+            .fallback_service(ServeDir::new(dist))
+    };
+    #[cfg(not(feature = "embedded-web"))]
     let app = api
         .route_service("/about", ServeFile::new(dist.join("about/index.html")))
         .fallback_service(ServeDir::new(dist));

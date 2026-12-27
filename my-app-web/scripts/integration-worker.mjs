@@ -160,6 +160,15 @@ test('Perplexity reviews the active task once and records its sources before the
   const { memories: [note] } = await f.api(`memory?taskId=local&runId=${task.runId}`);
   assert.match(note.handoff, /preflight-fixture/);
   assert.match(note.handoff, /https:\/\/example.test\/source/);
+  await until(() => f.serverLogs().includes('workflow.run.completed'), 'Server did not trace completion');
+  const trace = f.serverLogs().split('\n').flatMap((line) => {
+    try { return [JSON.parse(line)]; } catch { return []; }
+  }).filter((event) => event.run_id === task.runId);
+  const started = trace.findIndex((event) => event.event === 'workflow.cli.started' && event.pid > 0);
+  const exited = trace.findIndex((event) => event.event === 'workflow.cli.exited' && event.exit_code === 0);
+  const finalStep = trace.findIndex((event) => event.event === 'workflow.step.accepted' && event.step_id === 'check' && event.source === 'final');
+  assert(started >= 0 && exited > started && finalStep > exited);
+  assert.equal(trace.find((event) => event.event === 'workflow.run.completed')?.reported_steps, 2);
   await stop(worker);
 });
 
@@ -454,6 +463,9 @@ for (const [title, overrides, expected, invoked] of [
     const task = await f.snapshot();
     assert.match(task.summary, expected);
     assert.equal(existsSync(f.launched), invoked);
+    if (title === 'empty') {
+      assert.match(f.serverLogs(), /"event":"workflow.run.completed"[^\n]*"expected_steps":1,"reported_steps":0/);
+    }
     const note = (await f.api('memory?taskId=local')).memories[0];
     assert.equal(note.runId, task.runId);
     assert.equal(note.runStatus, 'failed');

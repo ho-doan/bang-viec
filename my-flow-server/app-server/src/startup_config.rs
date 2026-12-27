@@ -20,11 +20,20 @@ pub(crate) struct StartupConfig {
 impl StartupConfig {
     pub(crate) fn load() -> io::Result<Self> {
         let cwd = env::current_dir()?;
-        let web_dir = ["my-app-web", "../my-app-web"]
-            .into_iter()
-            .map(|path| cwd.join(path))
-            .find(|path| path.join("package.json").is_file())
-            .unwrap_or(cwd);
+        let installed_web = env::current_exe()
+            .ok()
+            .and_then(|bin| bin.canonicalize().ok())
+            .and_then(|bin| bin.parent().map(|dir| dir.join("runtime/my-app-web")))
+            .filter(|dir| dir.join("scripts/agent-worker.mjs").is_file());
+        let installed = installed_web.is_some();
+        let web_dir = installed_web
+            .or_else(|| {
+                ["my-app-web", "../my-app-web"]
+                    .into_iter()
+                    .map(|path| cwd.join(path))
+                    .find(|path| path.join("package.json").is_file())
+            })
+            .unwrap_or_else(|| cwd.clone());
         let env_file = web_dir.join(".env");
         let file_vars = if env_file.is_file() {
             dotenvy::from_path_iter(&env_file)
@@ -50,12 +59,14 @@ impl StartupConfig {
                 "Use a loopback HOST or configure AGENT_BRIDGE_TOKEN for network access",
             ));
         }
+        let requested_root = setting("BANGVIEC_PROJECT_ROOT")
+            .filter(|v| !v.is_empty())
+            .map(PathBuf::from);
         let project_root = project_storage::project_directory(
             &web_dir,
-            setting("BANGVIEC_PROJECT_ROOT")
-                .filter(|v| !v.is_empty())
-                .map(PathBuf::from)
-                .as_deref(),
+            requested_root
+                .as_deref()
+                .or_else(|| installed.then_some(cwd.as_path())),
         )?;
         Ok(Self {
             host,
@@ -79,7 +90,7 @@ impl StartupConfig {
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),
             agent_worker: env::args_os()
-                .any(|arg| arg == "--manage-workers")
+                .any(|arg| arg == "--manage-workers" || arg == "run")
                 .then(|| web_dir.join("scripts/agent-worker.mjs")),
             notify_dev_ready: env::var_os("BANGVIEC_DEV_READY").is_some(),
             log_level: setting("LOG_LEVEL").unwrap_or_default(),

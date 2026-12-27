@@ -60,6 +60,13 @@
         "stage": "ship",
         "tool": "git / gh pr / BảngViệc",
         "doneGate": "Ghi mốc phiên bản, bước đã thực hiện, bằng chứng, việc cần kiểm lại ở phiên sau. Chỉ tạo PR khi được phép."
+      },
+      {
+        "id": "gemini_memory_review",
+        "title": "Đọc lại Bộ nhớ bàn giao",
+        "stage": "ship",
+        "tool": "Gemini",
+        "doneGate": "Ghi những gì người đọc hiểu được, bằng chứng còn thiếu và điểm phải đoán từ bản bàn giao."
       }
     ]
   },
@@ -117,6 +124,13 @@
         "stage": "ship",
         "tool": "git / gh pr / BảngViệc",
         "doneGate": "Ghi nguyên nhân, diff, commit nếu có, kết quả trước và sau, rủi ro còn lại và cách kiểm lại. Chỉ tạo PR khi được phép."
+      },
+      {
+        "id": "gemini_memory_review",
+        "title": "Đọc lại Bộ nhớ bàn giao",
+        "stage": "ship",
+        "tool": "Gemini",
+        "doneGate": "Ghi những gì người đọc hiểu được, bằng chứng còn thiếu và điểm phải đoán từ bản bàn giao."
       }
     ]
   },
@@ -353,6 +367,13 @@
         "stage": "ship",
         "tool": "API memory / smoke test",
         "doneGate": "Kiểm tra phiên đang chạy trước khi chuyển; đối chiếu số bản ghi cũ và lưu bản tóm tắt qua API."
+      },
+      {
+        "id": "gemini_memory_review",
+        "title": "Đọc lại Bộ nhớ bàn giao",
+        "stage": "ship",
+        "tool": "Gemini",
+        "doneGate": "Ghi những gì người đọc hiểu được, bằng chứng còn thiếu và điểm phải đoán từ bản bàn giao."
       }
     ]
   },
