@@ -35,8 +35,11 @@ if (!args.includes('--version')) {
 
     const completed = Promise.withResolvers();
     const profile = { id, preferredLabels: ['Kiểm thử'], complexityLevels: ['simple'], model: 'gpt-6-luna' };
+    const workflowId = signal ? 'wf_bugfix' : { codex: 'wf_code_review', kiro: 'wf_spike', cursor: 'wf_feature' }[id];
     let reads = 0;
     let claimed = false;
+    let claims = 0;
+    const deliveries = [];
     const server = createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -45,21 +48,42 @@ if (!args.includes('--version')) {
       switch (request.url) {
         case '/api/agents':
           reads += 1;
-          result = { settings: { agents: [{ ...profile, paused: id === 'cursor' && reads === 1 }] } };
+          result = { settings: { autoDispatch: !(id === 'kiro' && reads === 1), agents: [{ ...profile, paused: id === 'cursor' && reads === 1 }] } };
+          break;
+        case '/api/memory?taskId=demo&limit=1':
+          result = { memories: [{ taskId: 'demo', title: 'Previous', runId: 'first', deviations: [
+            { id: 'forgot-proof', kind: 'workflow', observed: 'Missing check', prevention: 'Compare the run IDs' },
+          ] }] };
+          break;
+        case '/api/memory?unresolvedOnly=true&limit=3':
+          result = { memories: [{ taskId: 'other', title: 'Other task', deviations: [
+            { id: 'other-incident', kind: 'coordination', observed: 'Wrong branch', prevention: 'Validate branch' },
+          ] }] };
           break;
         case '/api/queue/claim':
+          claims++;
           if (!claimed) {
             claimed = true;
             try {
+              if (id === 'kiro') assert(reads > 1, 'worker must not claim when autoDispatch is off');
               if (id === 'cursor') assert(reads > 1, 'worker must not claim while paused');
-              assert.deepEqual(body, { agentId: id, preferredLabels: ['Kiểm thử'], preferredComplexities: ['simple'] });
+              assert.ok(body.requestId);
+              assert.deepEqual(body, { agentId: id, newOnly: true, requestId: body.requestId, preferredLabels: ['Kiểm thử'], preferredComplexities: ['simple'] });
             } catch (error) {
               completed.reject(error);
             }
-            result = { task: { cardId: 'demo', runId: 'run-test', title: 'Kiểm tra adapter CLI' } };
+            result = { task: { cardId: 'demo', runId: 'run-test', title: 'Kiểm tra adapter CLI',
+              workflowId, taskBranch: 'feature/example', permissions: { autoEdit: false, autoRunTest: false }, steps: [{ id: 'check', title: 'Test', stage: 'check' }] } };
           }
           break;
         case '/api/queue/complete':
+          deliveries.push(body);
+          if (id === 'codex' && deliveries.length <= 3) {
+            response.writeHead(503);
+            response.end('{}');
+            return;
+          }
+          result = { task: { cardId: body.cardId, runId: body.runId, status: signal ? 'failed' : 'review' }, memory: { taskId: body.cardId, runId: body.runId } };
           completed.resolve(body);
           break;
       }
@@ -90,9 +114,28 @@ if (!args.includes('--version')) {
         runId: 'run-test',
         agentId: id,
       });
+      const prompt = args.at(-1);
+      for (const field of ['sửa code', 'chạy lint/test/build', '/api/queue/decision', 'handoff']) {
+        assert(prompt.includes(field), 'Missing permission or handoff ' + field);
+      }
+      if (workflowId === 'wf_code_review') {
+        assert.match(prompt, /Chỉ đọc/);
+        assert.match(prompt, /yêu cầu.*quy ước/);
+        assert.doesNotMatch(prompt, /tự tạo nhánh|MỖI TASK MỘT NHÁNH/);
+      }
+      if (workflowId === 'wf_spike') assert.match(prompt, /giả thuyết.*chưa đủ dữ kiện/);
+      if (workflowId === 'wf_bugfix') assert.match(prompt, /tái hiện.*trước sửa.*sau sửa/i);
+      if (workflowId === 'wf_feature') assert.match(prompt, /từng tiêu chí/);
       assert.equal(outcome.outcome, signal ? 'failed' : 'done');
       if (signal) assert.match(outcome.summary, new RegExp(signal));
       assert.equal(outcome.runId, 'run-test');
+      assert.equal(outcome.evidence, undefined, 'stdout is not a test log');
+      assert.equal(claims, 1);
+      assert.equal(deliveries.length, id === 'codex' ? 4 : 1);
+      assert.deepEqual(deliveries.at(-1), deliveries[0]);
+      for (const field of ['workSummary', 'mermaidBefore', 'mermaidAfter', 'commit', 'diff', 'deviations', 'Compare the run IDs', 'Validate branch', 'status running']) {
+        assert(args.at(-1).includes(field), 'Missing ' + field);
+      }
     } finally {
       clearTimeout(timer);
       worker.kill();
