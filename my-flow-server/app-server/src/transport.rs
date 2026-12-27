@@ -178,7 +178,7 @@ fn api_and_state(
         "/api/runtime",
         get(crate::request_processors::runtime::read),
     );
-    let methods: [(&str, MethodRouter<AppState>); 12] = [
+    let methods: [(&str, MethodRouter<AppState>); 13] = [
         ("/api/overview", get(overview::read)),
         ("/api/queue", get(queue::snapshot)),
         ("/api/queue/claim", post(queue::claim)),
@@ -186,6 +186,10 @@ fn api_and_state(
         ("/api/queue/complete", post(queue::complete)),
         ("/api/queue/decision", post(queue::decision)),
         ("/api/queue/ingest", post(queue::ingest)),
+        (
+            "/api/queue/merge",
+            post(crate::request_processors::merge::reviewed),
+        ),
         ("/api/queue/progress", post(queue::progress)),
         ("/api/queue/step", post(queue::step)),
         ("/api/queue/stop", get(queue::stop_poll).post(queue::stop)),

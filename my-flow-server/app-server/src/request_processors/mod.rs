@@ -1,6 +1,7 @@
 pub(crate) mod agents;
 pub(crate) mod checkouts;
 pub(crate) mod memory;
+pub(crate) mod merge;
 pub(crate) mod overview;
 pub(crate) mod queue;
 pub(crate) mod research;

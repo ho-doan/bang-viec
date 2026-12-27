@@ -27,15 +27,18 @@ struct RunReceipt {
     project_root: Option<PathBuf>,
     branch: String,
     start: String,
+    base: Option<String>,
 }
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-struct RunCheckout {
+pub(crate) struct RunCheckout {
     run_id: String,
-    path: String,
-    branch: String,
-    start_commit: String,
+    pub(crate) path: String,
+    pub(crate) branch: String,
+    pub(crate) start_commit: String,
+    #[serde(skip)]
+    pub(crate) base_commit: Option<String>,
 }
 
 pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuery) -> ApiResult {
@@ -57,7 +60,11 @@ pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuer
     Ok(Json(json!({ "checkouts": checkouts })))
 }
 
-fn lookup(state: &AppState, card_id: &str, run_id: &str) -> io::Result<Vec<RunCheckout>> {
+pub(super) fn lookup(
+    state: &AppState,
+    card_id: &str,
+    run_id: &str,
+) -> io::Result<Vec<RunCheckout>> {
     let Some(project) = state.project_root() else {
         return Ok(Vec::new());
     };
@@ -168,6 +175,7 @@ fn find_checkouts(
                 run_id: receipt.run_id,
                 branch: receipt.branch,
                 start_commit: receipt.start,
+                base_commit: receipt.base,
             },
         ));
     }

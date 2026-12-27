@@ -9,6 +9,7 @@ interface CalendarViewProps {
   visibleCardIds: Set<string>;
   onOpenCard: (cardId: string) => void;
   onAddCardWithDate: (dueDate: string) => void;
+  onSetCompletedCardsDueDate: (cardIds: string[], dueDate: string) => void;
 }
 
 const WEEKDAYS = ['T2', 'T3', 'T4', 'T5', 'T6', 'T7', 'CN'];
@@ -18,7 +19,10 @@ export function CalendarView({
   visibleCardIds,
   onOpenCard,
   onAddCardWithDate,
+  onSetCompletedCardsDueDate,
 }: CalendarViewProps) {
+  const [bulkDialogOpen, setBulkDialogOpen] = useState(false);
+  const [bulkDueDate, setBulkDueDate] = useState(() => toISODate(new Date()));
   const [cursor, setCursor] = useState(() => {
     const d = new Date();
     return new Date(d.getFullYear(), d.getMonth(), 1);
@@ -43,6 +47,10 @@ export function CalendarView({
         (c) => visibleCardIds.has(c.id) && !c.dueDate
       ),
     [board.cards, visibleCardIds]
+  );
+  const eligibleUnscheduledCards = useMemo(
+    () => unscheduledCards.filter((card) => card.completed),
+    [unscheduledCards]
   );
 
   const cells = useMemo(() => {
@@ -107,8 +115,17 @@ export function CalendarView({
             </div>
           </div>
           {unscheduledCards.length > 0 && (
-            <div className="text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums">
-              {unscheduledCards.length} công việc chưa đặt hạn
+            <div className="flex flex-wrap items-center gap-3 text-[12.5px] text-slate-500 dark:text-slate-400 tabular-nums">
+              <span>{unscheduledCards.length} công việc chưa đặt hạn</span>
+              {eligibleUnscheduledCards.length > 0 && (
+                <button
+                  type="button"
+                  onClick={() => setBulkDialogOpen(true)}
+                  className="px-3 py-1.5 rounded-md border border-[#2557D6]/30 bg-[#2557D6]/5 text-[#2557D6] dark:text-blue-300 hover:bg-[#2557D6]/10 font-medium"
+                >
+                  Đặt hạn hàng loạt
+                </button>
+              )}
             </div>
           )}
         </div>
@@ -188,6 +205,55 @@ export function CalendarView({
             })}
           </div>
         </div>
+        {bulkDialogOpen && eligibleUnscheduledCards.length > 0 && (
+          <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/40 p-4">
+            <section
+              role="dialog"
+              aria-modal="true"
+              aria-labelledby="calendar-bulk-due-date-title"
+              className="w-full max-w-md rounded-xl border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#131A29] p-5 shadow-xl space-y-4"
+            >
+              <div className="space-y-1">
+                <h3 id="calendar-bulk-due-date-title" className="text-base font-semibold text-slate-900 dark:text-white">
+                  Đặt hạn hàng loạt
+                </h3>
+                <p className="text-sm text-slate-600 dark:text-slate-300">
+                  Sẽ cập nhật {eligibleUnscheduledCards.length} công việc đã hoàn thành chưa có hạn trong bảng này.
+                </p>
+              </div>
+              <label className="block space-y-1.5 text-sm font-medium text-slate-700 dark:text-slate-200">
+                Ngày hạn
+                <input
+                  autoFocus
+                  type="date"
+                  value={bulkDueDate}
+                  onChange={(event) => setBulkDueDate(event.target.value)}
+                  className="w-full rounded-md border border-slate-300 dark:border-slate-600 bg-white dark:bg-slate-900 px-3 py-2"
+                />
+              </label>
+              <div className="flex justify-end gap-2">
+                <button
+                  type="button"
+                  onClick={() => setBulkDialogOpen(false)}
+                  className="px-3 py-2 rounded-md border border-slate-300 dark:border-slate-600 text-slate-700 dark:text-slate-200"
+                >
+                  Hủy
+                </button>
+                <button
+                  type="button"
+                  disabled={!/^\d{4}-\d{2}-\d{2}$/.test(bulkDueDate)}
+                  onClick={() => {
+                    onSetCompletedCardsDueDate(eligibleUnscheduledCards.map((card) => card.id), bulkDueDate);
+                    setBulkDialogOpen(false);
+                  }}
+                  className="px-3 py-2 rounded-md bg-[#2557D6] text-white disabled:opacity-50"
+                >
+                  Áp dụng
+                </button>
+              </div>
+            </section>
+          </div>
+        )}
       </div>
     </div>
   );

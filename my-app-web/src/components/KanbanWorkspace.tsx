@@ -15,7 +15,7 @@ import { pickBestAgentByComplexity } from '@/lib/complexity';
 import { createMemoryFromCard, readTaskMemory } from '@/lib/memory';
 import { createAssignmentMonitor } from '@/lib/assignmentMonitor';
 import { eventsForBoard } from '@/lib/bridgeEvents';
-import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep } from '@/lib/workflowReview';
+import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep, shouldMergeOnApproval } from '@/lib/workflowReview';
 import { createClientTraceId, traceClient } from '@/lib/debugLog';
 import type { ParsedJiraTicket } from '@/lib/jiraParser';
 import {
@@ -57,6 +57,7 @@ import {
   removeChecklistItem,
   renameColumn,
   selectBoard,
+  setCompletedCardsDueDate,
   sortColumn,
   toggleCardComplete,
   toggleChecklistItem,
@@ -1359,6 +1360,25 @@ function KanbanWorkspaceInner() {
     if (!board || !card) return;
     const memory = await persistMemoryToServer(card, 'approve');
     if (!memory) return;
+    if (card.currentRunId && shouldMergeOnApproval(card, memory.evidence?.commit)) {
+      try {
+        const response = await fetch('/api/queue/merge', {
+          method: 'POST',
+          headers: { 'Content-Type': 'application/json' },
+          body: JSON.stringify({ cardId, runId: card.currentRunId }),
+        });
+        const result = await response.json();
+        if (!response.ok) throw new Error(result.error || `Merge lỗi HTTP ${response.status}.`);
+        if (!result.mergeCommit || !result.destination) throw new Error('Máy chủ chưa xác nhận merge.');
+        await dispatch(refreshWorkspace());
+        showToast(`Đã merge ${result.mergeCommit} vào ${result.destination}.`);
+      } catch (error) {
+        const text = error instanceof Error ? error.message : 'Chưa xác nhận được kết quả merge.';
+        dispatch(addCardAgentLog({ cardId, runId: card.currentRunId, status: 'review', text }));
+        showToast(text);
+      }
+      return;
+    }
     if (doneCol && card.columnId !== doneCol.id) {
       dispatch(
         moveCard({
@@ -1643,6 +1663,9 @@ function KanbanWorkspaceInner() {
             visibleCardIds={visibleCardIds}
             onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
             onAddCardWithDate={(iso) => handleOpenNewCardModal(iso)}
+            onSetCompletedCardsDueDate={(cardIds, dueDate) =>
+              dispatch(setCompletedCardsDueDate({ boardId: activeBoard.id, cardIds, dueDate }))
+            }
           />
         )}
 

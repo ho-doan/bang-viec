@@ -20,7 +20,7 @@ import type {
   TaskGuardrails,
   TaskPermissions,
 } from '@/types/kanban';
-import { cardAgentStatusMeta, isManualAssignment } from '@/lib/workflowReview';
+import { cardAgentStatusMeta, isManualAssignment, shouldMergeOnApproval } from '@/lib/workflowReview';
 import { checkoutFromHandoff, RunCheckouts } from '@/components/shared/RunCheckouts';
 import { getAgentMatchScore, getRecommendedAgents } from '@/lib/complexity';
 import {
@@ -308,7 +308,7 @@ export function CardAgentSection({
               className="inline-flex items-center gap-1.5 px-3 py-1.5 rounded-md text-[12px] font-medium bg-emerald-600 text-white hover:bg-emerald-700"
             >
               <CheckCircle2 className="w-3.5 h-3.5" />
-              <span>Duyệt hoàn tất</span>
+              <span>{shouldMergeOnApproval(card, evidence?.commit) ? 'Duyệt và merge' : 'Duyệt hoàn tất'}</span>
             </button>
             <button
               type="button"

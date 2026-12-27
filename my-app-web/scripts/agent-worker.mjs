@@ -287,6 +287,23 @@ function failedRun(summary, handoff, code = 1) {
 
 async function runCli(task, factory, model, root, matched) {
   let handoff = 'Chưa chạy CLI. Đối chiếu cấu hình project và hàng đợi.';
+  let checkout;
+  let readOnly;
+  const evidenceFromCheckout = () => {
+    if (!checkout) return {};
+    const actual = inspectCheckout(checkout, readOnly);
+    const evidence = {};
+    if (actual.commit) evidence.commit = actual.commit;
+    if (actual.diffSummary) evidence.diffSummary = actual.diffSummary;
+    return Object.keys(evidence).length ? { evidence } : {};
+  };
+  const failure = (summary, code) => {
+    try {
+      return { ...failedRun(summary, handoff, code), branch: checkout?.branch, ...evidenceFromCheckout() };
+    } catch (error) {
+      return { ...failedRun(`${summary} ${error.message}`, handoff, code), branch: checkout?.branch };
+    }
+  };
   const poll = () => closing || checkShouldStop(task.cardId, task.runId);
   try {
     if (!matched) throw new Error('Máy chủ chưa xác nhận thư mục project. Cần cập nhật máy chủ và worker đồng bộ.');
@@ -297,8 +314,8 @@ async function runCli(task, factory, model, root, matched) {
     if (closing || await poll() !== false) throw new Error('Không xác nhận được quyền tiếp tục lượt này.');
     const memories = await fetchRelevantMemories(task);
     const noShell = task.permissions?.autoRunTest === false;
-    const readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
-    const checkout = prepareCheckout(root, task);
+    readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
+    checkout = prepareCheckout(root, task);
     handoff = `Bản sao ${checkout.cwd}\nNhánh ${checkout.branch} · Gốc ${checkout.base} · Bắt đầu ${checkout.start}`;
     logWorker('info', 'checkout.prepared', { ...identity(task), ...checkout, readOnly });
     const prompt = buildPrompt(task, memories, checkout, readOnly);
@@ -323,21 +340,18 @@ async function runCli(task, factory, model, root, matched) {
       heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
     });
     await live.finish();
-    if (cli.exitCode) return { ...failedRun(cli.summary, handoff, cli.exitCode), branch: checkout.branch };
-    const actual = inspectCheckout(checkout, readOnly);
+    if (cli.exitCode) return failure(cli.summary, cli.exitCode);
+    const observed = evidenceFromCheckout();
     const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, task);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
     await publishReport(task, { ...report, steps: live.remaining(report) });
-    const evidence = {};
-    if (actual.commit) evidence.commit = actual.commit;
-    if (actual.diffSummary) evidence.diffSummary = actual.diffSummary;
     return {
       summary: report.summary, exitCode: report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
       memory: { ...report.memory, handoff: [handoff, report.memory.handoff].filter(Boolean).join('\n').slice(0, 16_000) },
-      ...(Object.keys(evidence).length ? { evidence } : {}),
+      ...observed,
     };
   } catch (error) {
-    return failedRun(error.message || 'Không xác nhận được kết quả CLI.', handoff);
+    return failure(error.message || 'Không xác nhận được kết quả CLI.');
   }
 }
 
