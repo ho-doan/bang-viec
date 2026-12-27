@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::io;
 use std::path::Path;
 use std::path::PathBuf;
@@ -28,8 +29,15 @@ const MAX_OUTPUT_BYTES: usize = 128 * 1024;
 pub(crate) struct Research {
     worker: PathBuf,
     profile: PathBuf,
-    current: Mutex<Option<ReviewJob>>,
+    jobs: Mutex<ResearchJobs>,
     realtime: Realtime,
+}
+
+#[derive(Default)]
+struct ResearchJobs {
+    running: bool,
+    manual: Option<ReviewJob>,
+    preflights: VecDeque<(String, ReviewJob)>,
 }
 
 impl Research {
@@ -37,15 +45,16 @@ impl Research {
         Self {
             worker,
             profile,
-            current: Mutex::new(None),
+            jobs: Mutex::new(ResearchJobs::default()),
             realtime,
         }
     }
 
     pub(crate) fn current(&self) -> Option<ReviewJob> {
-        self.current
+        self.jobs
             .lock()
             .unwrap_or_else(|error| error.into_inner())
+            .manual
             .clone()
     }
 
@@ -53,14 +62,34 @@ impl Research {
         self: &std::sync::Arc<Self>,
         request: Option<ReviewRequest>,
     ) -> Option<ReviewJob> {
-        let mut current = self
-            .current
-            .lock()
-            .unwrap_or_else(|error| error.into_inner());
-        if matches!(
-            current.as_ref().map(|job| &job.state),
-            Some(ReviewState::Running | ReviewState::SigningIn)
-        ) {
+        self.start_job(None, request)
+    }
+
+    pub(crate) fn preflight(
+        self: &std::sync::Arc<Self>,
+        run_id: String,
+        question: String,
+    ) -> Option<ReviewJob> {
+        self.start_job(
+            Some(run_id),
+            Some(ReviewRequest {
+                question: Some(question),
+            }),
+        )
+    }
+
+    fn start_job(
+        self: &std::sync::Arc<Self>,
+        run_id: Option<String>,
+        request: Option<ReviewRequest>,
+    ) -> Option<ReviewJob> {
+        let mut jobs = self.jobs.lock().unwrap_or_else(|error| error.into_inner());
+        if let Some(run_id) = &run_id
+            && let Some((_, existing)) = jobs.preflights.iter().find(|(key, _)| key == run_id)
+        {
+            return Some(existing.clone());
+        }
+        if jobs.running {
             return None;
         }
         let signing_in = request.is_none();
@@ -72,9 +101,19 @@ impl Research {
                 ReviewState::Running
             },
         };
-        *current = Some(job.clone());
-        drop(current);
-        self.realtime.publish(Resource::Research);
+        jobs.running = true;
+        if let Some(run_id) = &run_id {
+            if jobs.preflights.len() == 32 {
+                jobs.preflights.pop_front();
+            }
+            jobs.preflights.push_back((run_id.clone(), job.clone()));
+        } else {
+            jobs.manual = Some(job.clone());
+        }
+        drop(jobs);
+        if run_id.is_none() {
+            self.realtime.publish(Resource::Research);
+        }
         let research = self.clone();
         let id = job.id.clone();
         tokio::spawn(async move {
@@ -97,11 +136,23 @@ impl Research {
                 Err(_) if signing_in => failed(ReviewErrorCode::LoginTimedOut),
                 Err(_) => failed(ReviewErrorCode::TimedOut),
             };
-            *research
-                .current
+            let mut jobs = research
+                .jobs
                 .lock()
-                .unwrap_or_else(|error| error.into_inner()) = Some(ReviewJob { id, state });
-            research.realtime.publish(Resource::Research);
+                .unwrap_or_else(|error| error.into_inner());
+            let finished = ReviewJob { id, state };
+            if let Some(run_id) = &run_id {
+                if let Some((_, job)) = jobs.preflights.iter_mut().find(|(key, _)| key == run_id) {
+                    *job = finished;
+                }
+            } else {
+                jobs.manual = Some(finished);
+            }
+            jobs.running = false;
+            drop(jobs);
+            if run_id.is_none() {
+                research.realtime.publish(Resource::Research);
+            }
         });
         Some(job)
     }

@@ -168,6 +168,8 @@ Mở web qua `http://localhost:3000` và vào **Agent CLI**. Lần đầu, chọ
 
 Tính năng cần Google Chrome trên máy chạy Axum. Chrome lưu phiên trong `perplexity-chrome`, nằm cạnh file Bộ nhớ của project. Các lượt sau dùng lại hồ sơ này ở chế độ nền, kể cả sau khi khởi động lại BảngViệc. Khi phiên hết hạn, nút **Đăng nhập Perplexity** mở lại hồ sơ. Đóng cửa sổ đăng nhập để hủy, hoặc mở lại nếu hết thời gian chờ.
 
+Các mẫu Tính năng, Sửa lỗi, Điều tra Web ↔ API, Refactor, Spike và Rà soát kiểm thử có bước đầu **Rà soát yêu cầu, mục tiêu và hướng tiếp cận**. Khi nhận thẻ có bước này, BảngViệc gửi tiêu đề, mô tả và tiêu chí của thẻ tới Perplexity để rà câu hỏi còn thiếu, giả định, hướng xử lý và cách kiểm chứng. Worker nhận kết quả trước khi sửa mã. Bước và Bộ nhớ của đúng lượt lưu kết luận cùng nguồn. Khi Perplexity hết phiên hoặc quá thời gian chờ, thẻ ghi lỗi trên bước này để điều phối xử lý và thử lại. Áp dụng lại mẫu quy trình đã cập nhật cho thẻ đang lưu bộ bước cũ nếu cần chạy bước mới.
+
 Kiểm thử server từ thư mục `my-app-web`:
 
 ```bash

@@ -6,6 +6,13 @@
     "accentColor": "#2557D6",
     "steps": [
       {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
+      {
         "id": "st_feat_1",
         "title": "Đối chiếu mục tiêu và tiêu chí trên thẻ",
         "stage": "prep",
@@ -63,6 +70,13 @@
     "accentColor": "#DC2626",
     "steps": [
       {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
+      {
         "id": "st_bug_1",
         "title": "Tái hiện lỗi bằng một phép thử lặp lại được",
         "stage": "prep",
@@ -112,6 +126,13 @@
     "description": "Đo đạc trước khi sửa, tách module giữ nguyên hành vi và xác minh hiệu năng sau khi thay đổi.",
     "accentColor": "#4F46E5",
     "steps": [
+      {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
       {
         "id": "st_ref_1",
         "title": "Đo hiện trạng & khoá hành vi cũ bằng test",
@@ -242,6 +263,13 @@
     "accentColor": "#6D28D9",
     "steps": [
       {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
+      {
         "id": "st_test_inventory",
         "title": "Kiểm kê các ca test và bất biến nghiệp vụ",
         "stage": "prep",
@@ -335,6 +363,13 @@
     "accentColor": "#C2410C",
     "steps": [
       {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
+      {
         "id": "st_web_repro",
         "title": "Tái hiện trên đúng URL và cổng người dùng",
         "stage": "prep",
@@ -377,6 +412,13 @@
     "description": "Kiểm chứng một giả thuyết rủi ro trên dữ liệu tách biệt trước khi quyết định triển khai.",
     "accentColor": "#0D9488",
     "steps": [
+      {
+        "id": "perplexity_preflight",
+        "title": "Rà soát yêu cầu, mục tiêu và hướng tiếp cận",
+        "stage": "prep",
+        "tool": "Perplexity Search",
+        "doneGate": "Có kết quả kèm nguồn gốc, nêu điểm cần làm rõ, giả định và cách kiểm chứng trước khi agent bắt đầu."
+      },
       {
         "id": "st_spike_1",
         "title": "Kiểm tra điều đã biết và chốt giả thuyết",

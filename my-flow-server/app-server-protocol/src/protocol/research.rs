@@ -1,6 +1,16 @@
 use serde::Deserialize;
 use serde::Serialize;
 
+pub const PREFLIGHT_STEP_ID: &str = "perplexity_preflight";
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+pub struct PreflightRequest {
+    pub card_id: String,
+    pub agent_id: String,
+    pub run_id: String,
+}
+
 #[derive(Debug, Deserialize, Serialize)]
 #[serde(deny_unknown_fields)]
 pub struct ReviewRequest {

@@ -34,7 +34,7 @@ async function stop(process) {
   try { await exited; } finally { clearTimeout(force); }
 }
 
-async function fixture(t) {
+async function fixture(t, { preflight } = {}) {
   const { repo, directory, runs, sha } = await repository();
   const env = {
     PATH: directory + delimiter + process.env.PATH,
@@ -42,6 +42,25 @@ async function fixture(t) {
     BANGVIEC_RUNS_DIR: runs, BANGVIEC_PROJECT_ROOT: repo,
     BANGVIEC_MEMORY_FILE: join(directory, 'memories.json'), BANGVIEC_DEV_READY: '1',
   };
+  const reviews = join(directory, 'reviews.jsonl');
+  if (preflight) {
+    env.BANGVIEC_REVIEW_WORKER = join(directory, 'research.mjs');
+    await writeFile(env.BANGVIEC_REVIEW_WORKER, `
+      import { appendFile } from 'node:fs/promises';
+      import { setTimeout as wait } from 'node:timers/promises';
+      let input = '';
+      for await (const chunk of process.stdin) input += chunk;
+      await appendFile(${JSON.stringify(reviews)}, input + '\\n');
+      await wait(80);
+      console.log(JSON.stringify(${JSON.stringify(preflight === 'failed'
+        ? { status: 'failed', code: 'login_required' }
+        : { status: 'succeeded', result: {
+            answer: 'Ghi rõ cách để xác minh từ nguồn trước khi chỉnh mã [S1].',
+            sources: [{ id: 'S1', title: 'Original documentation', url: 'https://example.test/source' }],
+            sessionUrl: 'https://www.perplexity.ai/session/preflight-fixture',
+          } })}));
+    `);
+  }
   const children = [];
   const start = (cmd, args, extra = {}) => {
     const child = spawn(cmd, args, { env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
@@ -88,6 +107,8 @@ if (process.argv.includes('--version')) process.exit(0);
 if (process.env.AGENT_BRIDGE_TOKEN) process.exit(2);
 const prompt = process.argv.at(-1);
 const info = JSON.parse(prompt.split('\\n').at(-1));
+if (info.title === 'preflight test' && (!prompt.includes('Ghi rõ cách để xác minh từ nguồn') ||
+    info.steps.some(step => step.stepId === 'perplexity_preflight'))) process.exit(2);
 const marker = path.join(__dirname, 'launched');
 fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid}) + '\\n');
 const gate = setInterval(() => {
@@ -109,12 +130,54 @@ const gate = setInterval(() => {
 }, 25);
 `, { mode: 0o755 });
   return {
-    boot, url, api, add, worker, snapshot, launched, sha, repo, runs, directory,
+    boot, url, api, add, worker, snapshot, launched, sha, repo, runs, directory, reviews,
     serverLogs: () => server.logs,
     competing: () => start(serverBin, [], { PORT: '0' }),
     finish: () => writeFile(join(directory, 'finish'), ''),
   };
 }
+
+test('Perplexity reviews the active task once and records its sources before the CLI runs', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t, { preflight: 'succeeded' });
+  await f.add({ title: 'preflight test', workflowId: 'wf_feature', description: 'Tái hiện khi lưu nháp.',
+    acceptanceCriteria: 'Lưu được và hiển thị lại.', repoUrl: null,
+    steps: [{ id: 'perplexity_preflight', title: 'Perplexity', doneGate: 'Official source' },
+      { id: 'check', title: 'Verify', doneGate: 'Show proof' }],
+  });
+  await f.finish();
+  const worker = f.worker();
+  const task = await until(async () => {
+    const current = await f.snapshot();
+    if (current.status === 'review') return current;
+  }, 'Worker did not complete the reviewed task');
+  assert.deepEqual(task.steps.map((step) => step.status), ['done', 'done']);
+  assert.match(task.steps[0].evidence, /https:\/\/example.test\/source/);
+  const request = (await readFile(f.reviews, 'utf8')).trim().split('\n');
+  assert.equal(request.length, 1);
+  assert.match(JSON.parse(request[0]).question, /Lưu được và hiển thị lại/);
+  assert(!request[0].includes(f.repo));
+  assert.equal((await f.api('research/review')).job, null);
+  const { memories: [note] } = await f.api(`memory?taskId=local&runId=${task.runId}`);
+  assert.match(note.handoff, /preflight-fixture/);
+  assert.match(note.handoff, /https:\/\/example.test\/source/);
+  await stop(worker);
+});
+
+test('a missing Perplexity login fails its step before a CLI starts', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t, { preflight: 'failed' });
+  await f.add({ title: 'preflight test', workflowId: 'wf_bugfix',
+    steps: [{ id: 'perplexity_preflight', title: 'Perplexity' }, { id: 'check', title: 'Verify' }],
+  });
+  const worker = f.worker();
+  const task = await until(async () => {
+    const current = await f.snapshot();
+    if (current.status === 'failed') return current;
+  }, 'Missing login did not end the run');
+  assert.equal(task.steps[0].status, 'failed');
+  assert.match(task.summary, /Đăng nhập Perplexity/);
+  assert(!existsSync(f.launched));
+  await stop(worker);
+});
 
 test('review approval imports only the confirmed worker commit and leaves drafts alone', { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
