@@ -258,7 +258,13 @@ pub(crate) async fn progress(
             return Err(ApiError::bad_request("Thiếu cardId, agentId hoặc message"));
         };
         let task = queue
-            .progress(card_id, agent_id, body["runId"].as_str(), message)
+            .progress(
+                card_id,
+                agent_id,
+                body["runId"].as_str(),
+                message,
+                body["currentStepId"].as_str(),
+            )
             .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ đang chạy cho agent này"))?;
         Ok(Json(json!({ "task": task })))
     })

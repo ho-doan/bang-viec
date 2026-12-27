@@ -247,6 +247,7 @@ impl Queue {
             step.insert("status".into(), "pending".into());
         }
         task.status = TaskStatus::Running;
+        task.current_step_id = None;
         task.recovery_pending = false;
         task.claim_request_id = None;
         task.run_id = Some(run_id.clone());
@@ -291,11 +292,19 @@ impl Queue {
         agent_id: &str,
         run_id: Option<&str>,
         message: &str,
+        current_step_id: Option<&str>,
     ) -> Option<QueueTask> {
         let task = self.tasks.get_mut(&truncate(card_id, 120))?;
         let agent_id = truncate(agent_id, 64);
         if !active_run_matches(task, &agent_id, run_id) {
             return None;
+        }
+        if let Some(step_id) = current_step_id {
+            task.steps
+                .as_ref()?
+                .iter()
+                .find(|step| step["id"] == step_id)?;
+            task.current_step_id = Some(step_id.to_owned());
         }
         task.recovery_pending = false;
         let message = truncate(message.trim(), 1000);

@@ -81,17 +81,29 @@ export function parseReport(output, task) {
 
 // Some CLIs stream their response, others provide only the final report.
 // Never fabricate an in-progress event for a batch-only provider.
-export function liveSteps(task, send) {
+export function liveSteps(task, send, { progressOnly = false } = {}) {
   let fragment = '';
   let running = false;
   let writes = Promise.resolve();
   let error;
   const finished = [];
+  let lastProgress = -1;
   const handle = (line) => {
     const match = /^(?:[>›●]\s*)?BANGVIEC_STEP\s+(.+)$/.exec(stripVTControlCharacters(line).trim());
     if (!match) return;
     let data;
-    try { data = JSON.parse(match[1]); } catch { throw new Error('BANGVIEC_STEP không phải JSON hợp lệ.'); }
+    try { data = JSON.parse(match[1]); } catch {
+      if (progressOnly) return;
+      throw new Error('BANGVIEC_STEP không phải JSON hợp lệ.');
+    }
+    if (progressOnly) {
+      if (data?.status !== 'running' || data.runId !== task.runId ||
+          data.taskId !== task.cardId || data.agentId !== task.assignedAgentId) return;
+      const index = task.steps.findIndex((step) => step.id === data.stepId);
+      if (index <= lastProgress) return;
+      lastProgress = index;
+      return { stepId: task.steps[index].id, status: 'running' };
+    }
     const index = finished.length;
     const expected = task.steps[index];
     if (!expected || data?.runId !== task.runId || data.taskId !== task.cardId ||

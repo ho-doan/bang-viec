@@ -53,7 +53,13 @@ fn stopped_run_cannot_release_a_newer_task_the_worker_has_claimed() {
     let second = queue.claim("codex", &[], &[]).unwrap();
     assert!(
         queue
-            .progress(&first.card_id, "codex", first.run_id.as_deref(), "Late log")
+            .progress(
+                &first.card_id,
+                "codex",
+                first.run_id.as_deref(),
+                "Late log",
+                None
+            )
             .is_none()
     );
     let (stopped, ()) = queue
@@ -265,16 +271,28 @@ fn decision_without_resume_waits_and_resuming_creates_a_new_run() {
     assert_ne!(first.run_id, second.run_id);
     assert!(
         queue
-            .progress("task", "claude", first.run_id.as_deref(), "Old run")
+            .progress("task", "claude", first.run_id.as_deref(), "Old run", None)
             .is_none()
     );
     assert!(
         queue
-            .progress("task", "codex", second.run_id.as_deref(), "Wrong agent")
+            .progress(
+                "task",
+                "codex",
+                second.run_id.as_deref(),
+                "Wrong agent",
+                None
+            )
             .is_none()
     );
     let updated = queue
-        .progress("task", "claude", second.run_id.as_deref(), " Progress ")
+        .progress(
+            "task",
+            "claude",
+            second.run_id.as_deref(),
+            " Progress ",
+            None,
+        )
         .unwrap();
     assert_eq!(updated.last_log.as_deref(), Some("Progress"));
     assert!(matches!(

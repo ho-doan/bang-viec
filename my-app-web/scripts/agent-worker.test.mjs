@@ -163,6 +163,9 @@ if (${JSON.stringify(id)} === 'kiro') {
         assert.equal(outcome.memory.workSummary, 'reviewed work');
         assert.deepEqual(steps.map((s) => s.status), id === 'kiro' ? ['done'] : ['running', 'done']);
         assert.equal(steps.at(-1).evidence, 'checked');
+        if (id === 'kiro') {
+          assert(progress.some((entry) => entry.currentStepId === 'check'));
+        }
       }
       assert.equal(claims, 1);
       assert.equal(deliveries.length, id === 'codex' ? 4 : 1);

@@ -159,6 +159,8 @@ pub struct QueueTask {
     pub started_at: Option<String>,
     pub finished_at: Option<String>,
     pub last_log: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub current_step_id: Option<String>,
     pub branch: Option<String>,
     pub summary: Option<String>,
     pub exit_code: Option<Number>,

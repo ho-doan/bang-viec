@@ -180,7 +180,7 @@ function buildPrompt(task, memories, checkout, readOnly) {
   );
   parts.push(`Các bước theo thứ tự và điều kiện hoàn tất của project:\n${stepLines.join('\n')}`);
   if (task.assignedAgentId === 'kiro') {
-    parts.push('Gửi toàn bộ trạng thái từng bước và bằng chứng trong BANGVIEC_REPORT cuối cùng. Không phát BANGVIEC_STEP trong khi làm việc.');
+    parts.push('Ngay trước khi bắt đầu mỗi bước, in một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Gửi trạng thái hoàn thành và bằng chứng của các bước trong BANGVIEC_REPORT cuối cùng.');
   } else {
     parts.push('Nếu CLI hỗ trợ phát từng dòng tiến độ, khi bắt đầu bước hãy xuất một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Khi kết thúc bước hãy gửi cùng cấu trúc với status done hoặc skipped, kèm note và evidence. Giữ nguyên các bước đó trong báo cáo cuối. Nếu chỉ có câu trả lời cuối, chỉ xuất báo cáo.');
   }
@@ -190,7 +190,8 @@ function buildPrompt(task, memories, checkout, readOnly) {
   parts.push(JSON.stringify({
     taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', question: '',
     steps: task.steps.map(({ id }) => ({ stepId: id, status: 'done', note: '', evidence: '' })),
-    memory: { workSummary: '', approach: '', decisionCriteria: '', deviations: [], handoff: '', lessons: '' },
+    memory: { workSummary: '', approach: '', decisionCriteria: '', flowBefore: '', flowAfter: '',
+      mermaidBefore: '', mermaidAfter: '', deviations: [], handoff: '', lessons: '' },
   }));
   return parts.join('\n\n').trim();
 }
@@ -256,8 +257,8 @@ function holdsClaim(task, expected) {
     task.assignedAgentId === agentId && !task.stopRequested && (!task.taskId || task.taskId === task.cardId);
 }
 
-async function progress(task, message) {
-  const receipt = await postJson('/api/queue/progress', { ...identity(task), message });
+async function progress(task, message, currentStepId) {
+  const receipt = await postJson('/api/queue/progress', { ...identity(task), message, currentStepId });
   if (!holdsClaim(receipt.task, task)) throw new Error('Máy chủ chưa xác nhận đúng lượt và agent.');
 }
 
@@ -310,18 +311,23 @@ async function runCli(task, factory, model, root, matched) {
     }
     await progress(task, `Đã kiểm tra ${readOnly ? 'quyền chỉ đọc' : 'bản sao riêng'}. ${handoff}`);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được quyền khởi chạy CLI.');
-    const live = agentId === 'kiro' ? null : liveSteps(task, (step) => publishReport(task, { steps: [step] }));
+    const live = agentId === 'kiro'
+      ? liveSteps(task, ({ stepId }) => {
+          const index = task.steps.findIndex((step) => step.id === stepId);
+          return progress(task, `Đang làm bước ${index + 1} · ${task.steps[index].title}`, stepId);
+        }, { progressOnly: true })
+      : liveSteps(task, (step) => publishReport(task, { steps: [step] }));
     const cli = await runProcess({
-      onOutput: live?.push,
+      onOutput: live.push,
       ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs: Math.round(minutes * 60_000), poll,
       heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
     });
-    await live?.finish();
+    await live.finish();
     if (cli.exitCode) return { ...failedRun(cli.summary, handoff, cli.exitCode), branch: checkout.branch };
     const actual = inspectCheckout(checkout, readOnly);
     const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, task);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
-    await publishReport(task, { ...report, steps: live ? live.remaining(report) : report.steps });
+    await publishReport(task, { ...report, steps: live.remaining(report) });
     const evidence = {};
     if (actual.commit) evidence.commit = actual.commit;
     if (actual.diffSummary) evidence.diffSummary = actual.diffSummary;

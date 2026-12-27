@@ -21,6 +21,7 @@ import type {
   TaskPermissions,
 } from '@/types/kanban';
 import { cardAgentStatusMeta, isManualAssignment } from '@/lib/workflowReview';
+import { checkoutFromHandoff, RunCheckouts } from '@/components/shared/RunCheckouts';
 import { getAgentMatchScore, getRecommendedAgents } from '@/lib/complexity';
 import {
   DEFAULT_TASK_GUARDRAILS,
@@ -173,6 +174,13 @@ export function CardAgentSection({
         <p className="text-xs text-amber-700 dark:text-amber-400">
           Đây là phân công cũ trên bảng. Thẻ chưa được gửi tới worker.
         </p>
+      )}
+      {card.currentRunId && card.runSource === 'worker' && (
+        <RunCheckouts cardId={card.id} runId={card.currentRunId} waiting={card.agentStatus === 'running'}
+          fallback={(card.agentLogs ?? []).flatMap((event) => {
+            const checkout = checkoutFromHandoff(event.runId, event.text);
+            return checkout ? [checkout] : [];
+          })} />
       )}
 
       {recommendedAgents.length > 0 && (

@@ -32,6 +32,7 @@ use crate::realtime;
 use crate::realtime::Realtime;
 use crate::request_processors::ApiError;
 use crate::request_processors::agents;
+use crate::request_processors::checkouts;
 use crate::request_processors::memory;
 use crate::request_processors::overview;
 use crate::request_processors::queue;
@@ -162,10 +163,11 @@ fn api_and_state(
         realtime: Realtime::new(),
     }));
     let mut routes = Router::new();
-    let methods: [(&str, MethodRouter<AppState>); 11] = [
+    let methods: [(&str, MethodRouter<AppState>); 12] = [
         ("/api/overview", get(overview::read)),
         ("/api/queue", get(queue::snapshot)),
         ("/api/queue/claim", post(queue::claim)),
+        ("/api/queue/checkouts", get(checkouts::list)),
         ("/api/queue/complete", post(queue::complete)),
         ("/api/queue/decision", post(queue::decision)),
         ("/api/queue/ingest", post(queue::ingest)),

@@ -20,7 +20,8 @@ import {
 } from '@/types/kanban';
 import { CheckboxButton } from '@/components/shared';
 
-import { resolvedStep } from '@/lib/workflowReview';
+import { isConfirmedWorkerRun, resolvedStep } from '@/lib/workflowReview';
+import { useAppSelector } from '@/store/hooks';
 import { WorkflowReview } from './WorkflowReview';
 
 interface CardWorkflowSectionProps {
@@ -66,6 +67,12 @@ export function CardWorkflowSection({
   const [newTool, setNewTool] = useState('');
 
   const agentMap = new Map(agents.map((a) => [a.id, a.name]));
+  const reportedStepId = useAppSelector((state) => {
+    const task = state.agents.bridgeTasks?.find((entry) => entry.cardId === card.id);
+    return state.agents.bridgeConnected && isConfirmedWorkerRun(card, state.workspace.activeBoardId, task)
+      ? task?.currentStepId
+      : undefined;
+  });
   const currentWf = workflows.find((w) => w.id === card.workflowId);
 
   const doneCount = steps.filter(resolvedStep).length;
@@ -199,8 +206,9 @@ export function CardWorkflowSection({
             const isChecked = step.status === 'done';
             const isSkipped = step.status === 'skipped';
             const stageMeta = WORKFLOW_STAGE_META[step.stage] || WORKFLOW_STAGE_META.code;
+            const displayStatus = step.id === reportedStepId ? 'running' : step.status;
             const statusMeta =
-              WORKFLOW_STEP_STATUS_META[step.status] || WORKFLOW_STEP_STATUS_META.pending;
+              WORKFLOW_STEP_STATUS_META[displayStatus] || WORKFLOW_STEP_STATUS_META.pending;
             const showNoteInput = editingNoteId === step.id;
             const updatedByName = step.updatedBy
               ? agentMap.get(step.updatedBy as CliAgent['id']) || step.updatedBy

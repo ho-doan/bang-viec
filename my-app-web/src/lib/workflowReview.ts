@@ -6,6 +6,7 @@ export interface BridgeTask {
   boardId?: string;
   assignedAgentId?: string | null;
   requestedAgentId?: string | null;
+  currentStepId?: string | null;
   runId?: string | null;
   status: string;
   recoveryPending?: boolean;
@@ -98,7 +99,11 @@ export function inspectWorkflow(card: Card, boardId: string, task?: BridgeTask, 
   if (recovering) {
     warnings.push('Máy chủ đã khởi động lại. Chờ worker cũ báo tiến độ hoặc kiểm tra và dừng lượt trước khi giao lại.');
   }
-  const active = steps.find((step) => step.status === 'running');
+  const reported = connected && isConfirmedWorkerRun(card, boardId, task)
+    ? steps.find((step) => step.id === task?.currentStepId)
+    : undefined;
+  const active = reported ? { ...reported, status: 'running' as const }
+    : steps.find((step) => step.status === 'running');
   if (running && !connected) warnings.push('Chưa kết nối được hàng đợi để xác nhận lượt chạy.');
   if (running && connected && (!task || !task.runId || task.status === 'ready')) {
     warnings.push('Chưa có xác nhận nhận việc từ worker.');

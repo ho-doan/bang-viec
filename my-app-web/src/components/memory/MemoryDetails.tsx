@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { checkoutFromHandoff, RunCheckouts } from '@/components/shared/RunCheckouts';
 import type { TaskEvidence, TaskMemory } from '@/types/kanban';
 import { WORKFLOW_STEP_STATUS_META } from '@/types/kanban';
 import { deviationLabels, downloadMemoryMarkdown, readTaskMemory } from '@/lib/memory';
@@ -56,6 +57,7 @@ export function StepHistory({ steps }: { steps: TaskMemory['workflowSteps'] }) {
 
 export function MemoryDetails({ memory }: { memory: TaskMemory }) {
   const ev = memory.evidence;
+  const checkout = checkoutFromHandoff(memory.runId, memory.handoff);
   const unresolved = memory.deviations?.filter((d) => !d.verification?.trim()).length ?? 0;
   return (
     <div className="space-y-3 min-w-0 text-[13px] text-slate-800 dark:text-slate-200 [overflow-wrap:anywhere]">
@@ -64,6 +66,8 @@ export function MemoryDetails({ memory }: { memory: TaskMemory }) {
       )}
       {memory.resultSummary && memory.resultSummary !== memory.workSummary &&
         <p className={caption}>Kết quả lượt chạy · {memory.resultSummary}</p>}
+      {memory.runId && <RunCheckouts cardId={memory.taskId} runId={memory.runId} onlyRun
+        fallback={checkout ? [checkout] : []} />}
       {memory.workSummary && <p className="whitespace-pre-line leading-relaxed">{memory.workSummary}</p>}
       <div className="grid grid-cols-1 md:grid-cols-2 gap-4">
         <div><div className={caption}>Cách thực hiện</div>

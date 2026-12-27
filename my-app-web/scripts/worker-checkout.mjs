@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -84,9 +84,6 @@ export function prepareCheckout(root, task, runsDir = process.env.BANGVIEC_RUNS_
   const directory = mkdtempSync(join(parent, 'run-'));
   const cwd = join(directory, 'repo');
   const checkout = { cwd, base, start, branch };
-  writeFileSync(join(directory, 'run.json'), JSON.stringify({
-    cardId: task.cardId, runId: task.runId, agentId: task.assignedAgentId, baseBranch, ...checkout,
-  }, null, 2), { mode: 0o600 });
   // A private copy without shared refs, object alternates, fetch or push targets.
   git(directory, ['clone', '--no-local', '--no-checkout', '--no-tags', '--', root, cwd]);
   git(cwd, ['remote', 'remove', 'origin']);
@@ -95,6 +92,11 @@ export function prepareCheckout(root, task, runsDir = process.env.BANGVIEC_RUNS_
       git(cwd, ['remote']) || git(cwd, ['status', '--porcelain'])) {
     throw new Error('Không xác nhận được SHA, nhánh và trạng thái sạch của bản sao.');
   }
+  const receipt = join(directory, '.run.json');
+  writeFileSync(receipt, JSON.stringify({
+    cardId: task.cardId, runId: task.runId, agentId: task.assignedAgentId, projectRoot: root, baseBranch, ...checkout,
+  }, null, 2), { mode: 0o600 });
+  renameSync(receipt, join(directory, 'run.json'));
   return checkout;
 }
 

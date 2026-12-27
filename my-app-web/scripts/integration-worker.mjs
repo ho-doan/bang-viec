@@ -128,6 +128,21 @@ test('two workers, one checkout, authenticated restart, receipt and no work on a
   assert.equal(active.status, 'running');
   assert.equal(active.assignedAgentId, 'codex');
   assert.match(active.lastLog, new RegExp(f.sha));
+  const checkout = (await f.api('queue/checkouts?cardId=local&runId=' + active.runId)).checkouts[0];
+  assert.equal(checkout.runId, active.runId);
+  assert.equal(checkout.startCommit, f.sha);
+  assert.equal(checkout.branch, 'work/review');
+  assert(checkout.path.startsWith(f.runs + '/'));
+  const reported = await f.api('queue/progress', {
+    cardId: 'local', agentId: 'codex', runId: active.runId, currentStepId: 'check',
+    message: 'Đang làm bước kiểm tra',
+  });
+  assert.equal(reported.task.currentStepId, 'check');
+  assert.notEqual(reported.task.steps[0].status, 'done');
+  await f.api('queue/progress', {
+    cardId: 'local', agentId: 'codex', runId: active.runId, currentStepId: 'unassigned',
+    message: 'Bước ngoài quy trình',
+  }, 404);
   await f.boot();
   const after = await f.snapshot();
   assert.equal(after.runId, active.runId);
@@ -145,6 +160,7 @@ test('two workers, one checkout, authenticated restart, receipt and no work on a
   assert.equal(note.runId, active.runId);
   assert.equal(note.runStatus, 'review');
   assert.equal(note.workflowSteps[0].status, 'done');
+  assert.deepEqual((await f.api('queue/checkouts?cardId=local')).checkouts, [checkout]);
   assert.equal(note.workSummary, 'Review completed');
   assert(!note.approvedAt && !note.evidence.testLog);
   assert(note.handoff.includes(launched[0].cwd));
