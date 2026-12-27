@@ -94,12 +94,18 @@ const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
   if (info.title === 'changed') fs.writeFileSync('tracked.txt', 'change');
+  if (info.title === 'merge') {
+    const { execFileSync } = require('node:child_process');
+    fs.writeFileSync('tracked.txt', 'reviewed change\\n');
+    execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'worker change']);
+  }
   if (info.title === 'empty') return;
-  console.log('BANGVIEC_REPORT ' + JSON.stringify({
+  const text = 'BANGVIEC_REPORT ' + JSON.stringify({
     taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: 'done',
     steps: [{stepId:'check',status:'done',evidence:'reviewed the code'}],
     memory:{workSummary:'Review completed',approvedAt:'false claim',evidence:{testExitCode:0,testLog:'not proof'}},
-  }));
+  });
+  console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));
 }, 25);
 `, { mode: 0o755 });
   return {
@@ -109,6 +115,64 @@ const gate = setInterval(() => {
     finish: () => writeFile(join(directory, 'finish'), ''),
   };
 }
+
+test('review approval imports only the confirmed worker commit and leaves drafts alone', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  const doc = await f.api('workspace');
+  const now = new Date().toISOString();
+  doc.workspace = { version: 2, activeBoardId: 'test', members: [], boards: [{
+    id: 'test', title: 'Test', description: '', theme: 'neutral', starred: false,
+    createdAt: now, updatedAt: now, labels: [],
+    columns: ['ready', 'running', 'review', 'done'].map((role) => ({
+      id: role, title: role, role, wipLimit: null, cardIds: role === 'ready' ? ['local'] : [],
+    })),
+    cards: { local: {
+      id: 'local', columnId: 'ready', title: 'merge', description: '', priority: 'medium',
+      labelIds: [], assigneeIds: [], dueDate: null, completed: false, coverColor: null,
+      checklist: [], comments: [], activities: [], createdAt: now, updatedAt: now,
+    } },
+  }] };
+  await f.api('workspace', doc, 200, 'PUT');
+  await f.add({ title: 'merge', workflowId: 'wf_feature' });
+  const worker = f.worker();
+  await f.finish();
+  const reviewed = await until(async () => {
+    const task = await f.snapshot();
+    if (task.status === 'review') return task;
+  }, 'Missing worker commit');
+  const request = { cardId: reviewed.cardId, runId: reviewed.runId };
+  const commit = reviewed.evidence.commit;
+  assert.match(commit, /^[a-f0-9]{40}$/);
+  const updated = await f.api('workspace');
+  const board = updated.workspace.boards[0];
+  const card = board.cards.local;
+  Object.assign(card, { currentRunId: reviewed.runId, agentStatus: 'review', runSource: 'worker', columnId: 'review' });
+  for (const col of board.columns) col.cardIds = col.id === 'review' ? ['local'] : [];
+  await f.api('workspace', updated, 200, 'PUT');
+  await f.api('queue/merge', request, 409);
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.sha);
+  const { memories: [note] } = await f.api(`memory?taskId=local&runId=${reviewed.runId}`);
+  await f.api('memory', { ...note, expectedUpdatedAt: note.updatedAt, approvedAt: now });
+  const file = join(f.repo, 'tracked.txt');
+  await writeFile(file, 'uncommitted draft\n');
+  await f.api('queue/merge', request, 409);
+  assert.equal(await readFile(file, 'utf8'), 'uncommitted draft\n');
+  git(f.repo, 'commit', '-am', 'parallel conflicting change');
+  const conflictingHead = git(f.repo, 'rev-parse', 'HEAD');
+  await f.api('queue/merge', request, 409);
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), conflictingHead);
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+  git(f.repo, 'revert', '--no-edit', conflictingHead);
+  const parent = git(f.repo, 'rev-parse', 'HEAD');
+  const merged = await f.api('queue/merge', request);
+  assert.equal(merged.destination, 'main');
+  assert.equal(merged.commit, commit);
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), merged.mergeCommit);
+  assert.equal(git(f.repo, 'rev-list', '--parents', '-n', '1', 'HEAD'), `${merged.mergeCommit} ${parent} ${commit}`);
+  assert.equal(await readFile(file, 'utf8'), 'reviewed change\n');
+  assert.deepEqual(await f.api('queue/merge', request), merged);
+  await stop(worker);
+});
 
 test('two workers, one checkout, authenticated restart, receipt and no work on a different root', { timeout: 30_000 }, async (t) => {
   const f = await fixture(t);

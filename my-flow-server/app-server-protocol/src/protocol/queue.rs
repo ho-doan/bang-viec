@@ -19,6 +19,21 @@ pub enum TaskStatus {
     Stopped,
 }
 
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergeReviewedRunRequest {
+    pub card_id: String,
+    pub run_id: String,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct MergedRun {
+    pub destination: String,
+    pub commit: String,
+    pub merge_commit: String,
+}
+
 #[derive(Clone, Copy, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Priority {

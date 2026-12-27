@@ -20,7 +20,7 @@ export function cliEnvironment(agent) {
 
 export const commands = {
   codex: (prompt, model, readOnly, noShell) => ({
-    cmd: 'codex', args: ['exec', '--model', model, '--sandbox', readOnly ? 'read-only' : 'workspace-write',
+    cmd: 'codex', stdoutFormat: 'codex-jsonl', args: ['exec', '--json', '--model', model, '--sandbox', readOnly ? 'read-only' : 'workspace-write',
       '--no-subagents', '--ignore-user-config', ...(noShell ? ['--disable', 'shell_tool'] : []), '--', prompt],
   }),
   claude: (prompt, _, readOnly, noShell) => ({
@@ -72,7 +72,19 @@ function exitSummary(cmd, code, stderr, stdout) {
 
 // The worker owns the CLI's process group on POSIX. Bound both the stop poll
 // and shutdown, including descendants that keep a pipe open or ignore TERM.
-export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, pollMs = 2500, graceMs = 1500 }) {
+function codexMessage(line) {
+  let event;
+  try { event = JSON.parse(line); } catch { return line; }
+  if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
+    return typeof event.item.text === 'string' ? event.item.text : '';
+  }
+  if (event?.type === 'error' || event?.type === 'turn.failed') {
+    return `Error: ${event.message || event.error?.message || 'Codex'}`;
+  }
+  return '';
+}
+
+export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, stdoutFormat, pollMs = 2500, graceMs = 1500 }) {
   return new Promise((resolve, reject) => {
     const child = spawn(cmd, args, {
       cwd, env, detached: process.platform !== 'win32', stdio: ['ignore', 'pipe', 'pipe'],
@@ -84,6 +96,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
     let closed = false;
     let output = '';
     let stderr = '';
+    let fragment = '';
     let lastBeat = Date.now();
     const stop = (reason) => {
       if (stopping || closed) return;
@@ -123,9 +136,18 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       process.off('SIGTERM', shutdown);
     };
     child.stdout.setEncoding('utf8');
-    child.stdout.on('data', (chunk) => {
+    const record = (chunk) => {
       output = (output + chunk).slice(-256_000);
       if (!stopping && !closed) onOutput?.(chunk, stop);
+    };
+    child.stdout.on('data', (chunk) => {
+      if (stdoutFormat !== 'codex-jsonl') return record(chunk);
+      const lines = (fragment + chunk).split(/\r?\n/);
+      fragment = lines.pop().slice(-256_000);
+      for (const line of lines) {
+        const message = codexMessage(line);
+        if (message) record(message + '\n');
+      }
     });
     // Classify a bounded diagnostic locally without returning raw stderr.
     child.stderr.setEncoding('utf8');
@@ -136,6 +158,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
     });
     child.once('close', (code, signal) => {
       if (closed) return;
+      if (fragment) record(codexMessage(fragment) + '\n');
       cleanup();
       if (stopping) signalGroup(child, 'SIGKILL');
       resolve({

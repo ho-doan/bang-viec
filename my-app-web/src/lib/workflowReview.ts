@@ -1,4 +1,9 @@
 import type { Card, CardWorkflowStep, Deviation, TaskEvidence } from '@/types/kanban';
+
+export function shouldMergeOnApproval(card: Card, commit?: string) {
+  return card.runSource === 'worker' && Boolean(card.currentRunId) &&
+    /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit || '');
+}
 import { AGENT_STATUS_META } from '@/types/kanban';
 
 export interface BridgeTask {

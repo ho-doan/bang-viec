@@ -13,7 +13,7 @@ import { COMPLEXITY_META } from '@/types/kanban';
 import { currentEvidence } from '@/lib/memory';
 import { TestResult } from '../memory/MemoryDetails';
 import { WorkflowReview } from '../card/WorkflowReview';
-import { cardAgentStatusMeta, inspectWorkflow, isManualAssignment, resolvedStep } from '@/lib/workflowReview';
+import { cardAgentStatusMeta, inspectWorkflow, isManualAssignment, resolvedStep, shouldMergeOnApproval } from '@/lib/workflowReview';
 import { formatRelativeTime } from '@/lib/date';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchOverview } from '@/store/overviewSlice';
@@ -316,7 +316,7 @@ export function OverviewView({
                             onClick={() => onApproveCard(card.id)}
                             className="h-8 px-3 rounded-md bg-emerald-600 text-white text-[12px] font-medium hover:bg-emerald-700 whitespace-nowrap"
                           >
-                            Duyệt hoàn tất
+                            {shouldMergeOnApproval(card, evidence?.commit) ? 'Duyệt và merge' : 'Duyệt hoàn tất'}
                           </button>
                           <button
                             type="button"

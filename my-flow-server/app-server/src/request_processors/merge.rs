@@ -1,0 +1,243 @@
+use std::path::Path;
+use std::process::Command;
+use std::sync::Mutex;
+
+use axum::Json;
+use axum::extract::State;
+use bangviec_app_server_protocol::protocol::queue::{
+    MergeReviewedRunRequest, MergedRun, TaskStatus,
+};
+use serde_json::{Value, json};
+
+use super::workspace::storage_error;
+use super::{ApiError, ApiResult, BridgeJson, checkouts};
+use crate::memory_store::MemoryFilter;
+use crate::transport::AppState;
+
+static MERGING: Mutex<()> = Mutex::new(());
+
+pub(crate) async fn reviewed(
+    State(state): State<AppState>,
+    BridgeJson(body): BridgeJson,
+) -> ApiResult {
+    let request: MergeReviewedRunRequest = serde_json::from_value(body)
+        .map_err(|_| ApiError::bad_request("Thiếu mã thẻ hoặc lượt được duyệt."))?;
+    if request.card_id.trim().is_empty()
+        || request.card_id.len() > 120
+        || request.run_id.trim().is_empty()
+        || request.run_id.len() > 128
+    {
+        return Err(ApiError::bad_request("Mã thẻ hoặc mã lượt không hợp lệ."));
+    }
+    let result = tokio::task::spawn_blocking(move || merge_reviewed_run(&state, &request))
+        .await
+        .map_err(storage_error)??;
+    Ok(Json(json!(result)))
+}
+
+fn merge_reviewed_run(
+    state: &AppState,
+    request: &MergeReviewedRunRequest,
+) -> Result<MergedRun, ApiError> {
+    let _operation = MERGING
+        .try_lock()
+        .map_err(|_| ApiError::conflict("Đang merge một lượt khác. Hãy thử lại."))?;
+    let root = state
+        .project_root()
+        .ok_or_else(|| ApiError::conflict("Máy chủ chưa có repo để merge."))?;
+    let task = state
+        .queue()
+        .read()
+        .map_err(storage_error)?
+        .task(&request.card_id)
+        .cloned()
+        .filter(|task| {
+            task.run_id.as_deref() == Some(&request.run_id) && task.status == TaskStatus::Review
+        })
+        .ok_or_else(|| ApiError::conflict("Lượt hiện tại chưa ở Chờ duyệt."))?;
+    let workspace = state.workspace().read().map_err(storage_error)?;
+    let card = workspace
+        .workspace
+        .as_ref()
+        .and_then(|workspace| {
+            workspace
+                .boards
+                .iter()
+                .find(|board| board.id == task.board_id)
+        })
+        .and_then(|board| board.cards.get(&request.card_id))
+        .filter(|card| {
+            card.metadata.get("currentRunId").and_then(Value::as_str) == Some(&request.run_id)
+        })
+        .ok_or_else(|| ApiError::conflict("Thẻ đã đổi lượt chạy."))?;
+    let note = state
+        .memory()
+        .list(
+            "",
+            "",
+            "",
+            1,
+            MemoryFilter {
+                task_id: &request.card_id,
+                run_id: &request.run_id,
+                ..Default::default()
+            },
+        )
+        .map_err(storage_error)?
+        .into_iter()
+        .next()
+        .filter(|note| {
+            note.run_status == Some(TaskStatus::Review) && !note.approved_at.trim().is_empty()
+        })
+        .ok_or_else(|| ApiError::conflict("Lượt này chưa có quyết định duyệt trong Bộ nhớ."))?;
+    let commit = task
+        .evidence
+        .as_ref()
+        .map(|evidence| evidence.commit.as_str())
+        .filter(|commit| full_hash(commit) && note.evidence.commit == *commit)
+        .ok_or_else(|| ApiError::conflict("SHA đã duyệt khác SHA worker bàn giao hoặc chưa đủ."))?;
+    let candidates =
+        checkouts::lookup(state, &request.card_id, &request.run_id).map_err(storage_error)?;
+    let [checkout] = candidates.as_slice() else {
+        return Err(ApiError::conflict(
+            "Không xác định được duy nhất một checkout cho lượt đã duyệt.",
+        ));
+    };
+    if task.branch.as_deref() != Some(checkout.branch.as_str())
+        || task
+            .details
+            .task_branch
+            .as_ref()
+            .is_some_and(|branch| *branch != checkout.branch)
+    {
+        return Err(ApiError::conflict(
+            "Nhánh Git trong checkout khác nhánh đã bàn giao.",
+        ));
+    }
+    let name = &task.details.base_branch;
+    let merge_commit = merge_commit(
+        root,
+        checkout,
+        name,
+        commit,
+        &format!("Merge {}", card.title),
+    )?;
+    Ok(MergedRun {
+        destination: name.clone(),
+        commit: commit.to_owned(),
+        merge_commit,
+    })
+}
+
+fn full_hash(value: &str) -> bool {
+    matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
+}
+
+fn git(cwd: &Path, args: &[&str]) -> std::io::Result<std::process::Output> {
+    Command::new("git")
+        .args(["-c", "core.fsmonitor=false"])
+        .args(args)
+        .current_dir(cwd)
+        .env("GIT_ALLOW_PROTOCOL", "file")
+        .env("GIT_TERMINAL_PROMPT", "0")
+        .output()
+}
+
+fn checked(cwd: &Path, args: &[&str], message: &'static str) -> Result<String, ApiError> {
+    let result = git(cwd, args).map_err(storage_error)?;
+    if !result.status.success() {
+        return Err(ApiError::conflict(message));
+    }
+    Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
+}
+
+fn merge_commit(
+    root: &Path,
+    checkout: &checkouts::RunCheckout,
+    name: &str,
+    commit: &str,
+    message: &str,
+) -> Result<String, ApiError> {
+    const DIRTY: &str = "Mở nhánh đích và lưu các thay đổi trong repo chính trước khi duyệt lại.";
+    const CHECKOUT: &str = "Checkout có thay đổi hoặc SHA Git khác bằng chứng đã duyệt.";
+    const HISTORY: &str = "Lịch sử checkout khác nhánh đích. Cần kiểm tra nhánh gốc của lượt.";
+    let path = Path::new(&checkout.path);
+    let start = checkout.start_commit.as_str();
+    let source_base = checkout
+        .base_commit
+        .as_deref()
+        .filter(|hash| full_hash(hash))
+        .ok_or_else(|| ApiError::conflict(HISTORY))?;
+    if !full_hash(start)
+        || start == commit
+        || checked(path, &["rev-parse", "--show-toplevel"], CHECKOUT)? != checkout.path
+        || checked(path, &["branch", "--show-current"], CHECKOUT)? != checkout.branch
+        || checked(path, &["rev-parse", "HEAD"], CHECKOUT)? != commit
+        || !checked(path, &["status", "--porcelain"], CHECKOUT)?.is_empty()
+        || !checked(path, &["remote"], CHECKOUT)?.is_empty()
+    {
+        return Err(ApiError::conflict(CHECKOUT));
+    }
+    let current_head = || {
+        if name.is_empty()
+            || checked(root, &["branch", "--show-current"], DIRTY)? != name
+            || !checked(root, &["status", "--porcelain"], DIRTY)?.is_empty()
+        {
+            return Err(ApiError::conflict(DIRTY));
+        }
+        checked(root, &["rev-parse", "HEAD"], DIRTY)
+    };
+    let head = current_head()?;
+    checked(path, &["merge-base", source_base, start], HISTORY)?;
+    checked(
+        path,
+        &["merge-base", "--is-ancestor", start, commit],
+        HISTORY,
+    )?;
+    checked(
+        root,
+        &["merge-base", "--is-ancestor", source_base, &head],
+        HISTORY,
+    )?;
+    checked(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--",
+            &checkout.path,
+            commit,
+        ],
+        "Git không đọc được commit từ checkout của worker.",
+    )?;
+    if checked(root, &["merge-base", &head, commit], HISTORY)? == commit {
+        return Ok(head);
+    }
+    let tree = checked(
+        root,
+        &["merge-tree", "--write-tree", "--no-messages", &head, commit],
+        "Commit đã duyệt bị xung đột với nhánh đích.",
+    )?;
+    let merged = checked(
+        root,
+        &[
+            "commit-tree",
+            &tree,
+            "-p",
+            &head,
+            "-p",
+            commit,
+            "-m",
+            message,
+        ],
+        "Git không tạo được merge commit. Kiểm tra cấu hình tác giả và chữ ký của repo.",
+    )?;
+    if current_head()? != head {
+        return Err(ApiError::conflict(
+            "Nhánh đích đã đổi trong lúc chuẩn bị merge.",
+        ));
+    }
+    checked(root, &["merge", "--ff-only", &merged], DIRTY)?;
+    Ok(merged)
+}
