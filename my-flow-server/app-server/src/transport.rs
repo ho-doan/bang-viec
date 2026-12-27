@@ -5,6 +5,7 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use axum::Router;
 use axum::extract::DefaultBodyLimit;
@@ -56,6 +57,7 @@ struct SharedState {
     workspace: WorkspaceStore,
     agents: AgentSettingsStore,
     realtime: Realtime,
+    managed_workers: AtomicBool,
 }
 
 impl AppState {
@@ -92,6 +94,14 @@ impl AppState {
 
     pub(crate) fn realtime(&self) -> &Realtime {
         &self.0.realtime
+    }
+
+    pub(crate) fn set_managed_workers(&self, running: bool) {
+        self.0.managed_workers.store(running, Ordering::Release);
+    }
+
+    pub(crate) fn managed_workers(&self) -> bool {
+        self.0.managed_workers.load(Ordering::Acquire)
     }
 }
 
@@ -161,8 +171,13 @@ fn api_and_state(
         workspace,
         agents: AgentSettingsStore::new(memory_file),
         realtime: Realtime::new(),
+        managed_workers: AtomicBool::new(false),
     }));
     let mut routes = Router::new();
+    routes = routes.route(
+        "/api/runtime",
+        get(crate::request_processors::runtime::read),
+    );
     let methods: [(&str, MethodRouter<AppState>); 12] = [
         ("/api/overview", get(overview::read)),
         ("/api/queue", get(queue::snapshot)),

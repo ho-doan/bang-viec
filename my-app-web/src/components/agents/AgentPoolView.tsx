@@ -28,6 +28,7 @@ interface AgentPoolViewProps {
   readyTasks: Card[];
   runningTasks: Card[];
   bridgeConnected: boolean;
+  managedWorkers: boolean;
   onToggleAutoDispatch: (enabled: boolean) => void;
   onDispatchNext: () => void;
   onDispatchSpecific: (cardId: string, agentId: AgentCliKey) => void;
@@ -51,6 +52,7 @@ export function AgentPoolView({
   readyTasks,
   runningTasks,
   bridgeConnected,
+  managedWorkers,
   onToggleAutoDispatch,
   onDispatchNext,
   onDispatchSpecific,
@@ -568,32 +570,36 @@ export function AgentPoolView({
             </div>
 
             <div className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3">
-              <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900 dark:text-white">
-                <Terminal className="w-4 h-4 text-slate-500" />
-                <span>Chạy CLI Agent cục bộ</span>
-              </div>
-              <div className="p-2.5 rounded-lg bg-slate-900 text-slate-100 font-mono text-[11.5px] leading-relaxed break-all">
-                node scripts/agent-worker.mjs --url {origin} --agent codex
-              </div>
-              <button
-                type="button"
-                onClick={() =>
-                  copyText(
-                    'bridge_cmd',
-                    `node scripts/agent-worker.mjs --url ${origin} --agent codex`,
-                    'Đã chép lệnh khởi chạy worker cục bộ.'
-                  )
-                }
-                className="w-full h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
-              >
-                {copiedId === 'bridge_cmd' ? (
-                  <Check className="w-3.5 h-3.5 text-emerald-600" />
-                ) : (
-                  <Copy className="w-3.5 h-3.5" />
-                )}
-                <span>Chép lệnh chạy worker</span>
-              </button>
-              <div className="space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800">
+              {!managedWorkers && (
+                <>
+                  <div className="flex items-center gap-2 text-[13.5px] font-semibold text-slate-900 dark:text-white">
+                    <Terminal className="w-4 h-4 text-slate-500" />
+                    <span>Chạy CLI Agent cục bộ</span>
+                  </div>
+                  <div className="p-2.5 rounded-lg bg-slate-900 text-slate-100 font-mono text-[11.5px] leading-relaxed break-all">
+                    node scripts/agent-worker.mjs --url {origin} --agent codex
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      copyText(
+                        'bridge_cmd',
+                        `node scripts/agent-worker.mjs --url ${origin} --agent codex`,
+                        'Đã chép lệnh khởi chạy worker cục bộ.'
+                      )
+                    }
+                    className="w-full h-8 rounded-lg border border-slate-200 dark:border-slate-700 text-[12.5px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center justify-center gap-1.5"
+                  >
+                    {copiedId === 'bridge_cmd' ? (
+                      <Check className="w-3.5 h-3.5 text-emerald-600" />
+                    ) : (
+                      <Copy className="w-3.5 h-3.5" />
+                    )}
+                    <span>Chép lệnh chạy worker</span>
+                  </button>
+                </>
+              )}
+              <div className={managedWorkers ? "space-y-1.5" : "space-y-1.5 pt-2 border-t border-slate-100 dark:border-slate-800"}>
                 <div className="text-[12px] font-medium text-slate-700 dark:text-slate-300">
                   Endpoint nạp task
                 </div>

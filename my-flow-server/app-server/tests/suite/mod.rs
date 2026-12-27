@@ -6,5 +6,6 @@ mod queue;
 mod queue_recovery;
 mod request_validation;
 mod research;
+mod runtime;
 mod workflows;
 mod workspace;
