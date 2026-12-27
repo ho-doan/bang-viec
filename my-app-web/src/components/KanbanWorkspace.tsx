@@ -15,7 +15,9 @@ import type {
 import { BOARD_THEMES } from '@/types/kanban';
 import { instantiateWorkflowSteps } from '@/data/workflows';
 import { pickBestAgentByComplexity } from '@/lib/complexity';
-import { createMemoryFromCard } from '@/lib/memory';
+import { createMemoryFromCard, readTaskMemory } from '@/lib/memory';
+import { createAssignmentMonitor } from '@/lib/assignmentMonitor';
+import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep } from '@/lib/workflowReview';
 import { createRunId } from '@/lib/taskMeta';
 import { createClientTraceId, traceClient } from '@/lib/debugLog';
 import type { ParsedJiraTicket } from '@/lib/jiraParser';
@@ -183,6 +185,8 @@ interface BridgeEvent {
     complexity?: Complexity;
     source: string;
     externalUrl: string | null;
+    workflowId?: string;
+    steps?: Card['workflowSteps'];
     targetRole: 'backlog' | 'ready';
   };
   createdAt: string;
@@ -231,6 +235,7 @@ function KanbanWorkspaceInner() {
   const searchInputRef = useRef<HTMLInputElement>(null);
   const toastTimerRef = useRef<number | null>(null);
   const processedEventIdsRef = useRef<Set<string>>(new Set());
+  const monitor = useRef<ReturnType<typeof createAssignmentMonitor> | null>(null);
   const initializedWorkspaceRef = useRef(false);
 
   const showToast = useCallback(
@@ -355,7 +360,6 @@ function KanbanWorkspaceInner() {
     (
       cardId: string,
       agentId: AgentCliKey,
-      reasonPrefix?: string,
       overrideRunId?: string | null
     ) => {
       const state = store.getState();
@@ -366,8 +370,12 @@ function KanbanWorkspaceInner() {
       const agent = state.agents.agents.find((a) => a.id === agentId);
       if (!board || !card || !agent) return false;
 
+      if (!overrideRunId && state.agents.bridgeTasks?.some((t) => t.cardId === cardId && ['running', 'needs_decision'].includes(t.status))) {
+        showToast('Worker đã nhận việc. Kiểm tra lượt đang chạy trước khi giao lại.');
+        return false;
+      }
       const runId = overrideRunId || createRunId();
-      const replacesRun = Boolean(card.currentRunId && card.currentRunId !== runId);
+      const replacesRun = card.currentRunId !== runId;
       const now = new Date().toISOString();
       const runningCol = board.columns.find((c) => c.role === 'running');
       dispatch(assignAgentToCard({ agentId, cardId }));
@@ -391,8 +399,11 @@ function KanbanWorkspaceInner() {
             assignedAgentId: agentId,
             agentStatus: 'running',
             agentSummary: null,
-            ...(replacesRun ? { agentBranch: null, evidence: undefined } : {}),
+            ...(replacesRun ? {
+              agentBranch: null, evidence: undefined, evidenceEdits: undefined, workflowSteps: freshSteps(card.workflowSteps),
+            } : {}),
             currentRunId: runId,
+            runSource: overrideRunId ? 'worker' : 'manual',
             runStartedAt: now,
             decisionQuestion: null,
           },
@@ -405,70 +416,16 @@ function KanbanWorkspaceInner() {
           cardId,
           runId,
           status: 'running',
-          text: `${reasonPrefix ? `${reasonPrefix} ` : ''}${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.`,
+          text: overrideRunId ? `Worker CLI ${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.` : `Điều phối thủ công cho ${agent.name}. Chưa xác nhận qua worker.`,
         })
       );
-      showToast(`${agent.name} đã nhận việc "${label}" (${runId}).`);
+      showToast(overrideRunId ? `${agent.name} đã nhận việc "${label}" (${runId}).` : `Đã giao thủ công cho ${agent.name}.`);
       return true;
     },
     [dispatch, showToast]
   );
 
-  const tryAutoDispatchForCard = useCallback(
-    (cardId: string) => {
-      const state = store.getState();
-      if (!state.agents.autoDispatch) return false;
-      const board =
-        state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
-        state.workspace.boards[0];
-      const card = board?.cards[cardId];
-      if (!board || !card) return false;
-
-      const best = pickBestAgentByComplexity(
-        card,
-        board,
-        state.agents.agents,
-        state.agents.queueOrder
-      );
-      if (!best) return false;
-      return dispatchCardToAgent(cardId, best.id, 'Tự động điều phối:');
-    },
-    [dispatchCardToAgent]
-  );
-
-  const tryAutoDispatchNextReady = useCallback(() => {
-    const state = store.getState();
-    if (!state.agents.autoDispatch) return false;
-    const board =
-      state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
-      state.workspace.boards[0];
-    const readyCol = board?.columns.find((c) => c.role === 'ready');
-    if (!board || !readyCol || readyCol.cardIds.length === 0) return false;
-
-    for (const cid of readyCol.cardIds) {
-      const card = board.cards[cid];
-      if (
-        !card ||
-        card.completed ||
-        card.agentStatus === 'failed' ||
-        card.agentStatus === 'stopped' ||
-        card.agentStatus === 'needs_decision'
-      ) {
-        continue;
-      }
-      const best = pickBestAgentByComplexity(
-        card,
-        board,
-        state.agents.agents,
-        state.agents.queueOrder
-      );
-      if (best) {
-        return dispatchCardToAgent(cid, best.id, 'Nhận việc kế tiếp từ hàng đợi:');
-      }
-    }
-    return false;
-  }, [dispatchCardToAgent]);
-
+  // Automatic assignments stay in Ready until a worker actually claims them.
   const syncWithBridge = useCallback(
     async (manual = false) => {
       try {
@@ -498,6 +455,9 @@ function KanbanWorkspaceInner() {
                 cardId: c.id,
                 boardId: board.id,
                 previousRunId: c.currentRunId ?? null,
+                preferredAgentId: state.agents.autoDispatch
+                  ? pickBestAgentByComplexity(c, board, state.agents.agents, state.agents.queueOrder)?.id
+                  : null,
                 ticketKey: c.ticketKey ?? null,
                 title: c.title,
                 description: c.description,
@@ -547,7 +507,8 @@ function KanbanWorkspaceInner() {
           return;
         }
         const data = await res.json();
-        dispatch(setBridgeStatus({ connected: true, revision: data?.revision }));
+        const tasks: BridgeTask[] = Array.isArray(data.tasks) ? data.tasks : [];
+        dispatch(setBridgeStatus({ connected: true, revision: data?.revision, tasks }));
         if (manual || (Array.isArray(data?.events) && data.events.length > 0)) {
           traceClient('bridge.sync.ok', {
             traceId: resTraceId,
@@ -588,10 +549,13 @@ function KanbanWorkspaceInner() {
                   dispatch(
                     importJiraTickets({
                       targetColumnId: targetCol.id,
+                      workflows: latest.workflows.workflows,
                       sourceAgent: ev.agentId,
                       tickets: [
                         {
                           cardId: ev.cardId,
+                          workflowId: ev.task.workflowId,
+                          steps: ev.task.steps,
                           ticketKey: ev.task.ticketKey,
                           title: ev.task.title,
                           description: ev.task.externalUrl
@@ -609,15 +573,17 @@ function KanbanWorkspaceInner() {
                       ],
                     })
                   );
-                  if (targetCol.role === 'ready') {
-                    tryAutoDispatchForCard(ev.cardId);
-                  }
                   appliedIds.push(ev.id);
                 }
                 continue;
               }
 
               if (!card) continue;
+              const task = tasks.find((item) => item.cardId === card.id);
+              if (task?.boardId && task.boardId !== curBoard.id) continue;
+              if (ev.runId && task?.runId && ev.runId !== task.runId) continue;
+              if (ev.type !== 'claimed' && ev.runId && card.currentRunId && ev.runId !== card.currentRunId) continue;
+              if (ev.type !== 'stopped' && task?.assignedAgentId && ev.agentId !== task.assignedAgentId) continue;
 
               const validAgentId = isKnownAgentId(ev.agentId, latest.agents.agents)
                 ? ev.agentId
@@ -627,7 +593,7 @@ function KanbanWorkspaceInner() {
 
               if (ev.type === 'claimed') {
                 if (validAgentId) {
-                  dispatchCardToAgent(ev.cardId, validAgentId, 'Worker CLI:', ev.runId);
+                  dispatchCardToAgent(ev.cardId, validAgentId, ev.runId);
                 }
                 appliedIds.push(ev.id);
               } else if (ev.type === 'progress') {
@@ -649,7 +615,9 @@ function KanbanWorkspaceInner() {
                     status: ev.stepStatus,
                     note: ev.stepNote,
                     evidence: ev.stepEvidence,
-                    updatedBy: agentName,
+                    updatedBy: ev.agentId,
+                    updatedAt: ev.createdAt,
+                    runId: ev.runId,
                   })
                 );
                 dispatch(
@@ -722,6 +690,8 @@ function KanbanWorkspaceInner() {
                   );
                 }
                 const nextEvidence = {
+                  ...card.evidence,
+                  ...ev.evidence,
                   prUrl: ev.evidence?.prUrl || card.evidence?.prUrl || '',
                   diffSummary: ev.evidence?.diffSummary || card.evidence?.diffSummary || '',
                   testLog: ev.evidence?.testLog || card.evidence?.testLog || '',
@@ -800,6 +770,14 @@ function KanbanWorkspaceInner() {
             if (appliedIds.length) dispatch(rememberBridgeEvents(appliedIds));
           }
         }
+        const latestBoard = getCurrentBoard();
+        if (latestBoard?.id === board.id) {
+          monitor.current ??= createAssignmentMonitor();
+          void monitor.current(latestBoard, tasks).catch(() => {
+            traceClient('workflow.audit.failed', { traceId: resTraceId }, 'warn');
+            showToast('Chưa lưu được sai lệch. Sẽ đối chiếu lại khi đồng bộ.');
+          });
+        }
         if (manual) {
           showToast(
             appliedIds.length > 0
@@ -854,6 +832,10 @@ function KanbanWorkspaceInner() {
     };
   }, [canSyncBridge, dispatch, syncWithBridge]);
 
+  useEffect(() => {
+    if (viewMode === 'overview') void dispatch(fetchProjectMemories());
+  }, [viewMode, dispatch]);
+
   useEffect(() => subscribeRealtime((resource) => {
     const { agents, workflows, ui } = store.getState();
     if ((resource === 'agents' || resource === 'all') && agents.settingsSync.status === 'ready' && !agents.settingsSync.dirty) {
@@ -862,7 +844,8 @@ function KanbanWorkspaceInner() {
     if ((resource === 'workflows' || resource === 'all') && workflows.syncStatus === 'ready' && !workflows.pending) {
       dispatch(retryWorkflowSync());
     }
-    if ((resource === 'memory' || resource === 'all') && ui.viewMode === 'memory') {
+    if ((resource === 'memory' || resource === 'all') &&
+        (ui.viewMode === 'memory' || ui.viewMode === 'overview' || ui.activeCardId)) {
       dispatch(fetchProjectMemories());
     }
   }), [dispatch]);
@@ -878,6 +861,7 @@ function KanbanWorkspaceInner() {
       addCard({
         id,
         columnId: firstCol.id,
+        workflows,
         title: 'Công việc mới',
         priority: 'medium',
         dueDate,
@@ -908,10 +892,7 @@ function KanbanWorkspaceInner() {
       if (prevAgentId && prevCard.agentStatus === 'running') {
         dispatch(releaseAgentAndRequeue({ agentId: prevAgentId, completed: false }));
       }
-      const dispatched = tryAutoDispatchForCard(cardId);
-      if (!dispatched) {
-        showToast('Đã đưa thẻ vào Ready chờ Agent CLI tiếp theo.');
-      }
+      showToast('Đã đưa thẻ vào Ready chờ Agent CLI xác nhận.');
       void syncWithBridge(false);
     } else if (
       fromColumnId !== toColumnId &&
@@ -927,7 +908,6 @@ function KanbanWorkspaceInner() {
       );
       if (destCol.role === 'review' || destCol.role === 'done') {
         dispatch(updateCard({ cardId, patch: { agentStatus: 'review' } }));
-        tryAutoDispatchNextReady();
       }
       void syncWithBridge(false);
     }
@@ -950,9 +930,7 @@ function KanbanWorkspaceInner() {
     const card = activeBoard.cards[cardId];
     if (!card) return;
     if (card.columnId === readyCol.id) {
-      if (!tryAutoDispatchForCard(cardId)) {
-        showToast('Hiện không có Agent CLI rảnh trong hàng đợi.');
-      }
+      void syncWithBridge(true);
       return;
     }
     handleMoveCard(cardId, card.columnId, readyCol.id, readyCol.cardIds.length);
@@ -969,6 +947,11 @@ function KanbanWorkspaceInner() {
     const agent = store.getState().agents.agents.find((a) => a.id === agentId);
     if (!board || !card) return;
 
+    if (card.runSource === 'worker' || store.getState().agents.bridgeTasks?.some((t) =>
+      t.cardId === cardId && t.status === 'running')) {
+      showToast('Worker đang quản lý lượt này. Chờ bàn giao qua API hoặc dừng đúng lượt.');
+      return;
+    }
     const agentName = agent?.name || agentId;
 
     if (outcome === 'done') {
@@ -1003,10 +986,7 @@ function KanbanWorkspaceInner() {
         })
       );
       dispatch(releaseAgentAndRequeue({ agentId, completed: true }));
-      const pickedNext = tryAutoDispatchNextReady();
-      if (!pickedNext) {
-        showToast(`${agentName} đã xong và xếp lại hàng chờ việc tiếp theo.`);
-      }
+      showToast(`${agentName} đã xong và xếp lại hàng chờ việc tiếp theo.`);
     } else {
       const readyCol = board.columns.find((c) => c.role === 'ready');
       if (readyCol && card.columnId !== readyCol.id) {
@@ -1082,11 +1062,10 @@ function KanbanWorkspaceInner() {
   const handleImportJiraTickets = (tickets: ParsedJiraTicket[], targetColumnId: string) => {
     const board = getCurrentBoard();
     const col = board?.columns.find((c) => c.id === targetColumnId);
-    dispatch(importJiraTickets({ tickets, targetColumnId, sourceAgent: 'danh sách dán vào' }));
+    dispatch(importJiraTickets({ tickets, targetColumnId, workflows, sourceAgent: 'danh sách dán vào' }));
     showToast(`Đã nạp ${tickets.length} task vào ${col?.title || 'bảng'}.`);
 
     if (col?.role === 'ready') {
-      tryAutoDispatchNextReady();
       void syncWithBridge(false);
     }
   };
@@ -1175,11 +1154,51 @@ function KanbanWorkspaceInner() {
     return () => window.removeEventListener('keydown', onKeyDown);
   });
 
-  const handleStopCard = (cardId: string, reason?: string) => {
+  const sendCoordinatorAction = async (
+    card: Card, action: 'stop' | 'decision', payload: Record<string, unknown>,
+  ) => {
+    const boardId = getCurrentBoard()?.id;
+    const task = store.getState().agents.bridgeTasks?.find((t) => t.cardId === card.id);
+    if (card.runSource !== 'worker' && !task?.runId) return 'manual';
+    const traceId = createClientTraceId();
+    try {
+      const response = await fetch('/api/queue/' + action, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
+        body: JSON.stringify({ cardId: card.id, runId: card.currentRunId, agentId: card.assignedAgentId, ...payload }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || 'Hàng đợi chưa xác nhận thao tác.');
+      const received = data.task ?? data.event;
+      const latest = getCurrentBoard();
+      if (!received || received.runId !== card.currentRunId || received.cardId !== card.id ||
+          boardId !== latest?.id || latest?.cards[card.id]?.currentRunId !== card.currentRunId) {
+        throw new Error('Chưa xác nhận được đúng lượt. Vui lòng đối chiếu lại hàng đợi.');
+      }
+      traceClient('coordinator.' + action, { traceId, taskId: card.id, runId: card.currentRunId });
+      if (action === 'stop' && data.memorySaved === false) return 'stop-pending-memory';
+      return 'worker';
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Không thể gửi lệnh điều phối.');
+      void syncWithBridge(false);
+      return null;
+    }
+  };
+
+  const handleStopCard = async (cardId: string, reason?: string) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     if (!card) return;
     const stopMsg = reason || 'Đã dừng agent giữa chừng theo lệnh điều phối.';
+    const result = await sendCoordinatorAction(card, 'stop', { reason: stopMsg });
+    if (!result) return;
+    if (result === 'worker' || result === 'stop-pending-memory') {
+      await syncWithBridge(false);
+      showToast(result === 'worker'
+        ? 'Hàng đợi đã xác nhận lệnh dừng.'
+        : 'Đã dừng lượt. Chưa lưu được Bộ nhớ, cần lưu lại đúng lượt sau khi khôi phục kho.');
+      return;
+    }
     const validAgentId =
       card.assignedAgentId && isKnownAgentId(card.assignedAgentId, store.getState().agents.agents)
         ? card.assignedAgentId
@@ -1206,30 +1225,18 @@ function KanbanWorkspaceInner() {
       dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: false }));
     }
     pushCardNotification(card, 'stopped', stopMsg);
-    const stopTraceId = createClientTraceId();
-    traceClient('coordinator.stop', {
-      traceId: stopTraceId,
-      taskId: cardId,
-      runId: card.currentRunId ?? null,
-      agentId: validAgentId,
-      detail: { reason: stopMsg },
-    }, 'warn');
-    void fetch('/api/queue/stop', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-trace-id': stopTraceId },
-      body: JSON.stringify({
-        cardId,
-        agentId: validAgentId ?? undefined,
-        reason: stopMsg,
-      }),
-    }).catch(() => {});
-    showToast('Đã gửi lệnh dừng agent giữa chừng.');
+    showToast('Đã dừng lượt điều phối thủ công trên bảng.');
   };
 
-  const handleAskDecision = (cardId: string, question: string) => {
-    const board = getCurrentBoard();
-    const card = board?.cards[cardId];
-    if (!card) return;
+  const handleAskDecision = async (cardId: string, question: string) => {
+    const card = getCurrentBoard()?.cards[cardId];
+    if (!card) return false;
+    const result = await sendCoordinatorAction(card, 'decision', { question });
+    if (!result) return false;
+    if (result === 'worker') {
+      await syncWithBridge(false);
+      return true;
+    }
     dispatch(
       updateCard({
         cardId,
@@ -1248,23 +1255,15 @@ function KanbanWorkspaceInner() {
       })
     );
     pushCardNotification(card, 'decision', question);
-    void fetch('/api/queue/decision', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json' },
-      body: JSON.stringify({
-        cardId,
-        agentId: card.assignedAgentId || 'agent',
-        runId: card.currentRunId ?? null,
-        question,
-      }),
-    }).catch(() => {});
     showToast('Đã chuyển thẻ sang trạng thái Cần bạn quyết định.');
+    return true;
   };
 
-  const handleAnswerDecision = (cardId: string, answer: string, resumeToReady: boolean) => {
+  const handleAnswerDecision = async (cardId: string, answer: string, resumeToReady: boolean) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
-    if (!board || !card) return;
+    if (!board || !card || card.agentStatus !== 'needs_decision') return false;
+    if (!await sendCoordinatorAction(card, 'decision', { answer, resumeToReady })) return false;
     const readyCol = board.columns.find((c) => c.role === 'ready');
     if (resumeToReady && readyCol && card.columnId !== readyCol.id) {
       dispatch(
@@ -1296,58 +1295,99 @@ function KanbanWorkspaceInner() {
         text: `Đã quyết định: ${answer}`,
       })
     );
-    const decisionTraceId = createClientTraceId();
-    traceClient('coordinator.decision_answered', {
-      traceId: decisionTraceId,
-      taskId: cardId,
-      runId: card.currentRunId ?? null,
-      detail: { resumeToReady },
-    });
     showToast('Đã lưu quyết định và đưa task tiếp tục.');
-    void fetch('/api/queue/decision', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-trace-id': decisionTraceId },
-      body: JSON.stringify({ cardId, answer, resumeToReady }),
-    })
-      .catch(() => {})
-      .finally(() => {
-        void syncWithBridge(false);
-      });
+    void syncWithBridge(false);
+    return true;
   };
 
-  const persistMemoryToServer = (memory: TaskMemory) => {
+  const writingMemory = useRef(new Set<string>());
+  const persistMemoryToServer = async (
+    card: Card,
+    action: 'save' | 'approve' | 'revision' | 'retry',
+    options: { draft?: TaskMemory; expectedUpdatedAt?: string; feedback?: string } = {}
+  ): Promise<TaskMemory | null> => {
+    const board = getCurrentBoard();
+    if (!board) return null;
+    if (writingMemory.current.has(card.id)) {
+      showToast('Đang lưu Bộ nhớ của thẻ này. Vui lòng chờ xác nhận.');
+      return null;
+    }
+    writingMemory.current.add(card.id);
     const traceId = createClientTraceId();
-    traceClient('memory.saved', {
-      traceId,
-      taskId: memory.taskId,
-      runId: memory.runId ?? null,
-    });
-    void fetch('/api/memory', {
-      method: 'POST',
-      headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
-      body: JSON.stringify(memory),
-    }).catch(() => {});
+    const checkCard = () => {
+      const current = getCurrentBoard();
+      const latest = current?.cards[card.id];
+      if (current?.id !== board.id || !latest || latest.currentRunId !== card.currentRunId ||
+          latest.columnId !== card.columnId || latest.agentStatus !== card.agentStatus) {
+        throw new Error('Thẻ đã đổi trạng thái. Hãy kiểm tra lại lượt chạy.');
+      }
+    };
+    try {
+      const [server] = options.draft ? [] : await readTaskMemory(card.id);
+      checkCard();
+      if (server?.runId && server.runId !== card.currentRunId && !card.currentRunId) {
+        throw new Error('Thẻ chưa đồng bộ lượt chạy từ Bộ nhớ.');
+      }
+      const labels = board.labels.filter((l) => card.labelIds.includes(l.id)).map((l) => l.name);
+      const note = options.draft ?? createMemoryFromCard({ ...card, memory: server ?? card.memory }, labels);
+      const queue = store.getState().agents;
+      const task = queue.bridgeConnected ? queue.bridgeTasks?.find((t) => t.cardId === card.id) : undefined;
+      const newFindings = assignmentDrift(card, board.id, task)
+        .filter((d) => !note.deviations?.some((saved) => saved.id === d.id));
+      if (newFindings.length) note.deviations = [...(note.deviations ?? []), ...newFindings];
+      if (action === 'approve') note.approvedAt = new Date().toISOString();
+      if (action === 'revision' || action === 'retry') {
+        const next = action === 'revision' ? (card.revisionCount ?? 0) + 1 : card.guardrails?.retryCount ?? 0;
+        if (action === 'revision') note.revisionCount = next;
+        note.deviations = [...(note.deviations ?? []), {
+          id: `${action}-${card.currentRunId || card.id}-${next}`,
+          kind: 'revision',
+          observed: options.feedback || card.agentSummary || 'Người điều phối yêu cầu chạy lại.',
+          expected: card.acceptanceCriteria,
+          correction: action === 'revision' ? 'Trả lại chỉnh sửa theo phản hồi.' : 'Yêu cầu chạy lại.',
+          prevention: 'Kiểm tra lại nguyên nhân và nộp bằng chứng mới cho bước liên quan.',
+        }];
+      }
+      const response = await fetch('/api/memory', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
+        body: JSON.stringify({ ...note, expectedUpdatedAt: options.expectedUpdatedAt ?? server?.updatedAt ?? '' }),
+      });
+      const data = await response.json();
+      if (!response.ok) throw new Error(data.error || `Lỗi Bộ nhớ HTTP ${response.status}.`);
+      const saved: TaskMemory = data.memory;
+      if (saved?.taskId !== card.id || (note.runId && saved.runId !== note.runId)) {
+        throw new Error('Máy chủ chưa xác nhận đúng thẻ và lượt chạy.');
+      }
+      checkCard();
+      traceClient('memory.saved', { traceId, taskId: card.id, runId: saved.runId ?? null });
+      return saved;
+    } catch (error) {
+      traceClient('memory.save.failed', { traceId, taskId: card.id, runId: card.currentRunId }, 'warn');
+      showToast(error instanceof Error ? error.message : 'Chưa lưu được Bộ nhớ.');
+      return null;
+    } finally {
+      writingMemory.current.delete(card.id);
+    }
   };
 
-  const handleSaveMemory = (cardId: string, memory: TaskMemory) => {
-    dispatch(
-      updateCard({
-        cardId,
-        patch: {
-          memory,
-          activityText: 'đã lưu vào Bộ nhớ dài hạn (ADR / Flow trước–sau)',
-        },
-      })
-    );
-    persistMemoryToServer(memory);
+  const handleSaveMemory = async (cardId: string, draft: TaskMemory, expectedUpdatedAt: string) => {
+    const card = getCurrentBoard()?.cards[cardId];
+    if (!card) return null;
+    const memory = await persistMemoryToServer(card, 'save', { draft, expectedUpdatedAt });
+    if (!memory) return null;
+    dispatch(updateCard({ cardId, patch: { memory, evidence: memory.evidence, evidenceEdits: undefined, activityText: 'đã lưu vào Bộ nhớ dài hạn' } }));
     showToast('Đã lưu vào Bộ nhớ dài hạn.');
+    return memory;
   };
 
-  const handleApproveCard = (cardId: string) => {
+  const handleApproveCard = async (cardId: string) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     const doneCol = board?.columns.find((c) => c.role === 'done');
     if (!board || !card) return;
+    const memory = await persistMemoryToServer(card, 'approve');
+    if (!memory) return;
     if (doneCol && card.columnId !== doneCol.id) {
       dispatch(
         moveCard({
@@ -1359,10 +1399,6 @@ function KanbanWorkspaceInner() {
         })
       );
     }
-    const labelNames = card.labelIds
-      .map((lid) => board.labels.find((l) => l.id === lid)?.name)
-      .filter((n): n is string => Boolean(n));
-    const memory = createMemoryFromCard(card, labelNames);
     dispatch(
       updateCard({
         cardId,
@@ -1370,19 +1406,22 @@ function KanbanWorkspaceInner() {
           completed: true,
           agentStatus: 'review',
           memory,
+          evidence: memory.evidence,
+          evidenceEdits: undefined,
           activityText: 'đã duyệt hoàn tất và lưu Bộ nhớ dài hạn',
         },
       })
     );
-    persistMemoryToServer(memory);
     showToast(`Đã duyệt hoàn tất "${card.ticketKey || card.title}" và lưu vào Bộ nhớ.`);
   };
 
-  const handleRequestRevision = (cardId: string, feedback: string) => {
+  const handleRequestRevision = async (cardId: string, feedback: string) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     const readyCol = board?.columns.find((c) => c.role === 'ready');
-    if (!board || !card) return;
+    if (!board || !card) return false;
+    const memory = await persistMemoryToServer(card, 'revision', { feedback });
+    if (!memory) return false;
     if (readyCol && card.columnId !== readyCol.id) {
       dispatch(
         moveCard({
@@ -1404,6 +1443,9 @@ function KanbanWorkspaceInner() {
           assignedAgentId: null,
           revisionCount: nextRev,
           revisionFeedback: feedback,
+          memory,
+          evidence: memory.evidence,
+          evidenceEdits: undefined,
           activityText: `đã trả lại vòng sửa #${nextRev}: "${feedback}"`,
         },
       })
@@ -1418,13 +1460,16 @@ function KanbanWorkspaceInner() {
     );
     showToast(`Đã trả task về Ready (vòng sửa #${nextRev}).`);
     void syncWithBridge(false);
+    return true;
   };
 
-  const handleRetryCard = (cardId: string) => {
+  const handleRetryCard = async (cardId: string) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     const readyCol = board?.columns.find((c) => c.role === 'ready');
     if (!board || !card) return;
+    const memory = await persistMemoryToServer(card, 'retry');
+    if (!memory) return;
     if (readyCol && card.columnId !== readyCol.id) {
       dispatch(
         moveCard({
@@ -1442,6 +1487,7 @@ function KanbanWorkspaceInner() {
         patch: {
           agentStatus: 'queued',
           assignedAgentId: null,
+          memory,
         },
       })
     );
@@ -1582,7 +1628,7 @@ function KanbanWorkspaceInner() {
             hasActiveFilters={hasActiveFilters}
             onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
             onAddCard={(colId, title, prio) =>
-              dispatch(addCard({ id: createId('t'), columnId: colId, title, priority: prio }))
+              dispatch(addCard({ id: createId('t'), columnId: colId, title, priority: prio, workflows }))
             }
             onToggleCardComplete={(cardId) => dispatch(toggleCardComplete(cardId))}
             onSendToReady={handleSendToReady}
@@ -1643,7 +1689,7 @@ function KanbanWorkspaceInner() {
               showToast(
                 enabled
                   ? 'Đã bật tự động giao việc khi sang Ready.'
-                  : 'Đã tắt tự động giao việc (chờ worker CLI cục bộ nhận).'
+                  : 'Đã tắt tự động nhận việc. Worker sẽ không nhận thẻ mới sau khi đồng bộ.'
               );
             }}
             onDispatchNext={handleDispatchNext}
@@ -1751,7 +1797,7 @@ function KanbanWorkspaceInner() {
                 ? activeCard.assignedAgentId
                 : queueOrder[0] || agents[0]?.id || 'codex';
             const uncheckedChecks = (activeCard.workflowSteps ?? []).filter(
-              (s) => s.stage === 'check' && s.status !== 'done' && s.status !== 'skipped'
+              (s) => s.stage === 'check' && !resolvedStep(s)
             ).length;
             handleCompleteAgentTask(activeCard.id, assigned, outcome, summary);
             if (outcome === 'done' && uncheckedChecks > 0) {
@@ -1760,7 +1806,7 @@ function KanbanWorkspaceInner() {
               );
             }
           }}
-          onSaveMemory={(memory) => handleSaveMemory(activeCard.id, memory)}
+          onSaveMemory={(memory, version) => handleSaveMemory(activeCard.id, memory, version)}
           onCopyNotice={showToast}
           onApplyWorkflow={(workflowId) => {
             const wf = workflows.find((w) => w.id === workflowId);

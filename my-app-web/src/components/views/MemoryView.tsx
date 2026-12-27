@@ -1,14 +1,13 @@
 import { useEffect, useMemo, useState } from 'react';
 import {
-  ArrowRight,
   BookOpen,
   Check,
   Copy,
   Download,
-  ExternalLink,
   RefreshCw,
   Search,
 } from 'lucide-react';
+import { MemoryDetails, RunHistory } from '../memory/MemoryDetails';
 import type { TaskMemory } from '@/types/kanban';
 import { downloadMemoryMarkdown, formatMemoryMarkdown } from '@/lib/memory';
 
@@ -26,6 +25,7 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
   const memories = useAppSelector(selectMemories);
   const status = useAppSelector(selectMemoryStatus);
   const loading = status === 'idle' || status === 'loading';
+  const [unresolvedOnly, setUnresolvedOnly] = useState(false);
   const [query, setQuery] = useState('');
   const [repoFilter, setRepoFilter] = useState('all');
   const [labelFilter, setLabelFilter] = useState('all');
@@ -57,10 +57,21 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
     return memories.filter(({ memory }) => {
       if (repoFilter !== 'all' && memory.repoUrl !== repoFilter) return false;
       if (labelFilter !== 'all' && !memory.labels.includes(labelFilter)) return false;
+      if (unresolvedOnly && !memory.deviations?.some((d) => !d.verification?.trim())) return false;
       if (!q) return true;
       const hay = [
         memory.ticketKey,
         memory.title,
+        memory.taskId,
+        memory.runId,
+        memory.workSummary,
+        memory.handoff,
+        memory.resultSummary,
+        memory.mermaidBefore,
+        memory.mermaidAfter,
+        JSON.stringify(memory.workflowSteps),
+        JSON.stringify(memory.evidence),
+        JSON.stringify(memory.deviations),
         memory.approach,
         memory.decisionCriteria,
         memory.flowBefore,
@@ -74,10 +85,10 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
         .toLowerCase();
       return hay.includes(q);
     });
-  }, [memories, query, repoFilter, labelFilter]);
+  }, [memories, query, repoFilter, labelFilter, unresolvedOnly]);
 
   const withFlowsCount = memories.filter(
-    (r) => r.memory.flowBefore.trim() || r.memory.flowAfter.trim()
+    (r) => r.memory.flowBefore.trim() || r.memory.flowAfter.trim() || r.memory.mermaidBefore || r.memory.mermaidAfter
   ).length;
 
   const handleCopy = async (memory: TaskMemory) => {
@@ -143,6 +154,10 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
             {loading ? 'Đang tải bộ nhớ…' : 'Tải lại bộ nhớ'}
           </button>
 
+          <label className="flex items-center gap-1.5 text-[12.5px] text-slate-700 dark:text-slate-300">
+            <input type="checkbox" checked={unresolvedOnly} onChange={(event) => setUnresolvedOnly(event.target.checked)} />
+            Sai lệch chưa xác minh
+          </label>
           {repos.length > 0 && (
             <select
               value={repoFilter}
@@ -192,7 +207,7 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
             {filtered.map(({ memory, boardId, boardTitle }) => (
               <article
                 key={memory.taskId}
-                className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4"
+                className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl p-5 space-y-4 [overflow-wrap:anywhere]"
               >
                 <div className="flex flex-wrap items-start justify-between gap-3">
                   <div className="space-y-1 min-w-0 flex-1">
@@ -205,7 +220,7 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
                       <span>· {boardTitle}</span>
                       {memory.agentId && <span>· {memory.agentId}</span>}
                       {memory.runId && <span className="font-mono">· {memory.runId}</span>}
-                      <span className="tabular-nums">· {memory.approvedAt.slice(0, 10)}</span>
+                      <span className="tabular-nums">· {(memory.updatedAt || memory.approvedAt).slice(0, 10)}</span>
                       {(memory.revisionCount ?? 0) > 0 && (
                         <span className="text-amber-700 dark:text-amber-400 tabular-nums">
                           · {memory.revisionCount} vòng sửa
@@ -258,84 +273,8 @@ export function MemoryView({ onOpenCard, onCopyNotice }: MemoryViewProps) {
                   </div>
                 </div>
 
-                <div className="grid grid-cols-1 md:grid-cols-2 gap-4 text-[13px]">
-                  <div className="space-y-1">
-                    <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
-                      Cách thực hiện
-                    </div>
-                    <p className="text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-                      {memory.approach || '—'}
-                    </p>
-                  </div>
-                  <div className="space-y-1">
-                    <div className="text-[12px] font-medium text-slate-500 dark:text-slate-400">
-                      Điều kiện / lý do sửa
-                    </div>
-                    <p className="text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-                      {memory.decisionCriteria || '—'}
-                    </p>
-                  </div>
-                </div>
-
-                {(memory.flowBefore || memory.flowAfter) && (
-                  <div className="grid grid-cols-1 md:grid-cols-[1fr_auto_1fr] gap-3 items-stretch pt-3 border-t border-slate-100 dark:border-slate-800 text-[12.5px]">
-                    <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-900/60 border border-slate-200/70 dark:border-slate-800 space-y-1">
-                      <div className="text-[11px] font-semibold text-slate-500 dark:text-slate-400">
-                        Flow trước khi sửa
-                      </div>
-                      <p className="text-slate-700 dark:text-slate-300 leading-relaxed whitespace-pre-line">
-                        {memory.flowBefore || 'Chưa mô tả.'}
-                      </p>
-                    </div>
-                    <div className="hidden md:flex items-center justify-center text-slate-400">
-                      <ArrowRight className="w-4 h-4" />
-                    </div>
-                    <div className="p-3 rounded-lg bg-emerald-50/50 dark:bg-emerald-950/20 border border-emerald-200/80 dark:border-emerald-900/60 space-y-1">
-                      <div className="text-[11px] font-semibold text-emerald-700 dark:text-emerald-400">
-                        Flow sau khi sửa
-                      </div>
-                      <p className="text-slate-800 dark:text-slate-200 leading-relaxed whitespace-pre-line">
-                        {memory.flowAfter || 'Chưa mô tả.'}
-                      </p>
-                    </div>
-                  </div>
-                )}
-
-                {memory.lessons && (
-                  <div className="text-[12.5px] text-slate-700 dark:text-slate-300 bg-amber-50/40 dark:bg-amber-950/15 border border-amber-200/70 dark:border-amber-900/50 px-3 py-2 rounded-lg">
-                    <span className="font-semibold text-amber-800 dark:text-amber-300">
-                      Bài học:{' '}
-                    </span>
-                    {memory.lessons}
-                  </div>
-                )}
-
-                {memory.evidence &&
-                  (memory.evidence.prUrl ||
-                    memory.evidence.diffSummary ||
-                    memory.evidence.testLog) && (
-                    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 pt-2 border-t border-slate-100 dark:border-slate-800 text-[12px] text-slate-500 dark:text-slate-400">
-                      {memory.evidence.testLog && (
-                        <span className="font-mono text-emerald-700 dark:text-emerald-400">
-                          Test: {memory.evidence.testLog}
-                        </span>
-                      )}
-                      {memory.evidence.diffSummary && (
-                        <span>Diff: {memory.evidence.diffSummary}</span>
-                      )}
-                      {memory.evidence.prUrl && (
-                        <a
-                          href={memory.evidence.prUrl}
-                          target="_blank"
-                          rel="noreferrer"
-                          className="inline-flex items-center gap-1 text-[#2557D6] dark:text-blue-400 hover:underline"
-                        >
-                          <span>PR</span>
-                          <ExternalLink className="w-3 h-3" />
-                        </a>
-                      )}
-                    </div>
-                  )}
+                <MemoryDetails memory={memory} />
+                <RunHistory key={memory.runId || memory.id} memory={memory} />
               </article>
             ))}
           </div>

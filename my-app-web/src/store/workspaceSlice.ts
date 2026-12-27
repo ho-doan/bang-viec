@@ -15,12 +15,13 @@ import type {
   TaskMemory,
   TaskPermissions,
   WorkflowStage,
+  WorkflowTemplate,
   WorkflowStepStatus,
   WorkspaceState,
 } from '@/types/kanban';
 import { createSeedWorkspace } from '@/data/seed';
 import {
-  DEFAULT_WORKFLOWS,
+  workflowForNewCard,
   inferWorkflowIdFromCard,
   instantiateWorkflowSteps,
 } from '@/data/workflows';
@@ -120,6 +121,7 @@ export interface CardPatch {
   agentBranch?: string | null;
   agentSummary?: string | null;
   currentRunId?: string | null;
+  runSource?: 'worker' | 'manual';
   runStartedAt?: string | null;
   guardrails?: TaskGuardrails;
   permissions?: TaskPermissions;
@@ -128,7 +130,9 @@ export interface CardPatch {
   revisionCount?: number;
   revisionFeedback?: string | null;
   evidence?: TaskEvidence;
+  evidenceEdits?: Partial<TaskEvidence>;
   memory?: TaskMemory | null;
+  workflowSteps?: CardWorkflowStep[];
   activityText?: string;
 }
 
@@ -339,6 +343,7 @@ export const workspaceSlice = createSlice({
         dueDate?: string | null;
         ticketKey?: string | null;
         source?: 'manual' | 'jira';
+        workflows?: WorkflowTemplate[];
       }>
     ) {
       const board = getActiveBoard(state);
@@ -347,7 +352,7 @@ export const workspaceSlice = createSlice({
       pushHistory(state);
       const now = new Date().toISOString();
       const defaultWfId = inferWorkflowIdFromCard([], action.payload.title);
-      const defaultWf = DEFAULT_WORKFLOWS.find((w) => w.id === defaultWfId);
+      const defaultWf = workflowForNewCard(defaultWfId, action.payload.workflows);
       const newCard: Card = {
         id: action.payload.id,
         columnId: action.payload.columnId,
@@ -415,6 +420,8 @@ export const workspaceSlice = createSlice({
           ParsedJiraTicket & {
             cardId?: string;
             source?: 'jira' | 'agent';
+            workflowId?: string;
+            steps?: CardWorkflowStep[];
             complexity?: Complexity;
             repoUrl?: string | null;
             baseBranch?: string | null;
@@ -424,6 +431,7 @@ export const workspaceSlice = createSlice({
         >;
         targetColumnId: string;
         sourceAgent?: string;
+        workflows?: WorkflowTemplate[];
       }>
     ) {
       const board = getActiveBoard(state);
@@ -461,8 +469,8 @@ export const workspaceSlice = createSlice({
           ? `được nạp bởi ${sourceLabel} vào ${col.title}`
           : `đã nạp từ danh sách bên ngoài vào ${col.title}`;
 
-        const inferredWfId = inferWorkflowIdFromCard(t.labels, t.title);
-        const inferredWf = DEFAULT_WORKFLOWS.find((w) => w.id === inferredWfId);
+        const inferredWfId = t.workflowId ?? inferWorkflowIdFromCard(t.labels, t.title);
+        const inferredWf = workflowForNewCard(inferredWfId, action.payload.workflows);
 
         board.cards[cardId] = {
           id: cardId,
@@ -518,8 +526,8 @@ export const workspaceSlice = createSlice({
                 },
               ]
             : [],
-          workflowId: inferredWf?.id ?? null,
-          workflowSteps: inferredWf ? instantiateWorkflowSteps(inferredWf) : [],
+          workflowId: t.workflowId ?? inferredWf?.id ?? null,
+          workflowSteps: t.steps ?? (inferredWf ? instantiateWorkflowSteps(inferredWf) : []),
           createdAt: now,
           updatedAt: now,
         };
@@ -535,6 +543,7 @@ export const workspaceSlice = createSlice({
       const { activityText, ...fields } = action.payload.patch;
       const now = new Date().toISOString();
       Object.assign(card, fields);
+      if ('evidence' in fields) card.evidenceRunId = card.currentRunId ?? null;
       card.updatedAt = now;
       if (activityText) {
         card.activities.unshift({
@@ -616,6 +625,7 @@ export const workspaceSlice = createSlice({
         if (toCol.role === 'ready') {
           card.completed = false;
           card.agentStatus = 'queued';
+          card.assignedAgentId = null;
           appendAgentLog(card, 'Đã đưa vào hàng đợi Sẵn sàng (Ready) chờ Agent nhận việc.', now);
         } else if (toCol.role === 'backlog') {
           card.completed = false;
@@ -789,25 +799,31 @@ export const workspaceSlice = createSlice({
         note?: string;
         evidence?: string;
         updatedBy?: string | null;
+        runId?: string | null;
+        updatedAt?: string;
       }>
     ) {
       const board = getActiveBoard(state);
       const card = board?.cards[action.payload.cardId];
       if (!board || !card || !Array.isArray(card.workflowSteps)) return;
-      const step =
-        (action.payload.stepId
-          ? card.workflowSteps.find((s) => s.id === action.payload.stepId)
-          : undefined) ||
-        (typeof action.payload.stepIndex === 'number'
-          ? card.workflowSteps[action.payload.stepIndex]
-          : undefined);
+      const step = action.payload.stepId
+        ? card.workflowSteps.find((s) => s.id === action.payload.stepId)
+        : typeof action.payload.stepIndex === 'number' ? card.workflowSteps[action.payload.stepIndex] : undefined;
       if (!step) return;
       const now = new Date().toISOString();
-      if (action.payload.status) step.status = action.payload.status;
+      if (action.payload.runId && card.currentRunId && action.payload.runId !== card.currentRunId) return;
+      if (action.payload.status) {
+        if (action.payload.runId || action.payload.status === 'pending' || action.payload.status === 'running') {
+          step.note = '';
+          step.evidence = '';
+        }
+        step.status = action.payload.status;
+      }
+      step.runId = action.payload.runId ?? card.currentRunId ?? null;
       if (typeof action.payload.note === 'string') step.note = action.payload.note;
       if (typeof action.payload.evidence === 'string') step.evidence = action.payload.evidence;
       if (action.payload.updatedBy !== undefined) step.updatedBy = action.payload.updatedBy;
-      step.updatedAt = now;
+      step.updatedAt = action.payload.updatedAt ?? now;
       card.updatedAt = now;
       board.updatedAt = now;
     },

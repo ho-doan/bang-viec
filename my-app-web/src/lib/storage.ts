@@ -53,14 +53,15 @@ function normalizeWorkspace(state: WorkspaceState): WorkspaceState {
           evidence: { ...createEmptyEvidence(), ...(c.evidence ?? {}) },
           revisionCount: c.revisionCount ?? 0,
         };
-        if (!c.workflowSteps || c.workflowSteps.length === 0) {
+        // An empty workflow can be deliberate. Never invent completed steps for past work.
+        if (!c.workflowSteps && !c.currentRunId && !c.completed) {
           const wfId = c.workflowId || inferWorkflowIdFromCard(names, c.title);
-          const wf = DEFAULT_WORKFLOWS.find((w) => w.id === wfId) || DEFAULT_WORKFLOWS[0];
+          const wf = DEFAULT_WORKFLOWS.find((w) => w.id === wfId);
           cards[id] = {
             ...c,
             ...sharedDefaults,
-            workflowId: wf.id,
-            workflowSteps: instantiateWorkflowSteps(wf, c.completed ? 'done' : 'pending'),
+            workflowId: wf?.id ?? c.workflowId ?? null,
+            workflowSteps: wf ? instantiateWorkflowSteps(wf) : [],
           };
         } else {
           cards[id] = { ...c, ...sharedDefaults };

@@ -23,10 +23,12 @@ import type {
 import { AGENT_STATUS_META } from '@/types/kanban';
 import { getAgentMatchScore, getRecommendedAgents } from '@/lib/complexity';
 import {
-  createEmptyEvidence,
   DEFAULT_TASK_GUARDRAILS,
   DEFAULT_TASK_PERMISSIONS,
 } from '@/lib/taskMeta';
+import { currentEvidence } from '@/lib/memory';
+import { useAppSelector } from '@/store/hooks';
+import { TestResult } from '../memory/MemoryDetails';
 import { buildAgentCommand } from '@/lib/jiraParser';
 import { formatRelativeTime } from '@/lib/date';
 import type { CardPatch } from '@/store/workspaceSlice';
@@ -39,10 +41,10 @@ interface CardAgentSectionProps {
   onSendToReady: () => void;
   onDispatchCard: (agentId: AgentCliKey) => void;
   onStopCard: (reason?: string) => void;
-  onAskDecision: (question: string) => void;
-  onAnswerDecision: (answer: string, resumeToReady: boolean) => void;
+  onAskDecision: (question: string) => Promise<boolean>;
+  onAnswerDecision: (answer: string, resumeToReady: boolean) => Promise<boolean>;
   onApproveCard: () => void;
-  onRequestRevision: (feedback: string) => void;
+  onRequestRevision: (feedback: string) => Promise<boolean>;
   onCompleteCard: (outcome: 'done' | 'failed', summary?: string) => void;
   onCopyNotice: (msg: string) => void;
 }
@@ -90,10 +92,8 @@ export function CardAgentSection({
     ...DEFAULT_TASK_PERMISSIONS,
     ...(card.permissions ?? {}),
   };
-  const evidence: TaskEvidence = {
-    ...createEmptyEvidence(),
-    ...(card.evidence ?? {}),
-  };
+  const latest = useAppSelector((s) => s.memory.records.find((m) => m.taskId === card.id));
+  const evidence = currentEvidence(card, latest);
 
   const cliCommand = commandAgent
     ? buildAgentCommand(
@@ -124,7 +124,7 @@ export function CardAgentSection({
   };
 
   const updateEvidence = (patch: Partial<TaskEvidence>) => {
-    onPatchCard({ evidence: { ...evidence, ...patch } });
+    onPatchCard({ evidence: { ...evidence, ...patch }, evidenceEdits: { ...card.evidenceEdits, ...patch } });
   };
 
   return (
@@ -194,11 +194,9 @@ export function CardAgentSection({
             />
             <button
               type="button"
-              onClick={() => {
+              onClick={async () => {
                 const msg = decisionDraft.trim();
-                if (!msg) return;
-                onAnswerDecision(msg, true);
-                setDecisionDraft('');
+                if (msg && await onAnswerDecision(msg, true)) setDecisionDraft('');
               }}
               className="h-8 px-3 rounded-md bg-[#2557D6] text-white text-[12px] font-medium hover:bg-[#1E46B0] whitespace-nowrap"
             >
@@ -335,10 +333,9 @@ export function CardAgentSection({
           />
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               const q = questionDraft.trim();
-              if (!q) return;
-              onAskDecision(q);
+              if (!q || !await onAskDecision(q)) return;
               setQuestionDraft('');
               setShowAskInput(false);
             }}
@@ -361,9 +358,9 @@ export function CardAgentSection({
           />
           <button
             type="button"
-            onClick={() => {
+            onClick={async () => {
               const fb = revisionDraft.trim() || 'Cần bổ sung bằng chứng và sửa lại theo tiêu chí.';
-              onRequestRevision(fb);
+              if (!await onRequestRevision(fb)) return;
               setRevisionDraft('');
               setShowRevisionInput(false);
             }}
@@ -482,6 +479,7 @@ export function CardAgentSection({
           placeholder="Log kiểm thử (vd: tsc 0 lỗi · vitest 14/14 pass · build OK)"
           className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-white dark:bg-[#192234] font-mono text-[11.5px] text-slate-800 dark:text-slate-100 focus:outline-none focus:border-[#2557D6]"
         />
+        <TestResult evidence={evidence} />
       </div>
 
       {card.agentSummary && (

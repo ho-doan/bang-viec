@@ -10,6 +10,10 @@ import {
 } from 'lucide-react';
 import type { CliAgent } from '@/types/kanban';
 import { COMPLEXITY_META } from '@/types/kanban';
+import { currentEvidence } from '@/lib/memory';
+import { TestResult } from '../memory/MemoryDetails';
+import { WorkflowReview } from '../card/WorkflowReview';
+import { inspectWorkflow, resolvedStep } from '@/lib/workflowReview';
 import { formatRelativeTime } from '@/lib/date';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { fetchOverview } from '@/store/overviewSlice';
@@ -18,9 +22,9 @@ import { selectOverview } from '@/store/selectors';
 interface OverviewViewProps {
   agents: CliAgent[];
   onOpenCard: (cardId: string) => void;
-  onAnswerDecision: (cardId: string, answer: string, resumeToReady: boolean) => void;
+  onAnswerDecision: (cardId: string, answer: string, resumeToReady: boolean) => Promise<boolean>;
   onApproveCard: (cardId: string) => void;
-  onRequestRevision: (cardId: string, feedback: string) => void;
+  onRequestRevision: (cardId: string, feedback: string) => Promise<boolean>;
   onStopCard: (cardId: string) => void;
   onRetryCard: (cardId: string) => void;
   onSwitchView: (mode: 'board' | 'agents') => void;
@@ -38,7 +42,9 @@ export function OverviewView({
 }: OverviewViewProps) {
   const dispatch = useAppDispatch();
   const { boardId, totalCards, doneCards, readyTasks, runningTasks, needsDecisionTasks, reviewTasks, issueTasks } = useAppSelector(selectOverview);
+  const records = useAppSelector((s) => s.memory.records);
   const { projectId, revision, dirty, status } = useAppSelector((state) => state.workspaceSync);
+  const bridge = useAppSelector((state) => state.agents);
   const [answerDrafts, setAnswerDrafts] = useState<Record<string, string>>({});
   const [revisionOpenId, setRevisionOpenId] = useState<string | null>(null);
   const [revisionDraft, setRevisionDraft] = useState('');
@@ -174,10 +180,9 @@ export function OverviewView({
                       />
                       <button
                         type="button"
-                        onClick={() => {
+                        onClick={async () => {
                           const msg = (answerDrafts[card.id] || '').trim();
-                          if (!msg) return;
-                          onAnswerDecision(card.id, msg, true);
+                          if (!msg || !await onAnswerDecision(card.id, msg, true)) return;
                           setAnswerDrafts((prev) => ({ ...prev, [card.id]: '' }));
                         }}
                         className="h-9 px-3.5 rounded-lg bg-[#2557D6] text-white text-[12.5px] font-medium hover:bg-[#1E46B0] whitespace-nowrap"
@@ -211,11 +216,11 @@ export function OverviewView({
                     ? agentMap.get(card.assignedAgentId as CliAgent['id'])
                     : null;
                   const steps = card.workflowSteps ?? [];
-                  const doneSteps = steps.filter(
-                    (s) => s.status === 'done' || s.status === 'skipped'
-                  ).length;
+                  const doneSteps = steps.filter(resolvedStep).length;
+                  const memory = records.find((m) => m.taskId === card.id);
+                  const evidence = currentEvidence(card, memory);
                   const hasEvidence = Boolean(
-                    card.evidence?.prUrl || card.evidence?.diffSummary || card.evidence?.testLog
+                    Object.values(evidence ?? {}).some(Boolean) || steps.some((s) => s.evidence?.trim())
                   );
                   const isRevising = revisionOpenId === card.id;
 
@@ -233,9 +238,9 @@ export function OverviewView({
                             </span>
                           )}
                           {agent && <span>· {agent.name}</span>}
-                          <span className="tabular-nums">
+                          {steps.length > 0 && <span className="tabular-nums">
                             · Checklist {doneSteps}/{steps.length}
-                          </span>
+                          </span>}
                           {(card.revisionCount ?? 0) > 0 && (
                             <span className="text-amber-700 dark:text-amber-400 tabular-nums">
                               · Vòng sửa #{card.revisionCount}
@@ -250,17 +255,19 @@ export function OverviewView({
                       <div className="text-[12px] text-slate-600 dark:text-slate-400 space-y-1">
                         {hasEvidence ? (
                           <>
-                            {card.evidence?.testLog && (
-                              <div className="font-mono text-[11.5px] text-emerald-700 dark:text-emerald-400 truncate">
-                                Test: {card.evidence.testLog}
+                            {evidence?.commit && <div className="font-mono truncate">Commit · {evidence.commit}</div>}
+                            <TestResult evidence={evidence} />
+                            {evidence?.testLog && (
+                              <div className="font-mono text-[11.5px] truncate">
+                                Test: {evidence.testLog}
                               </div>
                             )}
-                            {card.evidence?.diffSummary && (
-                              <div className="truncate">Diff: {card.evidence.diffSummary}</div>
+                            {evidence?.diffSummary && (
+                              <div className="truncate">Diff: {evidence.diffSummary}</div>
                             )}
-                            {card.evidence?.prUrl && (
+                            {evidence?.prUrl && (
                               <div className="truncate text-[#1E46B0] dark:text-blue-400">
-                                PR: {card.evidence.prUrl}
+                                PR: {evidence.prUrl}
                               </div>
                             )}
                           </>
@@ -271,6 +278,7 @@ export function OverviewView({
                         )}
                       </div>
 
+                      <WorkflowReview card={{ ...card, evidence }} />
                       {isRevising ? (
                         <div className="flex items-center gap-2 pt-1">
                           <input
@@ -283,9 +291,9 @@ export function OverviewView({
                           />
                           <button
                             type="button"
-                            onClick={() => {
+                            onClick={async () => {
                               const fb = revisionDraft.trim() || 'Cần bổ sung bằng chứng và sửa lại theo tiêu chí.';
-                              onRequestRevision(card.id, fb);
+                              if (!await onRequestRevision(card.id, fb)) return;
                               setRevisionDraft('');
                               setRevisionOpenId(null);
                             }}
@@ -314,7 +322,8 @@ export function OverviewView({
                             type="button"
                             onClick={() => {
                               setRevisionOpenId(card.id);
-                              setRevisionDraft('');
+                              const task = bridge.bridgeTasks?.find((t) => t.cardId === card.id);
+                              setRevisionDraft(inspectWorkflow(card, boardId, task, bridge.bridgeConnected).warnings.join(' '));
                             }}
                             className="h-8 px-3 rounded-md border border-slate-200 dark:border-slate-700 text-[12px] font-medium text-slate-700 dark:text-slate-200 hover:bg-slate-50 dark:hover:bg-slate-800 inline-flex items-center gap-1 whitespace-nowrap"
                           >
@@ -401,6 +410,7 @@ export function OverviewView({
                           </button>
                         </div>
 
+                        <WorkflowReview card={card} />
                         {card.taskBranch && (
                           <div className="flex items-center gap-1.5 text-[11.5px] font-mono text-slate-500 dark:text-slate-400">
                             <GitBranch className="w-3 h-3 shrink-0" />

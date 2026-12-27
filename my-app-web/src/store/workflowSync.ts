@@ -1,5 +1,4 @@
 import { createAction } from '@reduxjs/toolkit';
-import { DEFAULT_WORKFLOWS } from '@/data/workflows';
 import type { WorkflowTemplate } from '@/types/kanban';
 import {
   catalogReceived,
@@ -12,7 +11,8 @@ export const retryWorkflowSync = createAction('workflows/retrySync');
 export const useServerWorkflows = createAction('workflows/useServerCatalog');
 
 const endpoint = '/api/workflows';
-const originalDefaultIds = new Set(DEFAULT_WORKFLOWS.map(({ id }) => id));
+// The v1 browser cache only shipped these four templates.
+const originalDefaultIds = new Set(['wf_feature', 'wf_bugfix', 'wf_refactor', 'wf_hotfix']);
 
 class WorkflowConflict extends Error {}
 

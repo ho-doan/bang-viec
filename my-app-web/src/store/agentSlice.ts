@@ -1,4 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
+import type { BridgeTask } from '@/lib/workflowReview';
 import type { AgentCliKey, CliAgent, Complexity } from '@/types/kanban';
 
 export interface AgentSliceState {
@@ -7,6 +8,7 @@ export interface AgentSliceState {
   autoDispatch: boolean;
   bridgeRevision: number;
   bridgeConnected: boolean;
+  bridgeTasks?: BridgeTask[];
   lastSyncAt: string | null;
   settingsSync: AgentSettingsSync;
 }
@@ -328,9 +330,10 @@ export const agentSlice = createSlice({
 
     setBridgeStatus(
       state,
-      action: PayloadAction<{ connected: boolean; revision?: number }>
+      action: PayloadAction<{ connected: boolean; revision?: number; tasks?: BridgeTask[] }>
     ) {
       state.bridgeConnected = action.payload.connected;
+      state.bridgeTasks = action.payload.tasks;
       if (typeof action.payload.revision === 'number') {
         state.bridgeRevision = action.payload.revision;
       }

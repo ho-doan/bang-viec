@@ -36,12 +36,12 @@ interface CardModalProps {
   onSendToReady: () => void;
   onDispatchCard: (agentId: AgentCliKey) => void;
   onStopCard: (reason?: string) => void;
-  onAskDecision: (question: string) => void;
-  onAnswerDecision: (answer: string, resumeToReady: boolean) => void;
+  onAskDecision: (question: string) => Promise<boolean>;
+  onAnswerDecision: (answer: string, resumeToReady: boolean) => Promise<boolean>;
   onApproveCard: () => void;
-  onRequestRevision: (feedback: string) => void;
+  onRequestRevision: (feedback: string) => Promise<boolean>;
   onCompleteCard: (outcome: 'done' | 'failed', summary?: string) => void;
-  onSaveMemory: (memory: TaskMemory) => void;
+  onSaveMemory: (memory: TaskMemory, expectedUpdatedAt: string) => Promise<TaskMemory | null>;
   onCopyNotice: (msg: string) => void;
   onApplyWorkflow: (workflowId: string) => void;
   onUpdateWorkflowStep: (
@@ -338,6 +338,7 @@ export function CardModal({
           />
 
           <CardMemorySection
+            key={card.id}
             board={board}
             card={card}
             onSaveMemory={onSaveMemory}

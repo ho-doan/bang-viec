@@ -28,6 +28,7 @@ export interface WorkflowTemplate {
 
 export interface CardWorkflowStep {
   id: string;
+  runId?: string | null;
   title: string;
   stage: WorkflowStage;
   tool: string;
@@ -73,6 +74,13 @@ export interface TaskEvidence {
   prUrl: string;
   diffSummary: string;
   testLog: string;
+  testCommand?: string;
+  testExitCode?: number | null;
+  testedCommit?: string;
+  testRecordedAt?: string | null;
+  testStale?: boolean;
+  commit?: string;
+  diff?: string;
 }
 
 export interface AppNotification {
@@ -146,6 +154,26 @@ export interface ActivityItem {
   createdAt: string;
 }
 
+export type DeviationKind = 'coordination' | 'execution' | 'workflow' | 'revision';
+
+export interface Deviation {
+  id: string;
+  kind: DeviationKind;
+  observed: string;
+  expected?: string;
+  runId?: string | null;
+  agentId?: string | null;
+  recordedAt?: string;
+  evidence?: string;
+  cause?: string;
+  correction?: string;
+  reopen?: boolean;
+  prevention?: string;
+  verification?: string;
+  verifiedAt?: string | null;
+  verifiedRunId?: string | null;
+}
+
 export interface TaskMemory {
   id: string;
   taskId: string;
@@ -156,6 +184,15 @@ export interface TaskMemory {
   taskBranch?: string | null;
   labels: string[];
   agentId?: string | null;
+  workSummary?: string;
+  runStatus?: CardAgentStatus | null;
+  resultSummary?: string;
+  handoff?: string;
+  workflowId?: string | null;
+  workflowSteps?: CardWorkflowStep[];
+  mermaidBefore?: string;
+  mermaidAfter?: string;
+  deviations?: Deviation[];
   approach: string;
   decisionCriteria: string;
   flowBefore: string;
@@ -193,6 +230,7 @@ export interface Card {
   agentBranch?: string | null;
   agentSummary?: string | null;
   currentRunId?: string | null;
+  runSource?: 'worker' | 'manual';
   runStartedAt?: string | null;
   guardrails?: TaskGuardrails;
   permissions?: TaskPermissions;
@@ -201,6 +239,8 @@ export interface Card {
   revisionCount?: number;
   revisionFeedback?: string | null;
   evidence?: TaskEvidence;
+  evidenceRunId?: string | null;
+  evidenceEdits?: Partial<TaskEvidence>;
   memory?: TaskMemory | null;
   agentLogs?: AgentLogEntry[];
   workflowId?: string | null;

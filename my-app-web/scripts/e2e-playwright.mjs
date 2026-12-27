@@ -255,6 +255,32 @@ async function run() {
   // =========================================================================
   // SUITE B — Card CRUD, Inputs, Guardrails, Workflow, Checklist, Comments, Sidebar & Memory (7–21)
   // =========================================================================
+  await step('06a. Memory unavailable prevents approval, preserves the review card and explains the failure', async () => {
+    const reviewer = await context.newPage();
+    const expectedFailures = [];
+    const errors = [];
+    reviewer.on('pageerror', (error) => errors.push(error.message));
+    reviewer.on('response', (res) => { if (res.status() >= 400) expectedFailures.push([res.status(), new URL(res.url()).pathname]); });
+    try {
+      await reviewer.goto(BASE_URL, { waitUntil: 'networkidle' });
+      await openTab(reviewer, 'Tổng quan');
+      await reviewer.route('**/api/memory', (route) => route.request().method() === 'POST'
+        ? route.fulfill({ status: 503, json: { error: 'Kho tạm không ghi được.' } })
+        : route.continue());
+      const item = reviewer.locator('section').filter({ hasText: /Chờ duyệt & bằng chứng/ })
+        .locator('div.p-4').filter({ hasText: 'BV-108' }).first();
+      const button = item.getByRole('button', { name: 'Duyệt hoàn tất' });
+      await button.click({ timeout: 6000 });
+      await reviewer.getByText('Kho tạm không ghi được.', { exact: true }).waitFor({ timeout: 3000 });
+      assert(await button.isVisible(), 'Review card disappeared after an unsuccessful write');
+      assert(JSON.stringify(expectedFailures) === JSON.stringify([[503, '/api/memory']]), 'Unexpected failed request ' + JSON.stringify(expectedFailures));
+      assert(!errors.length, 'Unexpected browser errors ' + errors.join(', '));
+      await reviewer.screenshot({ path: path.join(SCREENSHOT_DIR, 'approval_refused.png') });
+    } finally {
+      await reviewer.close();
+    }
+  });
+
   await step('07. Create task, trigger branch collision warning & generate unique branch', async () => {
     await page.getByText('BV-104').first().click();
     const dialog = page.getByRole('dialog');
@@ -450,12 +476,34 @@ async function run() {
     await dialog.getByRole('button', { name: 'Gom từ task' }).click();
     await dialog.getByPlaceholder(/Luồng cũ chạy thế nào/).fill('Mỗi request 401 đều tự gọi /refresh riêng lẻ.');
     await dialog.getByPlaceholder(/Luồng mới xử lý thế nào/).fill('Dùng single-flight mutex gom toàn bộ 401 chờ chung 1 lần refresh.');
+    await dialog.getByLabel('Công việc đã làm').fill('Gom refresh token cho nhiều request song song.');
+    const before = dialog.getByLabel('Mermaid trước khi sửa');
+    await before.fill('flowchart TD\n A --> B\n click B "https://example.invalid"');
+    await dialog.getByText(/Không thể vẽ sơ đồ/).waitFor({ timeout: 5000 });
+    await before.fill('flowchart LR\n A[401] --> B[Refresh]');
+    await dialog.getByLabel('Mermaid sau khi sửa').fill('flowchart LR\n A[401] --> M[Mutex] --> B[Refresh]');
+    await dialog.getByText('Diff, commit và kiểm thử').click();
+    await dialog.getByLabel('Commit SHA').fill('abcde1234567');
+    await dialog.getByLabel('Lệnh kiểm thử', { exact: true }).fill('npm test -- refresh');
+    await dialog.getByLabel('Mã thoát kiểm thử').fill('0');
+    await dialog.getByLabel('Nhật ký kiểm thử').fill('refresh concurrent requests · 3/3');
+    await dialog.getByLabel('Trích đoạn git diff').fill('-refresh()\n+singleFlight(refresh)');
+    await dialog.getByRole('button', { name: /Ghi sai lệch/ }).click();
+    await dialog.getByLabel('Thực tế đã xảy ra').fill('Giao nhầm nhánh khi thử refresh.');
+    await dialog.getByLabel('Nguyên nhân đã xác định').fill('Chưa kiểm tra checkout trước khi sửa.');
+    await dialog.getByLabel('Lần sau cần kiểm tra gì').fill('Đối chiếu nhánh trên thẻ trước khi chạy.');
+    await dialog.getByLabel('Bàn giao cho phiên sau').fill('Chạy lại ca 401 đồng thời trước khi merge.');
     await dialog.getByPlaceholder(/Rủi ro dễ gặp lại/).fill('Đặt timeout cho promise mutex để tránh deadlock.');
     await dialog.getByRole('button', { name: 'Lưu vào Bộ nhớ' }).click();
     await page.waitForTimeout(500);
 
     const apiCheck = await apiJson('/api/memory?q=single-flight');
-    assert(apiCheck.ok && apiCheck.json.memories.some((m) => m.title === createdTaskTitle), 'Memory not saved to /api/memory');
+    const saved = apiCheck.json.memories.find((m) => m.title === createdTaskTitle);
+    assert(apiCheck.ok && saved?.workSummary.includes('refresh token') && saved.mermaidAfter.includes('Mutex'), 'Missing workflow details');
+    assert(saved.evidence.commit === 'abcde1234567' && saved.deviations[0].recordedAt, 'Missing proof or incident time');
+    assert(saved.evidence.testedCommit === saved.evidence.commit && saved.evidence.testExitCode === 0,
+      'Saved checks did not retain their target revision');
+    assert(saved.handoff.includes('401 đồng thời') && saved.workflowSteps.length > 0, 'Missing handoff or step history');
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '02_card_modal.png') });
   });
 
@@ -886,10 +934,11 @@ async function run() {
     await page.locator('button[title="Xoá quy trình này"]').click();
     assert((await page.getByRole('heading', { name: customWfName }).count()) === 0, 'Custom workflow was not deleted');
     await page.getByRole('button', { name: 'Khôi phục các mẫu mặc định' }).click();
-    await page.getByText(/Bộ quy trình \(8\)/).waitFor();
+    await page.getByText(/Bộ quy trình \(10\)/).waitFor();
     await page.waitForFunction(() => {
       const saved = JSON.parse(localStorage.getItem('bangviec_workflows_v2') || 'null');
-      return saved && !saved.pending && saved.workflows.length === 8;
+      return saved && !saved.pending && saved.workflows.length === 10 &&
+        saved.workflows.some((w) => w.id === 'wf_spike') && saved.workflows.some((w) => w.id === 'wf_code_review');
     });
   });
 
@@ -903,6 +952,25 @@ async function run() {
     assert(body.includes('BV-109') && body.includes('BV-110'), 'Seeded memories missing');
     assert(body.includes('single-flight mutex'), 'Saved task memory flowAfter missing');
     assert(body.includes('Flow trước khi sửa') && body.includes('Flow sau khi sửa'), 'Flow diff panels missing');
+    const record = page.locator('article').filter({ hasText: createdTaskTitle });
+    await page.getByLabel('Sai lệch chưa xác minh').check();
+    await record.getByText(/Giao nhầm nhánh/).waitFor();
+    assert((await page.getByText('BV-109').count()) === 0, 'Resolved item included in unresolved filter');
+    for (const name of ['Flow trước khi sửa', 'Flow sau khi sửa']) {
+      const img = record.getByRole('img', { name });
+      await img.waitFor({ timeout: 10000 });
+      assert(await img.evaluate(async (el) => { await el.decode(); return el.naturalWidth > 0; }), 'Invalid diagram ' + name);
+    }
+    await record.getByText('Xem diff').click();
+    await record.getByText(/\+singleFlight\(refresh\)/).waitFor();
+    await record.screenshot({ path: path.join(SCREENSHOT_DIR, 'memory_details.png') });
+    const downloading = page.waitForEvent('download');
+    await record.getByRole('button', { name: 'Tải Markdown', exact: true }).click();
+    const content = fs.readFileSync(await (await downloading).path(), 'utf8');
+    for (const part of ['```mermaid', '```diff', 'abcde1234567', 'npm test -- refresh', 'Mã thoát kiểm thử', 'Các bước thực hiện', '401 đồng thời', 'Giao nhầm nhánh', 'Chưa kiểm tra checkout']) {
+      assert(content.includes(part), 'Markdown missing ' + part);
+    }
+    await page.getByLabel('Sai lệch chưa xác minh').uncheck();
   });
 
   await step('46. MemoryView search, repo filter & label filter narrow results', async () => {
@@ -1061,7 +1129,7 @@ async function run() {
     // Complete both RT tasks to keep queue clean
     await apiJson('/api/queue/complete', {
       method: 'POST',
-      body: JSON.stringify({ cardId: c.json.task.cardId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
+      body: JSON.stringify({ cardId: c.json.task.cardId, runId: c.json.task.runId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
     });
     const c2 = await apiJson('/api/queue/claim', {
       method: 'POST',
@@ -1074,7 +1142,7 @@ async function run() {
     if (c2.json?.task) {
       await apiJson('/api/queue/complete', {
         method: 'POST',
-        body: JSON.stringify({ cardId: c2.json.task.cardId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
+        body: JSON.stringify({ cardId: c2.json.task.cardId, runId: c2.json.task.runId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
       });
     }
   });
@@ -1102,7 +1170,7 @@ async function run() {
     assert(c1.json.task.runId === c2.json.task.runId, 'Double claim should return identical runId');
     await apiJson('/api/queue/complete', {
       method: 'POST',
-      body: JSON.stringify({ cardId: dcCardId, agentId: aid, outcome: 'done' }),
+      body: JSON.stringify({ cardId: dcCardId, agentId: aid, runId: c1.json.task.runId, outcome: 'done' }),
     });
   });
 
@@ -1124,11 +1192,11 @@ async function run() {
     assert(c.json?.task?.cardId === stpCardId, 'Stop test claim failed');
     await apiJson('/api/queue/stop', {
       method: 'POST',
-      body: JSON.stringify({ cardId: stpCardId, reason: 'E2E stop check' }),
+      body: JSON.stringify({ cardId: stpCardId, runId: c.json.task.runId, reason: 'E2E stop check' }),
     });
     const comp = await apiJson('/api/queue/complete', {
       method: 'POST',
-      body: JSON.stringify({ cardId: stpCardId, agentId: aid, outcome: 'done', summary: 'Finished late' }),
+      body: JSON.stringify({ cardId: stpCardId, agentId: aid, runId: c.json.task.runId, outcome: 'done', summary: 'Finished late' }),
     });
     assert(comp.json?.task?.status === 'stopped', `Expected stopped status, got ${comp.json?.task?.status}`);
   });
@@ -1168,6 +1236,14 @@ async function run() {
 
     await triggerBridgeSyncViaUI(page);
 
+    // Open a draft before the worker receives its first run.
+    await openTab(page, 'Bảng');
+    await page.getByText('BV-901').first().click();
+    const draftDialog = page.getByRole('dialog');
+    await draftDialog.getByRole('button', { name: 'Gom từ task' }).click();
+    const draftSummary = draftDialog.getByLabel('Công việc đã làm');
+    await draftSummary.fill('Draft on the previous unclaimed card');
+
     // 54c. Claim #1 + step evidence + decision question
     const claim1 = await apiJson('/api/queue/claim', {
       method: 'POST',
@@ -1175,6 +1251,16 @@ async function run() {
     });
     assert(claim1.json?.task?.cardId === ingestedCardId, `Expected ${ingestedCardId}, got ${claim1.json?.task?.cardId}`);
     firstClaimRunId = claim1.json.task.runId;
+    const oldDraft = draftDialog.getByRole('button', { name: 'Tải bản nháp cũ' });
+    await oldDraft.waitFor({ timeout: 12000 });
+    assert(!(await draftSummary.inputValue()).includes('Draft on the previous'), 'Draft was relabelled as new-run evidence');
+    const oldDownload = page.waitForEvent('download');
+    await oldDraft.click();
+    const draftFile = fs.readFileSync(await (await oldDownload).path(), 'utf8');
+    assert(draftFile.includes('Draft on the previous') && !draftFile.includes(firstClaimRunId), 'Old draft was discarded or reassigned');
+    await draftDialog.getByRole('button', { name: 'Bỏ bản nháp cũ' }).click();
+    await closeCardModal(page);
+    const beforeStep = realtimeEvents.length;
 
     const stepRes = await apiJson('/api/queue/step', {
       method: 'POST',
@@ -1189,6 +1275,15 @@ async function run() {
       }),
     });
     assert(stepRes.ok, 'Step update failed');
+    const snapshot = (await apiJson('/api/memory?taskId=' + ingestedCardId)).json.memories[0];
+    assert(snapshot?.runId === firstClaimRunId && snapshot.workflowSteps[0].evidence === 'curl 502 log captured',
+      'Running workflow is not readable in memory');
+    // The WebSocket frame and the HTTP response travel over independent connections.
+    const frameDeadline = Date.now() + 4000;
+    while (!realtimeEvents.slice(beforeStep).includes('memory') && Date.now() < frameDeadline) {
+      await page.waitForTimeout(25);
+    }
+    assert(realtimeEvents.slice(beforeStep).includes('memory'), 'Running step did not invalidate memory');
 
     const decAsk = await apiJson('/api/queue/decision', {
       method: 'POST',
@@ -1200,6 +1295,15 @@ async function run() {
       }),
     });
     assert(decAsk.ok, 'Decision ask failed');
+    const provisional = await apiJson('/api/queue/complete', {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId: ingestedCardId, agentId: 'claude', runId: firstClaimRunId,
+        summary: 'Partial CLI diagnostics', evidence: { commit: 'ee905ca', testLog: 'Observed before decision' },
+      }),
+    });
+    assert(provisional.json?.task?.status === 'needs_decision' && provisional.json?.requeued === false &&
+      provisional.json?.pendingMemory?.evidence?.commit === 'ee905ca', 'The paused report was discarded or incorrectly completed');
 
     await triggerBridgeSyncViaUI(page);
     await openTab(page, 'Tổng quan');
@@ -1292,8 +1396,25 @@ async function run() {
     await bv901Review.getByPlaceholder(/Nêu rõ điểm cần Agent sửa lại/).fill('Bổ sung test case payload rỗng');
     const submitRevBtn = bv901Review.getByRole('button', { name: 'Gửi trả lại' });
     await submitRevBtn.evaluate((el) => el.scrollIntoView({ block: 'center' }));
+    // A success status with the wrong identity must leave the feedback and review card intact.
+    const wrongReceipt = (route) => route.fulfill({ json: { memory: { taskId: 'someone-else', runId: thirdClaimRunId } } });
+    await page.route('**/api/memory', wrongReceipt, { times: 1 });
+    await submitRevBtn.click();
+    await page.getByText(/Máy chủ chưa xác nhận đúng thẻ/).first().waitFor({ timeout: 4000 });
+    assert((await bv901Review.getByPlaceholder(/Nêu rõ điểm cần Agent sửa lại/).inputValue()).includes('payload rỗng'), 'Failed revision lost feedback');
     await submitRevBtn.click();
     await page.waitForTimeout(600);
+
+    const history = (await apiJson('/api/memory?taskId=' + ingestedCardId + '&includeHistory=true')).json.memories;
+    const latest = history.find((m) => m.runId === thirdClaimRunId);
+    assert(history.some((m) => m.runId === firstClaimRunId && m.resultSummary.includes('DLQ 7 ngày') &&
+      m.resultSummary.includes('Partial CLI diagnostics') && m.evidence.commit === 'ee905ca' &&
+      m.workflowSteps[0].evidence === 'curl 502 log captured'), 'Question, report, answer or step missing from decision run');
+    assert(latest?.evidence?.commit !== 'ee905ca', 'Pending proof leaked across runs');
+    assert(history.some((m) => m.runId === secondClaimRunId && m.runStatus === 'stopped'), 'Stopped run missing from history');
+    assert(latest?.deviations.some((d) => d.kind === 'revision' && d.observed.includes('payload rỗng') && d.runId === thirdClaimRunId), 'Revision missing from memory');
+    assert(latest?.deviations.some((d) => d.kind === 'workflow'), 'Incomplete steps should be recorded');
+    assert(!latest?.workflowSteps.some((s) => s.evidence === 'curl 502 log captured'), 'Leaked evidence from an earlier run');
 
     // Check timeline taskId/runId/revision in modal
     await openTab(page, 'Bảng');
@@ -1312,11 +1433,69 @@ async function run() {
     await bv108Review.waitFor();
     const approve108Btn = bv108Review.getByRole('button', { name: 'Duyệt hoàn tất' });
     await approve108Btn.evaluate((el) => el.scrollIntoView({ block: 'center' }));
-    await approve108Btn.click();
-    await page.waitForTimeout(400);
+    // Simulate an MCP edit after the workspace was loaded, then a double approval.
+    const updated = await apiJson('/api/memory', {
+      method: 'POST',
+      body: JSON.stringify({
+        taskId: 't_108', runId: 'run_bv108_b2', title: 'Docs', ticketKey: 'BV-108',
+        evidence: { commit: 'aaddff1155', diff: '', testLog: 'MCP test after redaction' },
+      }),
+    });
+    assert(updated.ok, 'MCP edit failed');
+    await bv108Review.getByText(/MCP test after redaction/).waitFor({ timeout: 4000 });
+    const changeProof = async (evidence) => {
+      const result = await apiJson('/api/memory', {
+        method: 'POST', body: JSON.stringify({ taskId: 't_108', runId: 'run_bv108_b2', title: 'Docs', evidence }),
+      });
+      assert(result.ok, 'Updating the reviewed revision failed');
+    };
+    await changeProof({ commit: 'c0ffee11' });
+    const stale = bv108Review.getByText(/Kết quả kiểm thử đã cũ/);
+    await stale.waitFor({ timeout: 5000 });
+    await bv108Review.getByText(/Đã ghi cho aaddff1155/).waitFor();
+    await changeProof({ testCommand: 'npm run build', testExitCode: 0, testLog: 'Fresh build at c0ffee11' });
+    await stale.waitFor({ state: 'hidden', timeout: 5000 });
+    await bv108Review.getByText(/Fresh build at c0ffee11/).waitFor();
+    const endpoint = '**/api/memory';
+    let allowSave;
+    const gate = new Promise((resolve) => { allowSave = resolve; });
+    const waitForPost = Promise.withResolvers();
+    const hold = async (route) => {
+      if (route.request().method() !== 'POST') return route.continue();
+      waitForPost.resolve();
+      await gate;
+      return route.continue();
+    };
+    await page.route(endpoint, hold);
+    try {
+      await approve108Btn.click();
+      await Promise.race([waitForPost.promise, page.waitForTimeout(3000).then(() => { throw new Error('Approval request did not start'); })]);
+      await approve108Btn.click();
+      await page.getByText(/Đang lưu Bộ nhớ của thẻ này/).first().waitFor({ timeout: 3000 });
+    } finally {
+      allowSave();
+      await approve108Btn.waitFor({ state: 'hidden', timeout: 5000 });
+      await page.unroute(endpoint, hold);
+    }
+    const approved = (await apiJson('/api/memory?taskId=t_108')).json.memories[0];
+    assert(approved?.approvedAt && approved.evidence.testLog === 'Fresh build at c0ffee11' && !approved.evidence.diffSummary &&
+      approved.evidence.commit === 'c0ffee11' && approved.evidence.testedCommit === 'c0ffee11', 'Approval overwrote latest proof with stale evidence');
     await openTab(page, 'Bộ nhớ');
     assert((await page.innerText('body')).includes('BV-108'), 'Approved BV-108 did not auto-capture into Bộ nhớ');
+    const historyRequests = [];
+    const countHistory = (req) => {
+      if (req.url().includes('includeHistory=true')) historyRequests.push(req.url());
+    };
+    page.on('request', countHistory);
+    const record901 = page.locator('article').filter({ hasText: 'BV-901' }).first();
+    await record901.getByText('Lịch sử lượt chạy').click();
+    const previous = record901.locator('summary').filter({ hasText: firstClaimRunId });
+    await previous.waitFor({ timeout: 6000 });
+    await previous.click({ timeout: 3000 });
+    await record901.getByText(/Trả lời · Có, lưu vào DLQ 7 ngày/).first().waitFor({ timeout: 3000 });
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '03_memory_after_loop.png') });
+    page.off('request', countHistory);
+    assert(historyRequests.length === 1, 'Nested details triggered ' + historyRequests.length + ' history reads');
   });
 
   await step('55. Stale /api/queue/sync does not evict freshly ingested Ready task', async () => {

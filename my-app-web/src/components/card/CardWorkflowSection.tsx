@@ -20,6 +20,9 @@ import {
 } from '@/types/kanban';
 import { CheckboxButton } from '@/components/shared';
 
+import { resolvedStep } from '@/lib/workflowReview';
+import { WorkflowReview } from './WorkflowReview';
+
 interface CardWorkflowSectionProps {
   card: Card;
   workflows: WorkflowTemplate[];
@@ -65,7 +68,7 @@ export function CardWorkflowSection({
   const agentMap = new Map(agents.map((a) => [a.id, a.name]));
   const currentWf = workflows.find((w) => w.id === card.workflowId);
 
-  const doneCount = steps.filter((s) => s.status === 'done' || s.status === 'skipped').length;
+  const doneCount = steps.filter(resolvedStep).length;
   const totalCount = steps.length;
   const progressPct = totalCount > 0 ? Math.round((doneCount / totalCount) * 100) : 0;
 
@@ -185,6 +188,7 @@ export function CardWorkflowSection({
         </div>
       )}
 
+      <WorkflowReview card={card} />
       {steps.length === 0 ? (
         <p className="text-[12.5px] text-slate-500 dark:text-slate-400 py-2">
           Chưa gắn quy trình. Chọn luồng rồi nhấn <strong>Áp dụng</strong>.
@@ -211,7 +215,7 @@ export function CardWorkflowSection({
                     onClick={() =>
                       onUpdateStep(step.id, {
                         status: isChecked ? 'pending' : 'done',
-                        updatedBy: card.assignedAgentId || 'người điều phối',
+                        updatedBy: 'Người điều phối',
                       })
                     }
                     className="mt-0.5"
@@ -283,7 +287,7 @@ export function CardWorkflowSection({
                         defaultValue={step.note || ''}
                         placeholder="Ghi kết quả, output test, commit hoặc link PR..."
                         onBlur={(e) => {
-                          onUpdateStep(step.id, { note: e.target.value.trim() });
+                          onUpdateStep(step.id, { note: e.target.value.trim(), updatedBy: 'Người điều phối' });
                           setEditingNoteId(null);
                         }}
                         onKeyDown={(e) => {
@@ -302,7 +306,7 @@ export function CardWorkflowSection({
                       onChange={(e) =>
                         onUpdateStep(step.id, {
                           status: e.target.value as WorkflowStepStatus,
-                          updatedBy: card.assignedAgentId || 'người điều phối',
+                          updatedBy: 'Người điều phối',
                         })
                       }
                       className={`h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11px] font-medium focus:outline-none focus:border-[#2557D6] ${statusMeta.textClass}`}
