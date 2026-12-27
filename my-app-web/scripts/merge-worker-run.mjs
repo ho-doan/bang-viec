@@ -63,6 +63,7 @@ async function merge() {
   requireState(receipts.length === 1, 'Không tìm thấy đúng một bản sao đã xác nhận thuộc project này.');
   const { receipt, path } = receipts[0];
   requireState(realpathSync(path) === path && fullHash.test(receipt.start || '') &&
+    fullHash.test(receipt.base || '') &&
     receipt.branch === (task.taskBranch || task.branch) &&
     realpathSync(git(path, 'rev-parse', '--show-toplevel')) === path &&
     git(path, 'branch', '--show-current') === receipt.branch &&
@@ -74,8 +75,9 @@ async function merge() {
     git(root, 'branch', '--show-current') === destination && !git(root, 'status', '--porcelain');
   requireState(cleanBranch(), 'Mở đúng nhánh đích và lưu các thay đổi trong repo chính trước khi nhập mã.');
   const base = git(root, 'rev-parse', 'HEAD');
+  git(path, 'merge-base', '--is-ancestor', receipt.base, receipt.start);
   git(path, 'merge-base', '--is-ancestor', receipt.start, commit);
-  git(root, 'merge-base', '--is-ancestor', receipt.start, base);
+  git(root, 'merge-base', '--is-ancestor', receipt.base, base);
   git(root, 'fetch', '--no-tags', '--no-write-fetch-head', '--', path, commit);
   if (git(root, 'merge-base', commit, base) === commit) {
     console.log(JSON.stringify({ cardId, runId, destination, commit, mergedAt: base, alreadyMerged: true }));
