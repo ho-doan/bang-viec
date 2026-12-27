@@ -12,6 +12,7 @@ use serde_json::json;
 use crate::common::call;
 
 const REVIEW: &str = "/api/research/review";
+const LOGIN: &str = "/api/research/login";
 
 fn app(directory: &Path, worker: &str, remote: &str) -> Router {
     let path = directory.join("worker.mjs");
@@ -27,10 +28,19 @@ fn app(directory: &Path, worker: &str, remote: &str) -> Router {
 }
 
 async fn request(app: &Router, method: &str, body: &str) -> (StatusCode, Value) {
+    research_request(app, method, REVIEW, body).await
+}
+
+async fn research_request(
+    app: &Router,
+    method: &str,
+    path: &str,
+    body: &str,
+) -> (StatusCode, Value) {
     let (status, _, body) = call(
         app,
         method,
-        REVIEW,
+        path,
         body,
         &[
             ("host", "localhost:3000"),
@@ -47,7 +57,10 @@ async fn finish(app: &Router) -> Value {
         loop {
             let (status, result) = request(app, "GET", "").await;
             assert_eq!(status, StatusCode::OK);
-            if result["job"]["status"] != "running" {
+            if !matches!(
+                result["job"]["status"].as_str(),
+                Some("running" | "signing_in")
+            ) {
                 return result["job"].clone();
             }
             tokio::time::sleep(Duration::from_millis(5)).await;
@@ -55,6 +68,58 @@ async fn finish(app: &Router) -> Value {
     })
     .await
     .unwrap()
+}
+
+#[tokio::test]
+async fn login_and_review_share_the_project_profile_and_never_overlap() {
+    let directory = tempfile::tempdir().unwrap();
+    let worker = r#"
+        import { mkdir, readFile, writeFile } from 'node:fs/promises';
+        import { existsSync } from 'node:fs';
+        import { join } from 'node:path';
+        import { setTimeout as wait } from 'node:timers/promises';
+        for await (const _chunk of process.stdin) {}
+        const folder = process.env.BANGVIEC_PERPLEXITY_PROFILE;
+        if (process.argv.includes('--login')) {
+            const gate = new URL('finish-login', import.meta.url);
+            while (!existsSync(gate)) await wait(5);
+            await mkdir(folder, { recursive: true });
+            await writeFile(join(folder, 'session'), 'example login');
+            console.log(JSON.stringify({ status: 'authenticated' }));
+        } else {
+            const answer = await readFile(join(folder, 'session'), 'utf8');
+            console.log(JSON.stringify({ status: 'succeeded', result: {
+                answer, sources: [], sessionUrl: 'https://www.perplexity.ai/session/test',
+            }}));
+        }
+    "#;
+    let initial = app(directory.path(), worker, "127.0.0.1:40000");
+    let (status, job) = research_request(&initial, "POST", LOGIN, "{}").await;
+    assert_eq!(status, StatusCode::ACCEPTED);
+    assert_eq!(job["status"], "signing_in");
+    assert_eq!(
+        request(&initial, "POST", "{}").await.0,
+        StatusCode::CONFLICT
+    );
+    assert_eq!(
+        research_request(&initial, "POST", LOGIN, "{}").await.0,
+        StatusCode::CONFLICT
+    );
+    std::fs::write(directory.path().join("finish-login"), "").unwrap();
+    let done = finish(&initial).await;
+    assert_eq!(done["id"], job["id"]);
+    assert_eq!(done["status"], "authenticated");
+    assert!(directory.path().join("perplexity-chrome/session").is_file());
+
+    let restarted = app(directory.path(), worker, "127.0.0.1:40000");
+    assert_eq!(
+        request(&restarted, "POST", "{}").await.0,
+        StatusCode::ACCEPTED
+    );
+    assert_eq!(
+        finish(&restarted).await["result"]["answer"],
+        "example login"
+    );
 }
 
 #[tokio::test]
@@ -142,6 +207,10 @@ async fn remote_and_cross_origin_requests_cannot_start_reviews() {
         request(&remote, "POST", "{}").await.0,
         StatusCode::FORBIDDEN
     );
+    assert_eq!(
+        research_request(&remote, "POST", LOGIN, "{}").await.0,
+        StatusCode::FORBIDDEN
+    );
 
     for headers in [
         [
@@ -161,6 +230,8 @@ async fn remote_and_cross_origin_requests_cannot_start_reviews() {
         ],
     ] {
         let (status, _, _) = call(&local, "POST", REVIEW, "{}", &headers).await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+        let (status, _, _) = call(&local, "POST", LOGIN, "{}", &headers).await;
         assert_eq!(status, StatusCode::FORBIDDEN);
     }
     let (_, body) = request(&local, "GET", "").await;

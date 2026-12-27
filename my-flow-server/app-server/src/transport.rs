@@ -235,6 +235,7 @@ fn api_and_state(
     let api = match worker {
         Some(worker) => bridge.merge(research::router(Arc::new(Research::new(
             worker,
+            memory_file.with_file_name("perplexity-chrome"),
             state.realtime().clone(),
         )))),
         None => bridge,

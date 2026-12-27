@@ -27,14 +27,16 @@ const MAX_OUTPUT_BYTES: usize = 128 * 1024;
 
 pub(crate) struct Research {
     worker: PathBuf,
+    profile: PathBuf,
     current: Mutex<Option<ReviewJob>>,
     realtime: Realtime,
 }
 
 impl Research {
-    pub(crate) fn new(worker: PathBuf, realtime: Realtime) -> Self {
+    pub(crate) fn new(worker: PathBuf, profile: PathBuf, realtime: Realtime) -> Self {
         Self {
             worker,
+            profile,
             current: Mutex::new(None),
             realtime,
         }
@@ -47,20 +49,28 @@ impl Research {
             .clone()
     }
 
-    pub(crate) fn start(self: &std::sync::Arc<Self>, request: ReviewRequest) -> Option<ReviewJob> {
+    pub(crate) fn start(
+        self: &std::sync::Arc<Self>,
+        request: Option<ReviewRequest>,
+    ) -> Option<ReviewJob> {
         let mut current = self
             .current
             .lock()
             .unwrap_or_else(|error| error.into_inner());
         if matches!(
             current.as_ref().map(|job| &job.state),
-            Some(ReviewState::Running)
+            Some(ReviewState::Running | ReviewState::SigningIn)
         ) {
             return None;
         }
+        let signing_in = request.is_none();
         let job = ReviewJob {
             id: new_id("review"),
-            state: ReviewState::Running,
+            state: if signing_in {
+                ReviewState::SigningIn
+            } else {
+                ReviewState::Running
+            },
         };
         *current = Some(job.clone());
         drop(current);
@@ -68,13 +78,23 @@ impl Research {
         let research = self.clone();
         let id = job.id.clone();
         tokio::spawn(async move {
-            let state = match timeout(WORKER_TIMEOUT, run_worker(&research.worker, request)).await {
-                Ok(Ok(WorkerResponse::Succeeded { result })) => ReviewState::Succeeded { result },
+            let state = match timeout(
+                WORKER_TIMEOUT,
+                run_worker(&research.worker, &research.profile, request),
+            )
+            .await
+            {
+                Ok(Ok(WorkerResponse::Succeeded { result })) if !signing_in => {
+                    ReviewState::Succeeded { result }
+                }
+                Ok(Ok(WorkerResponse::Authenticated)) if signing_in => ReviewState::Authenticated,
                 Ok(Ok(WorkerResponse::Failed { code })) => failed(code),
+                Ok(Ok(_)) => failed(ReviewErrorCode::WorkerUnavailable),
                 Ok(Err(error)) => {
                     warn!(event = "research.worker_failed", review_id = %id, %error);
                     failed(ReviewErrorCode::WorkerUnavailable)
                 }
+                Err(_) if signing_in => failed(ReviewErrorCode::LoginTimedOut),
                 Err(_) => failed(ReviewErrorCode::TimedOut),
             };
             *research
@@ -91,13 +111,25 @@ impl Research {
 #[serde(tag = "status", rename_all = "snake_case")]
 enum WorkerResponse {
     Succeeded { result: ReviewResult },
+    Authenticated,
     Failed { code: ReviewErrorCode },
 }
 
-async fn run_worker(path: &Path, request: ReviewRequest) -> io::Result<WorkerResponse> {
-    let input = serde_json::to_vec(&request)?;
-    let mut process = Command::new("node")
-        .arg(path)
+async fn run_worker(
+    path: &Path,
+    profile: &Path,
+    request: Option<ReviewRequest>,
+) -> io::Result<WorkerResponse> {
+    let mut command = Command::new("node");
+    command.arg(path);
+    let input = if let Some(request) = request {
+        serde_json::to_vec(&request)?
+    } else {
+        command.arg("--login");
+        b"{}".to_vec()
+    };
+    let mut process = command
+        .env("BANGVIEC_PERPLEXITY_PROFILE", profile)
         .env_remove("AGENT_BRIDGE_TOKEN")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
@@ -135,10 +167,16 @@ async fn run_worker(path: &Path, request: ReviewRequest) -> io::Result<WorkerRes
 fn failed(code: ReviewErrorCode) -> ReviewState {
     let message = match code {
         ReviewErrorCode::ChromeUnavailable => {
-            "Không kết nối được Chrome. Bật Remote Debugging tại chrome://inspect/#remote-debugging và chọn Allow khi Chrome hỏi."
+            "Không mở được Chrome riêng cho Perplexity. Kiểm tra Chrome đã cài trên máy chạy BảngViệc rồi thử lại."
         }
         ReviewErrorCode::LoginRequired => {
-            "Perplexity yêu cầu đăng nhập trong Chrome đang dùng. Đăng nhập rồi thử lại."
+            "Perplexity cần đăng nhập. Bấm Đăng nhập Perplexity để mở cửa sổ Chrome riêng."
+        }
+        ReviewErrorCode::LoginClosed => {
+            "Cửa sổ Chrome đã đóng trước khi xác nhận đăng nhập. Có thể mở lại."
+        }
+        ReviewErrorCode::LoginTimedOut => {
+            "Hết thời gian chờ đăng nhập Perplexity. Có thể mở lại cửa sổ Chrome."
         }
         ReviewErrorCode::WorkerUnavailable => {
             "Server không chạy được worker Perplexity. Kiểm tra Node.js và các phụ thuộc web."

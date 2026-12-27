@@ -27,6 +27,8 @@ pub struct ReviewResult {
 pub enum ReviewErrorCode {
     ChromeUnavailable,
     LoginRequired,
+    LoginClosed,
+    LoginTimedOut,
     WorkerUnavailable,
     TimedOut,
     ReviewFailed,
@@ -42,6 +44,8 @@ pub struct ReviewError {
 #[serde(tag = "status", rename_all = "snake_case")]
 pub enum ReviewState {
     Running,
+    SigningIn,
+    Authenticated,
     Succeeded { result: ReviewResult },
     Failed { error: ReviewError },
 }

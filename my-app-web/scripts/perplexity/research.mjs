@@ -36,7 +36,7 @@ export async function askPerplexity(page, question) {
   const prompt = researchPrompt(question);
   const composer = page.getByRole('textbox', { name: 'Ask anything…' });
   await composer.waitFor({ timeout: 20_000 });
-  if (await page.getByRole('button', { name: 'Sign In', exact: true }).isVisible()) {
+  if (await perplexitySession(page) === 'login_required') {
     throw new PerplexityLoginError();
   }
 
@@ -73,4 +73,15 @@ export async function askPerplexity(page, question) {
   const output = await result.jsonValue();
   if (output.loginRequired) throw new PerplexityLoginError();
   return parseResult(output.answer, output.sources);
+}
+
+export async function perplexitySession(page) {
+  const name = /^(sign in|log in|đăng nhập)$/i;
+  const signIn = page.getByRole('button', { name }).or(page.getByRole('link', { name }));
+  if (await signIn.count() > 0) return 'login_required';
+  if (await page.getByRole('textbox', { name: 'Ask anything…' }).isVisible() &&
+      await page.getByRole('button', { name: 'Search', exact: true }).isVisible()) {
+    return 'ready';
+  }
+  return 'loading';
 }

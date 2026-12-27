@@ -10,7 +10,7 @@
     "preview": "npm start",
     "clean": "rm -rf dist .astro",
     "lint": "tsc --noEmit",
-    "test": "node --import tsx --test scripts/agent-worker.test.mjs scripts/worker-*.test.mjs scripts/workflow-review.test.ts scripts/calendar-bulk-due-date.test.ts",
+    "test": "node --import tsx --test scripts/agent-worker.test.mjs scripts/worker-*.test.mjs scripts/workflow-review.test.ts scripts/calendar-bulk-due-date.test.ts scripts/perplexity/research.test.mjs",
     "test:worker": "cargo build --manifest-path ../my-flow-server/Cargo.toml --locked -p bangviec-app-server && node --test scripts/integration-worker.mjs",
     "test:e2e": "node scripts/e2e-playwright.mjs"
   },

@@ -164,9 +164,9 @@ Ba màn hình dùng chung workspace qua `GET /api/workspace`. Phản hồi có `
 
 ### Rà soát kiểm thử với Perplexity
 
-Mở web qua `http://localhost:3000`, vào **Agent CLI**, nhập câu hỏi rồi chọn **Gửi rà soát**. Có thể để trống để dùng [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Axum chạy worker Playwright ở nền và trả kết quả kèm nguồn ngay trong giao diện. Lượt rà soát tiếp tục khi bạn chuyển sang màn hình khác.
+Mở web qua `http://localhost:3000` và vào **Agent CLI**. Lần đầu, chọn **Đăng nhập Perplexity** và hoàn tất đăng nhập trong cửa sổ Chrome riêng. BảngViệc xác nhận phiên rồi đóng cửa sổ. Sau đó nhập câu hỏi và chọn **Gửi rà soát**, hoặc để trống để dùng [kịch bản kiểm thử server](../my-flow-server/SERVER-TEST-REVIEW.md). Axum chạy Playwright ở nền và trả kết quả kèm nguồn ngay trong giao diện.
 
-Tính năng dùng phiên Perplexity trong Chrome 144+ trên cùng máy. Bật Remote Debugging tại `chrome://inspect/#remote-debugging`, và chọn **Allow** nếu Chrome hỏi quyền kết nối. Worker mở rồi đóng tab riêng cho từng lượt. [Hướng dẫn của Chrome](https://developer.chrome.com/docs/devtools/agents/get-started/configuration/#connect-to-an-existing-browser-session).
+Tính năng cần Google Chrome trên máy chạy Axum. Chrome lưu phiên trong `perplexity-chrome`, nằm cạnh file Bộ nhớ của project. Các lượt sau dùng lại hồ sơ này ở chế độ nền, kể cả sau khi khởi động lại BảngViệc. Khi phiên hết hạn, nút **Đăng nhập Perplexity** mở lại hồ sơ. Đóng cửa sổ đăng nhập để hủy, hoặc mở lại nếu hết thời gian chờ.
 
 Kiểm thử server từ thư mục `my-app-web`:
 

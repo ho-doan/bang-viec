@@ -1,25 +1,15 @@
-import { randomUUID } from 'node:crypto';
+import { chromium } from 'playwright-core';
+import { lstat, mkdir } from 'node:fs/promises';
+import { resolve } from 'node:path';
 
-export async function openBackgroundTab(browser) {
-  const [context] = browser.contexts();
-  if (!context) throw new Error('Chrome chưa chia sẻ ngữ cảnh trình duyệt để mở tab.');
-
-  const session = await browser.newBrowserCDPSession();
-  const tabUrl = `about:blank#bangviec-review-${randomUUID()}`;
-  let targetId;
-  try {
-    const page = context.waitForEvent('page', {
-      predicate: (candidate) => candidate.url() === tabUrl,
-      timeout: 15_000,
-    });
-    const created = session.send('Target.createTarget', { url: tabUrl, background: true })
-      .then((target) => { targetId = target.targetId; });
-    const [tab] = await Promise.all([page, created]);
-    return tab;
-  } catch (error) {
-    if (targetId) await session.send('Target.closeTarget', { targetId }).catch(() => {});
-    throw error;
-  } finally {
-    await session.detach();
-  }
+export async function openPerplexityProfile(directory, interactive) {
+  if (!directory) throw new Error('Thiếu đường dẫn hồ sơ Perplexity.');
+  const profile = resolve(directory);
+  await mkdir(profile, { recursive: true, mode: 0o700 });
+  if (!(await lstat(profile)).isDirectory()) throw new Error('Hồ sơ Perplexity phải là thư mục riêng.');
+  return chromium.launchPersistentContext(profile, {
+    channel: 'chrome',
+    headless: !interactive,
+    timeout: 20_000,
+  });
 }

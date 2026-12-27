@@ -13,6 +13,7 @@ use axum::middleware;
 use axum::middleware::Next;
 use axum::response::Response;
 use axum::routing::get;
+use axum::routing::post;
 use bangviec_app_server_protocol::protocol::research::CurrentReview;
 use bangviec_app_server_protocol::protocol::research::ReviewJob;
 use bangviec_app_server_protocol::protocol::research::ReviewRequest;
@@ -27,6 +28,7 @@ const MAX_QUESTION_BYTES: usize = 16 * 1024;
 pub(crate) fn router(research: Arc<Research>) -> Router {
     Router::new()
         .route("/api/research/review", get(current).post(start))
+        .route("/api/research/login", post(start_login))
         .layer(DefaultBodyLimit::max(32 * 1024))
         .layer(middleware::from_fn(only_local_browser))
         .layer(middleware::from_fn(trace_request))
@@ -55,8 +57,17 @@ async fn start(
         request.question = Some(question.to_owned());
     }
     let job = research
-        .start(request)
-        .ok_or_else(|| ApiError::conflict("Đang có một lượt rà soát Perplexity."))?;
+        .start(Some(request))
+        .ok_or_else(|| ApiError::conflict("Perplexity đang đăng nhập hoặc rà soát."))?;
+    Ok((StatusCode::ACCEPTED, Json(job)))
+}
+
+async fn start_login(
+    State(research): State<Arc<Research>>,
+) -> Result<(StatusCode, Json<ReviewJob>), ApiError> {
+    let job = research
+        .start(None)
+        .ok_or_else(|| ApiError::conflict("Perplexity đang đăng nhập hoặc rà soát."))?;
     Ok((StatusCode::ACCEPTED, Json(job)))
 }
 

@@ -10,7 +10,7 @@ interface ReviewSource {
 }
 
 type ReviewJob = { id: string } & (
-  | { status: 'running' }
+  | { status: 'running' | 'signing_in' | 'authenticated' }
   | { status: 'failed'; error: { message: string } }
   | { status: 'succeeded'; result: { answer: string; sources: ReviewSource[]; sessionUrl: string } }
 );
@@ -38,7 +38,7 @@ function sourceUrl(link: string): string | undefined {
 export function ResearchReviewPanel() {
   const [question, setQuestion] = useState('');
   const [job, setJob] = useState<ReviewJob | null>(null);
-  const [submitting, setSubmitting] = useState(false);
+  const [submitting, setSubmitting] = useState<'review' | 'login' | null>(null);
   const [checked, setChecked] = useState(false);
   const [statusError, setStatusError] = useState('');
   const [submitError, setSubmitError] = useState('');
@@ -65,7 +65,7 @@ export function ResearchReviewPanel() {
         setJob(latest);
         setChecked(true);
         setStatusError('');
-        polling = latest?.status === 'running';
+        polling = latest?.status === 'running' || latest?.status === 'signing_in';
       } catch (error) {
         if (controller.signal.aborted) return;
         setStatusError(error instanceof Error ? error.message : responseError);
@@ -81,26 +81,27 @@ export function ResearchReviewPanel() {
     };
   }, [submitting, refreshVersion]);
 
-  const start = async (event: FormEvent<HTMLFormElement>) => {
-    event.preventDefault();
+  const start = async (mode: 'review' | 'login') => {
     setSubmitError('');
-    setSubmitting(true);
+    setSubmitting(mode);
     try {
       const input = question.trim();
-      const response = await fetch(endpoint, {
+      const response = await fetch(mode === 'login' ? '/api/research/login' : endpoint, {
         method: 'POST',
         headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify(input ? { question: input } : {}),
+        body: JSON.stringify(mode === 'review' && input ? { question: input } : {}),
       });
       setJob(await readReviewResponse<ReviewJob>(response));
     } catch (error) {
       setSubmitError(error instanceof Error ? error.message : responseError);
     } finally {
-      setSubmitting(false);
+      setSubmitting(null);
     }
   };
 
-  const busy = submitting || job?.status === 'running';
+  const reviewing = submitting === 'review' || job?.status === 'running';
+  const connecting = submitting === 'login' || job?.status === 'signing_in';
+  const busy = reviewing || connecting;
   const result = job?.status === 'succeeded' ? job.result : null;
   const sessionLink = result && sourceUrl(result.sessionUrl);
 
@@ -114,7 +115,10 @@ export function ResearchReviewPanel() {
         Rà soát với Perplexity
       </h3>
 
-      <form onSubmit={start} className="space-y-2.5">
+      <form onSubmit={(event: FormEvent<HTMLFormElement>) => {
+        event.preventDefault();
+        void start('review');
+      }} className="space-y-2.5">
         <label htmlFor="research-review-question" className="block text-[13px] font-medium text-slate-700 dark:text-slate-200">
           Câu hỏi rà soát
         </label>
@@ -130,16 +134,27 @@ export function ResearchReviewPanel() {
         <p id="research-review-hint" className="text-[12px] text-slate-500 dark:text-slate-400">
           Câu hỏi được gửi tới Perplexity. Để trống để dùng kịch bản kiểm thử server.
         </p>
-        <button
-          type="submit"
-          disabled={!checked || busy}
-          className="rounded-lg bg-[#2557D6] hover:bg-[#1E46B0] disabled:opacity-50 px-3.5 py-2 text-[13px] font-medium text-white"
-        >
-          {busy ? 'Đang rà soát…' : 'Gửi rà soát'}
-        </button>
+        <div className="flex flex-wrap gap-2">
+          <button
+            type="submit"
+            disabled={!checked || busy}
+            className="rounded-lg bg-[#2557D6] hover:bg-[#1E46B0] disabled:opacity-50 px-3.5 py-2 text-[13px] font-medium text-white"
+          >
+            {reviewing ? 'Đang rà soát…' : 'Gửi rà soát'}
+          </button>
+          <button
+            type="button"
+            disabled={!checked || busy}
+            onClick={() => void start('login')}
+            className="rounded-lg border border-slate-200 dark:border-slate-700 disabled:opacity-50 px-3.5 py-2 text-[13px] font-medium text-slate-700 dark:text-slate-200"
+          >
+            {connecting ? 'Đang chờ đăng nhập…' : 'Đăng nhập Perplexity'}
+          </button>
+        </div>
       </form>
 
-      {busy && <p role="status" className="text-[13px] text-slate-600 dark:text-slate-300">Nếu Chrome hỏi quyền kết nối, chọn Allow để tiếp tục.</p>}
+      {connecting && <p role="status" className="text-[13px] text-slate-600 dark:text-slate-300">Đăng nhập trong cửa sổ Chrome vừa mở. Cửa sổ sẽ đóng khi xác nhận xong. Bạn có thể đóng cửa sổ để hủy.</p>}
+      {!busy && job?.status === 'authenticated' && <p role="status" className="text-[13px] text-emerald-700 dark:text-emerald-300">Đã lưu phiên Perplexity. Bạn có thể gửi câu hỏi rà soát.</p>}
       {(submitError || statusError) && (
         <p role="alert" className="text-[13px] text-red-700 dark:text-red-300">{submitError || statusError}</p>
       )}

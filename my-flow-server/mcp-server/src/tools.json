@@ -1201,7 +1201,7 @@
     "path": "/api/research/review",
     "definition": {
       "name": "get_research_review",
-      "description": "Read the latest Perplexity review, status and citations from the local BảngViệc server.",
+      "description": "Read the latest Perplexity sign-in or review status and citations from the local BảngViệc server.",
       "inputSchema": {
         "type": "object",
         "properties": {},
@@ -1218,7 +1218,7 @@
     "path": "/api/research/review",
     "definition": {
       "name": "start_research_review",
-      "description": "Send a question to Perplexity in the local Chrome session through the existing background review worker. Omit the question to use the project test plan.",
+      "description": "Send a question to Perplexity in the project's saved Chrome profile. To sign in, use the Perplexity sign-in button on the local Agent CLI screen. Omit the question to use the project test plan.",
       "inputSchema": {
         "type": "object",
         "properties": {
