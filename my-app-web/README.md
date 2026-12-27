@@ -15,10 +15,10 @@
   - **Lịch (`3`)**: theo dõi hạn hoàn thành và tạo thẻ nhanh theo ngày.
   - **Agent CLI (`4`)**: quản lý hàng đợi FIFO, bật/tắt tự động nhận việc khi sang `Ready`, cấu hình **độ phức tạp** & **nhãn ưu tiên** cho từng Agent, sao chép lệnh chạy worker.
   - **Quy trình (`5`)**: tạo và chỉnh sửa luồng thực thi theo 4 giai đoạn (*Chuẩn bị → Thực thi code → Kiểm tra sau code → Bàn giao & Duyệt*).
-  - **Bộ nhớ (`6`)** xem và tìm lại kết quả cùng bằng chứng của các công việc đã lưu.
+  - **Bộ nhớ (`6`)** tìm thẻ theo nội dung, mã lượt, commit, bước hoặc sai lệch. Mở lại thẻ, xem lịch sử và tải bản bàn giao Markdown có diff, Mermaid và bằng chứng kiểm tra.
 - **Điều phối Agent CLI theo độ phức tạp & nhãn**:
   - 4 cấp độ phức tạp trên thẻ: `trivial` (**Nhẹ**), `simple` (**Đơn giản**), `medium` (**Trung bình**), `complex` (**Phức tạp**).
-  - Thuật toán chọn Agent ưu tiên: **khớp độ phức tạp + nhãn** (`+3`) → **khớp độ phức tạp** (`+2`) → **khớp nhãn** (`+1`) → thứ tự **FIFO**.
+  - Độ phức tạp phù hợp được cộng 2 điểm, nhãn phù hợp được cộng 1 điểm. Khi bằng điểm, hàng đợi ưu tiên gợi ý của bảng rồi đến thẻ xếp hàng trước.
   - Hiển thị gợi ý Agent phù hợp ngay trên thẻ và đánh dấu `(phù hợp)` trong danh sách giao việc thủ công.
 - **Nạp task từ bên ngoài (Inbound)**:
   - Các AI Agent đẩy task trực tiếp vào `POST /api/queue/ingest` (hoặc dùng `scripts/agent-worker.mjs --push`), kèm hỗ trợ dán JSON/CSV/danh sách dòng qua nút **Nạp task**.
@@ -128,6 +128,30 @@ Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec
 
 Tab dùng kết quả tổng hợp của cùng phiên bản workspace để hiển thị các thẻ trong Redux. Cập nhật từ CLI tiếp tục vào bảng qua luồng `/api/queue/sync` hiện có. Trả lời quyết định, dừng, thử lại, trả lại sửa và duyệt thẻ dùng các API queue, workspace và memory hiện có.
 
+### Đối chiếu công việc đang chạy
+
+Web đồng bộ khi có sự kiện WebSocket, khi trở lại tab và khoảng mỗi 6 giây trong lúc mở ứng dụng. Thẻ Ready chỉ được xác nhận chạy tự động sau khi worker nhận việc. Thao tác giao thủ công trên bảng được ghi rõ nguồn và chưa chứng minh CLI đã chạy. Tab Tổng quan và chi tiết thẻ chỉ ra bước kế tiếp, lượt không khớp, bước bỏ qua thiếu lý do, bước thiếu bằng chứng và các sai lệch cần kiểm tra lại.
+
+Với cùng bảng, thẻ và lượt đã xác nhận, web so sánh tên việc, agent, nhánh, tiêu chí và danh sách bước. Cùng một thay đổi ở hai lần đồng bộ liên tiếp sẽ tạo một mục điều phối trong Bộ nhớ. Trước khi lưu hoặc duyệt, web cũng đối chiếu lần cuối. Nếu mất kết nối hoặc mã lượt khác nhau, web cảnh báo để người vận hành đối chiếu. Server ghi nhận việc làm bước sau quá sớm, bước lỗi, nhánh báo cáo khác nhánh giao, lượt thất bại và thiếu bằng chứng khi bàn giao ngay cả khi web đóng. Không tự suy ra nguyên nhân lỗi từ cảnh báo.
+
+### Bộ nhớ và bàn giao qua MCP
+
+`GET /api/memory` và `list_memories` trả ghi chú mới nhất của từng thẻ theo mặc định. `taskId` khớp chính xác, `runId` truy cập được lượt cũ. `includeHistory=true` bao gồm các lượt trước, `unresolvedOnly=true` lọc ghi chú còn sai lệch chưa kiểm lại. Kết hợp với `q`, `repo` và `label`. Giới hạn từ 1 đến 100 ghi chú mỗi lần đọc.
+
+`POST /api/memory` và `save_memory` nhận `taskId`, `title` và các trường cần cập nhật. Gửi `runId` đúng thẻ đang chạy. Để tránh ghi đè, gửi `expectedUpdatedAt` bằng giá trị vừa đọc, hoặc chuỗi rỗng nếu chưa có bản ghi. Khi nhận `409`, đọc lại rồi ghép phần còn phù hợp. Dùng `ifMissing: true` cho việc khôi phục ghi chú còn thiếu từ cache. Khi chuyển lượt, giữ ghi chú cũ trong lịch sử và chuyển các mục phòng ngừa sang lượt mới với nguồn gốc ban đầu.
+
+| Thông tin | Cách ghi và kiểm tra |
+| --- | --- |
+| Công việc | `workSummary`, `approach`, `decisionCriteria`, `lessons`. `runStatus` và `resultSummary` do server ghi từ hàng đợi. Chỉ đặt `approvedAt` sau khi người duyệt quyết định. Có thể xóa mốc tự động của bản cũ bằng chuỗi rỗng cùng `expectedUpdatedAt` đã đối chiếu. |
+| Các bước | `workflowId` và `workflowSteps` lưu thứ tự, điều kiện, trạng thái, người cập nhật, thời điểm, lượt và bằng chứng. Server ghi lại sau mỗi cập nhật bước, khi hỏi và trả lời, dừng hoặc bàn giao. |
+| Thay đổi luồng | `mermaidBefore` và `mermaidAfter` nhận mã Mermaid. Giải thích nguyên nhân và cách vận hành trong `flowBefore`, `flowAfter`. Mỗi sơ đồ tối đa 12.000 ký tự, mỗi mục văn bản dài tối đa 16.000. Nếu không thể vẽ, web hiển thị mã nguồn. |
+| Bằng chứng | `evidence.commit` chứa SHA thật dài 7–64 chữ số thập lục phân. `diffSummary` mô tả phạm vi. `diff` chứa trích đoạn đã bỏ thông tin nhạy cảm, tối đa 65.536 ký tự. `prUrl` chỉ trỏ tới PR của chính việc này. |
+| Kiểm thử | `evidence.testCommand`, `testExitCode`, `testLog` là lệnh, mã thoát và kết quả thực tế. `testedCommit` và `testRecordedAt` ghi mốc lúc nhận log. `testStale` báo khi thay đổi commit hoặc diff đã nộp mà vẫn dùng log cũ. Nếu chỉ có tóm tắt thay đổi, hệ thống so sánh tóm tắt. Việc duyệt không xóa cảnh báo. Chạy lại và ghi log mới có thời điểm. Hệ thống chưa tự kiểm chứng Git và kết quả trên máy worker. |
+| Sai lệch | Mỗi mục `deviations` có `id` ổn định, `kind` là `coordination`, `execution`, `workflow` hoặc `revision`, `expected`, `observed`, `evidence`, `cause` nếu đã biết nguyên nhân, `correction` và `prevention`. Khi đã kiểm lại, cập nhật `id` đó với `verification`. Server giữ nguồn gốc, thêm `verifiedAt` và `verifiedRunId`. Gửi `reopen: true` và bỏ `verification` để mở lại mục đã xác minh nhầm. Tái phạm ở lượt sau cần một mục mới. |
+| Bàn giao | `handoff` ghi phần còn mở, giới hạn, mốc cần kiểm lại và lệnh để tiếp tục. Bản Markdown gồm các bước, hai luồng, sai lệch, diff và log nếu có. |
+
+Worker đọc ghi chú của chính thẻ và một số ghi chú liên quan trước khi chạy. Nó đưa vào prompt các mục cần kiểm, cách phòng ngừa và việc còn lại. Người duyệt đọc lại bản đầy đủ và đối chiếu với mã thực tế. Khi lỗi ghi hoặc phản hồi sai thẻ, thao tác duyệt và trả sửa trên web giữ nguyên trạng thái để thử lại. Khi lượt đổi trong lúc soạn, có thể tải bản nháp cũ trước khi đóng thẻ.
+
 ### API cho Bảng, Danh sách và Lịch
 
 Ba màn hình dùng chung workspace qua `GET /api/workspace`. Phản hồi có `projectId`, `revision` và `workspace`. Workspace chứa bảng, thứ tự cột và thẻ, nhãn, thành viên và hạn dạng `YYYY-MM-DD`. Project mới trả `revision: 0` và `workspace: null` cho đến lần lưu đầu tiên.
@@ -182,16 +206,20 @@ Bạn có thể bật/tắt mức độ phức tạp và nhãn ưu tiên của t
 
 ## Quy trình mặc định (Workflow Templates)
 
-Khi tạo thẻ, ứng dụng chọn một trong bốn quy trình theo nhãn và tiêu đề. Trong chi tiết thẻ, bạn có thể chọn bất kỳ mẫu nào thuộc danh mục project.
+Web và API nạp việc chọn mẫu theo nhãn và tiêu đề. Nếu chỉ định `workflowId` khi nạp qua API, mẫu phải tồn tại trong danh mục project. Khi suy ra tác vụ rà soát mã hoặc thử nghiệm khả thi mà danh mục cũ thiếu mẫu đó, thẻ mới dùng các bước mặc định tương ứng. Danh mục đã lưu giữ nguyên. Thẻ giữ bản sao các bước đã giao. Chọn và áp dụng mẫu trong chi tiết thẻ để thay đổi quy trình của chính thẻ đó.
 
-1. **Triển khai tính năng mới (`wf_feature`)**: Phân tích → Thiết kế contract → Code → Lint/Typecheck/Build → Unit/Integration Test → Tự review diff → Tạo PR & Chờ duyệt.
-2. **Sửa lỗi (`wf_bugfix`)**: Tái hiện lỗi → Xác định root cause → Patch tối thiểu → Test chống tái phát → Kiểm tra hồi quy → Tạo PR.
-3. **Refactor & Tối ưu (`wf_refactor`)**: Đo hiện trạng → Tái cấu trúc → Kiểm tra tương thích ngược & dọn code thừa → Full lint/test/build → Đối chiếu số liệu & mở PR.
-4. **Hotfix khẩn cấp (`wf_hotfix`)**: Xác minh phạm vi & tạo nhánh → Vá khẩn cấp → Smoke test & build → Review nhanh & phát hành.
+1. **Triển khai tính năng mới (`wf_feature`)** gắn từng tiêu chí với phép thử, triển khai từng thay đổi nhỏ, kiểm tra diff và bàn giao.
+2. **Sửa lỗi (`wf_bugfix`)** tái hiện lỗi, kiểm tra giả thuyết, sửa tối thiểu và chạy lại cùng phép thử trước khi kiểm tra hồi quy.
+3. **Refactor & Tối ưu (`wf_refactor`)** đo hiện trạng, kiểm tương thích và đối chiếu số liệu.
+4. **Hotfix khẩn cấp (`wf_hotfix`)** xác minh phạm vi, vá, kiểm nhanh và chuẩn bị phát hành.
 5. **Chuyển backend & tương thích API** đi từ đối chiếu cấu trúc Codex và kiểm kê contract đến chuyển đổi, kiểm tra tương thích và bàn giao.
 6. **Rà soát kiểm thử có dẫn nguồn** kiểm kê ca hiện có, dùng Perplexity đối chiếu tài liệu gốc rồi bổ sung test theo rủi ro nghiệp vụ.
 7. **Chuyển kho memory theo project** xác định kho hiện tại, chuyển dữ liệu và đối chiếu kết quả sau khi khởi động lại, qua cả API và Redux.
 8. **Điều tra lỗi Web ↔ API qua Redux** tái hiện ở đúng cổng, lần theo request và selector, rồi kiểm thử hồi quy trên trình duyệt.
+9. **Thử nghiệm khả thi (`wf_spike`)** dùng giả thuyết, kho tạm, tiêu chí và ca đối chứng. Ghi kết luận đạt, bác bỏ hoặc chưa đủ dữ kiện.
+10. **Rà soát thay đổi (`wf_code_review`)** chốt SHA gốc và phạm vi, kiểm riêng yêu cầu và quy ước của repo, bàn giao phát hiện kèm nguồn. Worker nhận hướng dẫn chỉ đọc mã.
+
+Các mẫu vận dụng cách làm trong `diagnosing-bugs`, `implement`, `code-review`, `gsd-spike` và `handoff`. Ứng dụng lưu các bước và tiêu chí trong project, không cần cài các skill đó để dùng mẫu. Việc phân quyền ghi trong prompt là chỉ dẫn cho agent. Cấu hình quyền thực thi và checkout riêng ở công cụ CLI khi cần cách ly.
 
 Axum cung cấp danh mục qua `GET /api/workflows`. `PUT /api/workflows` nhận `projectId`, `revision` và `workflows` từ danh mục hiện tại. Server trả `409` nếu project hoặc phiên bản đã đổi. Các thay đổi được lưu vào `~/.bangviec/projects/<tên-project>-<id>/workflows.json` theo cấu hình mặc định. Khi client có bản chỉnh sửa cũ trong trình duyệt, Redux nhập bản đó và bổ sung các mẫu mới nếu project chưa lưu danh mục. Nếu project đã lưu danh mục, Redux nhập thêm các mẫu tự tạo chưa có trên server.
 
@@ -229,6 +257,8 @@ Lệnh CLI thực thi tương ứng của worker:
 - `kiro` → `kiro-cli chat --no-interactive "<prompt>"`
 - `cursor` → `cursor-agent -p "<prompt>"`
 
+Tắt **Tự động nhận việc khi sang Ready** hoặc tạm dừng agent để worker ngừng nhận thẻ mới sau lần đọc cấu hình kế tiếp. Dùng **Dừng** trên lượt đang chạy nếu cần ngắt việc đó. Người điều phối vẫn có thể nhận việc rõ ràng qua MCP. Khi chạy cho project khác, gọi script bằng đường dẫn tuyệt đối từ checkout của project đó.
+
 Worker tìm lệnh trong PATH của tiến trình và các thư mục cài CLI thông dụng của người dùng. Cursor Agent CLI dùng phiên đăng nhập CLI của Cursor.
 
 ### 2. Đẩy danh sách task từ file JSON vào bảng
@@ -251,11 +281,13 @@ export AGENT_BRIDGE_TOKEN="your-secret-token"
 | `GET` | `/api/queue` | Lấy snapshot trạng thái hàng đợi, task và sự kiện gần nhất. |
 | `POST` | `/api/queue/sync` | Đồng bộ danh sách thẻ `Ready` và nhận sự kiện mới. Gửi `previousRunId` của thẻ (hoặc `null` nếu chưa thấy lượt chạy) để chỉ đưa lượt đã biết trở lại hàng đợi. |
 | `POST` | `/api/queue/ingest` | Cho phép AI Agent bên ngoài nạp task mới vào cột `backlog` hoặc `ready`. |
-| `POST` | `/api/queue/claim` | Agent nhận task tiếp theo phù hợp nhất (theo `preferredComplexities`, `preferredLabels`, sau đó FIFO). |
-| `POST` | `/api/queue/progress` | Agent gửi log tiến độ thực thi. |
-| `POST` | `/api/queue/step` | Agent cập nhật trạng thái checkbox của một bước trong quy trình. |
+| `POST` | `/api/queue/claim` | Worker dùng `newOnly: true` và `requestId` riêng. Thử lại cùng mã nếu mất phản hồi. Client không gửi `newOnly` có thể nhận lại lượt đang chạy của cùng agent. |
+| `POST` | `/api/queue/progress` | Agent gửi `cardId`, `agentId`, `runId` và `message`. |
+| `POST` | `/api/queue/step` | Agent gửi đúng ba ID, `stepId` hoặc `stepIndex` tính từ 0. `skipped` cần lý do trong `note`. |
+| `POST` | `/api/queue/decision` | Hỏi với `agentId`, `cardId`, `runId` và `question`. Trả lời đúng lượt chờ bằng `answer` và `resumeToReady`. |
+| `POST` | `/api/queue/stop` | Dừng lượt theo `cardId`, `runId` và `reason`. Khi nhận `stopped: true` và `memorySaved: false`, lệnh dừng đã có hiệu lực. Sau khi khôi phục kho, gửi lại cùng lượt để lưu bù. |
 | `GET` | `/api/queue/stop?cardId=…&runId=…` | Worker kiểm tra yêu cầu dừng của lượt đã nhận. Lượt đã bị thay thế cũng nhận `stop: true`. |
-| `POST` | `/api/queue/complete` | Agent gửi kết quả cùng `runId`. Lượt thành công sang Chờ duyệt, lượt lỗi chờ thử lại. Nếu đang Cần quyết định, thẻ tiếp tục chờ câu trả lời. Gửi lại kết quả của cùng lượt giữ nguyên kết quả đã nhận. |
+| `POST` | `/api/queue/complete` | Agent gửi kết quả cùng `runId`. Lượt thành công sang Chờ duyệt, lượt lỗi chờ thử lại. Nếu đang Cần quyết định, server lưu báo cáo tạm trong `pendingMemory` và thẻ tiếp tục chờ câu trả lời. Gửi lại kết quả của cùng lượt giữ nguyên kết quả đã nhận. |
 
 ### Ví dụ nạp task từ Agent bên ngoài
 ```bash
@@ -284,9 +316,11 @@ curl -X POST http://localhost:3000/api/queue/step \
   -d '{
     "cardId": "<cardId>",
     "agentId": "codex",
+    "runId": "<runId từ claim>",
     "stepId": "st_feat_4",
     "status": "done",
-    "note": "tsc và npm run build đều pass (exit 0)"
+    "note": "Đã chạy kiểm tra kiểu và build",
+    "evidence": "npm run lint && npm run build · exit 0"
   }'
 ```
 
@@ -306,5 +340,6 @@ curl -X POST http://localhost:3000/api/queue/step \
 
 ## Lưu ý về dữ liệu
 
-- Dữ liệu bảng, thẻ, quy trình mẫu và cấu hình Agent ở phía giao diện hiện được lưu cục bộ trong `localStorage` của trình duyệt (có hỗ trợ xuất/nhập JSON sao lưu trong Sidebar).
-- Hàng đợi và sự kiện điều phối tại `/api/queue/*` được giữ trong bộ nhớ server (`in-memory`); khi khởi động lại server, danh sách task ở trạng thái `Ready` sẽ được giao diện tự động đồng bộ lại sau chu kỳ poll.
+- Workspace, quy trình, cấu hình và Bộ nhớ nằm trong kho project. Trình duyệt giữ cache và bản nháp. Khi kiểm thử ghi, luôn trỏ `BANGVIEC_MEMORY_FILE` vào một thư mục tạm riêng.
+- Hàng đợi chạy trong RAM. Khi Axum khởi động lại, web đồng bộ danh sách Ready. Đọc lại Bộ nhớ, kiểm tra tiến trình và nhánh trước khi giao lại lượt bị gián đoạn. Worker thử gửi lại cùng kết quả khi gặp lỗi tạm thời trong lúc tiến trình còn chạy. Cơ chế này không khôi phục tiến trình sau khi tắt máy.
+- Kiểm thử web bằng `npm run lint`, `npm test` và `npm run build`. Chạy `E2E_BASE_URL=http://127.0.0.1:<cổng-test> npm run test:e2e` với server dùng kho tạm. Trong `my-flow-server`, chạy `cargo test --locked --workspace` và `cargo clippy --locked --workspace --all-targets -- -D warnings`.
