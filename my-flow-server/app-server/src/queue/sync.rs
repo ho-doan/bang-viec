@@ -73,13 +73,30 @@ impl Queue {
                 if matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision) {
                     continue;
                 }
+                let board_id = truncate(&text_or_empty(&item["boardId"]), 120);
+                if !task.board_id.is_empty() && !board_id.is_empty() && board_id != task.board_id {
+                    continue;
+                }
                 if task.status == TaskStatus::Ready {
+                    if task.recovery_pending
+                        && (!task.board_id.is_empty() && board_id.is_empty()
+                            || task.claim_request_id.is_some()
+                                && item.get("previousRunId").and_then(Value::as_str)
+                                    != task.run_id.as_deref())
+                    {
+                        continue;
+                    }
+                    if task.recovery_pending || task.pending_client_ack == Some(true) {
+                        task.recovery_pending = false;
+                        self.revision += 1;
+                    }
                     task.protected_until = None;
                 } else {
                     // The workspace may still show Ready while a newer run is ending.
-                    if item
-                        .get("previousRunId")
-                        .is_some_and(|run| run.as_str() != task.run_id.as_deref())
+                    if (task.claim_request_id.is_some() && item.get("previousRunId").is_none())
+                        || item
+                            .get("previousRunId")
+                            .is_some_and(|run| run.as_str() != task.run_id.as_deref())
                     {
                         continue;
                     }
@@ -89,6 +106,9 @@ impl Queue {
                     task.queued_at = queued_at();
                     self.revision += 1;
                     info!(event = "task.requeued", taskId = %task.task_id, runId = ?task.run_id);
+                }
+                if task.board_id.is_empty() {
+                    task.board_id = board_id;
                 }
                 if item.get("workflowId").is_some() {
                     task.workflow_id = Some(workflow_id);

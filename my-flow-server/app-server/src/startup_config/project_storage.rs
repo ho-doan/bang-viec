@@ -8,10 +8,9 @@ use std::path::PathBuf;
 use tempfile::NamedTempFile;
 use uuid::Uuid;
 
-pub(super) fn memory_file(
+pub(super) fn project_directory(
     web_dir: &Path,
     project_root: Option<&Path>,
-    data_home: Option<&Path>,
 ) -> io::Result<PathBuf> {
     let web_dir = web_dir.canonicalize()?;
     let workspace = workspace_root(&web_dir);
@@ -28,6 +27,17 @@ pub(super) fn memory_file(
         }
         None => workspace.to_owned(),
     };
+    Ok(project)
+}
+
+pub(super) fn memory_file(
+    web_dir: &Path,
+    project_root: Option<&Path>,
+    data_home: Option<&Path>,
+) -> io::Result<PathBuf> {
+    let web_dir = web_dir.canonicalize()?;
+    let workspace = workspace_root(&web_dir);
+    let project = project_directory(&web_dir, project_root)?;
     let data_home = match data_home {
         Some(path) => path.to_owned(),
         None => env::home_dir()

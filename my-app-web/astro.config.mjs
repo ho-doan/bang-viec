@@ -8,7 +8,7 @@ export default defineConfig({
   output: 'static',
   integrations: [react()],
   server: {
-    host: '0.0.0.0',
+    host: '127.0.0.1',
     port: 3000,
   },
   vite: {
@@ -20,11 +20,10 @@ export default defineConfig({
       include: ['react', 'react-dom', 'react-dom/client', 'lucide-react'],
     },
     server: {
-      allowedHosts: true,
       proxy: {
-        '^/api/events$': { target: apiTarget, ws: true },
+        '^/api/events$': { target: apiTarget, ws: true, xfwd: true },
         '^/api/research(?:/|$)': { target: apiTarget, xfwd: true },
-        '^/api(?:/|$)': apiTarget,
+        '^/api(?:/|$)': { target: apiTarget, xfwd: true },
       },
       hmr: process.env.DISABLE_HMR !== 'true',
       watch: process.env.DISABLE_HMR === 'true' ? null : {},

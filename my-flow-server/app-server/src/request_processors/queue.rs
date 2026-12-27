@@ -21,153 +21,204 @@ use super::memory::memory_write_failed;
 use super::memory::step_memory;
 use super::memory::validate_evidence;
 use crate::queue::CompleteTask;
+use crate::queue::Queue;
 use crate::queue::StepUpdate;
 use crate::transport::AppState;
 use crate::wire::js_string;
 use crate::wire::nonempty;
 use crate::wire::truthy;
 
+async fn update_queue<T: Send + 'static>(
+    state: AppState,
+    update: impl FnOnce(&AppState, &mut Queue) -> Result<T, ApiError> + Send + 'static,
+) -> Result<T, ApiError> {
+    tokio::task::spawn_blocking(move || {
+        let mut store = state.queue();
+        let mut next = store
+            .read()
+            .map_err(ApiError::queue_storage_failed)?
+            .clone();
+        let lock = store.begin().map_err(ApiError::queue_storage_failed)?;
+        let result = update(&state, &mut next)?;
+        store
+            .commit(next, lock)
+            .map_err(ApiError::queue_storage_failed)?;
+        Ok(result)
+    })
+    .await
+    .map_err(ApiError::queue_storage_failed)?
+}
+
 pub(crate) async fn snapshot(
     State(state): State<AppState>,
     RawQuery(query): RawQuery,
-) -> Json<Value> {
+) -> ApiResult {
     let query = QueryParams::parse(query);
-    Json(json!(state.queue().snapshot(revision(query.get("since")))))
+    let store = state.queue();
+    let queue = store.read().map_err(ApiError::queue_storage_failed)?;
+    Ok(Json(json!(queue.snapshot(revision(query.get("since"))))))
 }
 
-pub(crate) async fn sync(
-    State(state): State<AppState>,
-    BridgeJson(body): BridgeJson,
-) -> Json<Value> {
-    let result = state.queue().sync(
-        array(&body["tasks"]),
-        array(&body["agentIds"]),
-        revision(&js_string(&body["sinceRevision"])),
-    );
-    Json(json!(result))
+pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): BridgeJson) -> ApiResult {
+    update_queue(state, move |_, queue| {
+        let result = queue.sync(
+            array(&body["tasks"]),
+            array(&body["agentIds"]),
+            revision(&js_string(&body["sinceRevision"])),
+        );
+        Ok(Json(json!(result)))
+    })
+    .await
 }
 
 pub(crate) async fn ingest(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> Result<(StatusCode, Json<Value>), ApiError> {
-    let source_agent = ["sourceAgent", "agentId", "source"]
-        .into_iter()
-        .find_map(|field| body[field].as_str())
-        .unwrap_or("ai-agent");
-    let role = if body["targetRole"] == "ready" || body["status"] == "ready" {
-        TargetRole::Ready
-    } else {
-        TargetRole::Backlog
-    };
-    let items = body
-        .as_array()
-        .or_else(|| body["tasks"].as_array())
-        .or_else(|| body["issues"].as_array())
-        .map(Vec::as_slice)
-        .or_else(|| {
-            (truthy(&body["title"]) || truthy(&body["summary"]))
-                .then_some(std::slice::from_ref(&body))
-        })
-        .unwrap_or_default();
-    if items.is_empty() {
-        return Err(ApiError::bad_request(
-            "Không tìm thấy task hợp lệ. Gửi { sourceAgent, tasks: [{ title, ticketKey?, description?, labels?, priority?, targetRole? }] }.",
-        ));
-    }
-    let catalog = state
-        .workflows()
-        .read()
-        .map_err(|_| ApiError::workflow_storage_failed())?;
-    let mut workflows = catalog.catalog.workflows;
-    if items
-        .iter()
-        .take(50)
-        .filter_map(|item| text(&item["workflowId"]))
-        .any(|id| !workflows.iter().any(|w| w.id == id))
-    {
-        return Err(ApiError::bad_request(
-            "Quy trình không có trong danh mục của project.",
-        ));
-    }
-    // Older catalogs predate these two modes. Keep inferred reviews read-only
-    // and spikes isolated, without writing defaults into the project's catalog.
-    // Ingest picks the first match, so a configured template always wins.
-    workflows.extend(
-        catalog
-            .defaults
+    update_queue(state, move |state, queue| {
+        let source_agent = ["sourceAgent", "agentId", "source"]
             .into_iter()
-            .filter(|w| matches!(w.id.as_str(), "wf_code_review" | "wf_spike")),
-    );
-    let (ingested, revision) = state.queue().ingest(items, source_agent, role, &workflows);
-    if ingested.is_empty() {
-        return Err(ApiError::bad_request(
-            "Mỗi task cần có trường title không rỗng.",
-        ));
-    }
-    Ok((
-        StatusCode::CREATED,
-        Json(
-            json!({ "ok": true, "count": ingested.len(), "revision": revision, "ingested": ingested }),
-        ),
-    ))
+            .find_map(|field| body[field].as_str())
+            .unwrap_or("ai-agent");
+        let role = if body["targetRole"] == "ready" || body["status"] == "ready" {
+            TargetRole::Ready
+        } else {
+            TargetRole::Backlog
+        };
+        let items = body
+            .as_array()
+            .or_else(|| body["tasks"].as_array())
+            .or_else(|| body["issues"].as_array())
+            .map(Vec::as_slice)
+            .or_else(|| {
+                (truthy(&body["title"]) || truthy(&body["summary"]))
+                    .then_some(std::slice::from_ref(&body))
+            })
+            .unwrap_or_default();
+        if items.is_empty() {
+            return Err(ApiError::bad_request(
+                "Không tìm thấy task hợp lệ. Gửi { sourceAgent, tasks: [{ title, ticketKey?, description?, labels?, priority?, targetRole? }] }.",
+            ));
+        }
+        let catalog = state
+            .workflows()
+            .read()
+            .map_err(|_| ApiError::workflow_storage_failed())?;
+        let mut workflows = catalog.catalog.workflows;
+        if items
+            .iter()
+            .take(50)
+            .filter_map(|item| text(&item["workflowId"]))
+            .any(|id| !workflows.iter().any(|w| w.id == id))
+        {
+            return Err(ApiError::bad_request(
+                "Quy trình không có trong danh mục của project.",
+            ));
+        }
+        // Older catalogs predate these two modes. Keep inferred reviews read-only
+        // and spikes isolated, without writing defaults into the project's catalog.
+        // Ingest picks the first match, so a configured template always wins.
+        workflows.extend(
+            catalog
+                .defaults
+                .into_iter()
+                .filter(|w| matches!(w.id.as_str(), "wf_code_review" | "wf_spike")),
+        );
+        let (ingested, revision) = queue.ingest(items, source_agent, role, &workflows);
+        if ingested.is_empty() {
+            return Err(ApiError::bad_request(
+                "Mỗi task cần có trường title không rỗng.",
+            ));
+        }
+        Ok((
+            StatusCode::CREATED,
+            Json(
+                json!({ "ok": true, "count": ingested.len(), "revision": revision, "ingested": ingested }),
+            ),
+        ))
+    })
+    .await
 }
 
 pub(crate) async fn claim(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    let agent_id = text(&body["agentId"]).ok_or_else(|| ApiError::bad_request("Thiếu agentId"))?;
-    let labels = array(&body["preferredLabels"])
-        .iter()
-        .map(js_string)
-        .collect::<Vec<_>>();
-    let complexities = array(&body["preferredComplexities"])
-        .iter()
-        .map(js_string)
-        .collect::<Vec<_>>();
-    let mut queue = state.queue();
-    let task = if body["newOnly"] == true {
-        queue.claim_new(
-            agent_id,
-            &labels,
-            &complexities,
-            text(&body["requestId"]).filter(|id| id.len() <= 128),
-        )
-    } else {
-        queue.claim(agent_id, &labels, &complexities)
-    };
-    Ok(Json(json!({ "task": task })))
+    let root = body.get("workerRoot");
+    if let Some(value) = root {
+        let path = value
+            .as_str()
+            .filter(|s| !s.is_empty())
+            .map(std::path::Path::new)
+            .ok_or_else(|| ApiError::bad_request("Thiếu thư mục project của worker."))?;
+        if state.project_root() != Some(path) {
+            return Err(ApiError::conflict(
+                "Worker đang trỏ tới project khác với máy chủ.",
+            ));
+        }
+    }
+    let matched = root.is_some();
+    update_queue(state, move |_state, queue| {
+        let agent_id =
+            text(&body["agentId"]).ok_or_else(|| ApiError::bad_request("Thiếu agentId"))?;
+        let labels = array(&body["preferredLabels"])
+            .iter()
+            .map(js_string)
+            .collect::<Vec<_>>();
+        let complexities = array(&body["preferredComplexities"])
+            .iter()
+            .map(js_string)
+            .collect::<Vec<_>>();
+        let task = if body["newOnly"] == true {
+            if body.get("requestId").is_some()
+                && text(&body["requestId"]).is_none_or(|id| id.len() > 128)
+            {
+                return Err(ApiError::bad_request(
+                    "requestId phải có từ 1 đến 128 byte.",
+                ));
+            }
+            queue.claim_new(agent_id, &labels, &complexities, text(&body["requestId"]))
+        } else {
+            queue.claim(agent_id, &labels, &complexities)
+        };
+        let mut response = json!({ "task": task });
+        if matched {
+            response["projectMatched"] = true.into();
+        }
+        Ok(Json(response))
+    })
+    .await
 }
 
 pub(crate) async fn progress(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    let (Some(card_id), Some(agent_id), Some(message)) = (
-        text(&body["cardId"]),
-        text(&body["agentId"]),
-        text(&body["message"]),
-    ) else {
-        return Err(ApiError::bad_request("Thiếu cardId, agentId hoặc message"));
-    };
-    let task = state
-        .queue()
-        .progress(card_id, agent_id, body["runId"].as_str(), message)
-        .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ đang chạy cho agent này"))?;
-    Ok(Json(json!({ "task": task })))
+    update_queue(state, move |_state, queue| {
+        let (Some(card_id), Some(agent_id), Some(message)) = (
+            text(&body["cardId"]),
+            text(&body["agentId"]),
+            text(&body["message"]),
+        ) else {
+            return Err(ApiError::bad_request("Thiếu cardId, agentId hoặc message"));
+        };
+        let task = queue
+            .progress(card_id, agent_id, body["runId"].as_str(), message)
+            .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ đang chạy cho agent này"))?;
+        Ok(Json(json!({ "task": task })))
+    })
+    .await
 }
 
 pub(crate) async fn complete(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    tokio::task::spawn_blocking(move || {
+    update_queue(state, move |state, queue| {
         let (Some(card_id), Some(agent_id)) = (text(&body["cardId"]), text(&body["agentId"]))
         else {
             return Err(ApiError::bad_request("Thiếu cardId hoặc agentId"));
         };
-        let mut queue = state.queue();
         if let Some(run) = text(&body["runId"])
             && !queue.accepts_report(card_id, Some(agent_id), run)
         {
@@ -221,7 +272,6 @@ pub(crate) async fn complete(
         ))
     })
     .await
-    .map_err(memory_write_failed)?
 }
 
 pub(crate) async fn stop_poll(
@@ -233,7 +283,7 @@ pub(crate) async fn stop_poll(
         .ok_or_else(|| ApiError::bad_request("Thiếu cardId"))?;
     let run_id = nonempty(query.get("runId").trim());
     Ok(Json(
-        json!({ "stop": state.queue().stop_requested(card_id, run_id) }),
+        json!({ "stop": state.queue().read().map_err(ApiError::queue_storage_failed)?.stop_requested(card_id, run_id) }),
     ))
 }
 
@@ -241,7 +291,8 @@ pub(crate) async fn stop(State(state): State<AppState>, BridgeJson(body): Bridge
     let card_id = text(&body["cardId"]).ok_or_else(|| ApiError::bad_request("Thiếu cardId"))?;
     let id = card_id.to_owned();
     tokio::task::spawn_blocking(move || {
-        let mut queue = state.queue();
+        let mut store = state.queue();
+        let mut queue = store.read().map_err(ApiError::queue_storage_failed)?.clone();
         let current = queue
             .task(&id)
             .ok_or_else(|| ApiError::not_found("Không tìm thấy thẻ trong hàng đợi."))?;
@@ -262,14 +313,19 @@ pub(crate) async fn stop(State(state): State<AppState>, BridgeJson(body): Bridge
         // Retrying this run saves it without emitting another stop event.
         let mut snapshot = completion_memory(&task, Default::default());
         snapshot.evidence = Value::Null;
-        if let Err(error) = state.memory().upsert(snapshot) {
-            tracing::warn!(event = "task.stop_snapshot_failed", taskId = %id, runId = %run, %error);
-            return Ok(Json(json!({
-                "ok": true, "stopped": true, "task": task, "memorySaved": false,
-                "warning": "Đã dừng lượt nhưng chưa lưu được Bộ nhớ. Gửi lại lệnh dừng đúng lượt sau khi khôi phục lưu trữ."
-            })));
-        }
-        Ok(Json(json!({ "ok": true, "stopped": true, "task": task, "memorySaved": true })))
+        let queue_saved = store.stop(queue).inspect_err(|error| {
+            tracing::warn!(event="task.stop_checkpoint_failed", taskId=%id, runId=%run, %error);
+        }).is_ok();
+        let memory_saved = state.memory().upsert(snapshot).inspect_err(|error| {
+            tracing::warn!(event="task.stop_snapshot_failed", taskId=%id, runId=%run, %error);
+        }).is_ok();
+        Ok(Json(json!({
+            "ok": true, "stopped": true, "task": task,
+            "queueSaved": queue_saved, "memorySaved": memory_saved,
+            "warning": (!queue_saved || !memory_saved).then_some(
+                "Đã dừng lượt nhưng chưa lưu đủ dữ liệu. Gửi lại lệnh dừng đúng lượt sau khi khôi phục kho."
+            )
+        })))
     })
     .await
     .map_err(memory_write_failed)?
@@ -293,10 +349,9 @@ pub(crate) async fn decision(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    tokio::task::spawn_blocking(move || {
+    update_queue(state, move |state, queue| {
         let card_id = text(&body["cardId"]).ok_or_else(|| ApiError::bad_request("Thiếu cardId"))?;
         let run_id = text(&body["runId"]);
-        let mut queue = state.queue();
         if let Some(answer) = text(&body["answer"]) {
             let pending = queue
                 .task(card_id)
@@ -342,11 +397,10 @@ pub(crate) async fn decision(
         Ok(Json(json!({ "ok": true, "event": event })))
     })
     .await
-    .map_err(memory_write_failed)?
 }
 
 pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): BridgeJson) -> ApiResult {
-    tokio::task::spawn_blocking(move || {
+    update_queue(state, move |state, queue| {
         let step_id = body["stepId"].as_str().map(str::trim);
         let step_index = number(&body["stepIndex"]);
         let missing = || ApiError::bad_request("Thiếu cardId, agentId hoặc stepId/stepIndex.");
@@ -367,8 +421,7 @@ pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): Bridge
         if matches!(status, StepStatus::Skipped) && text(&body["note"]).is_none() {
             return Err(ApiError::bad_request("Cần nêu lý do bỏ qua bước."));
         }
-        let event = state
-            .queue()
+        let event = queue
             .update_step(
                 StepUpdate {
                     card_id,
@@ -390,7 +443,6 @@ pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): Bridge
         Ok(Json(json!({ "ok": true, "event": event })))
     })
     .await
-    .map_err(memory_write_failed)?
 }
 
 fn revision(value: &str) -> f64 {

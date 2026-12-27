@@ -2,6 +2,7 @@ import assert from 'node:assert/strict';
 import test from 'node:test';
 import { createSeedWorkspace } from '../src/data/seed.ts';
 import { inferWorkflowIdFromCard, DEFAULT_WORKFLOWS } from '../src/data/workflows.ts';
+import { eventsForBoard } from '../src/lib/bridgeEvents.ts';
 import { createAssignmentMonitor } from '../src/lib/assignmentMonitor.ts';
 import { validateImportedWorkspace } from '../src/lib/storage.ts';
 import { freshSteps, inspectWorkflow, resolvedStep } from '../src/lib/workflowReview.ts';
@@ -63,6 +64,9 @@ test('workflow checks distinguish manual assignment, drift, order and missing st
     workflowId: card.workflowId, runId: card.currentRunId, taskBranch: card.taskBranch, acceptanceCriteria: card.acceptanceCriteria,
     steps: structuredClone(steps), status: 'running' };
   assert.deepEqual(inspectWorkflow(card, 'board', task, true).warnings, []);
+  const recovering = inspectWorkflow(card, 'board', { ...task, recoveryPending: true }, true);
+  assert.equal(recovering.next, undefined);
+  assert.match(recovering.warnings[0], /khởi động lại.*worker cũ/);
   steps[1].status = 'running';
   steps[2].status = 'done';
   steps[3].status = 'skipped';
@@ -179,4 +183,32 @@ test('new review and spike cards get safe steps with an older catalog, without c
     assert.equal(card.workflowSteps?.[0].status, 'pending');
   }
   assert.equal(workflows.length, 8);
+});
+
+test('after prolonged offline time, queue snapshots restore only confirmed runs on this board', () => {
+  const board = createSeedWorkspace().boards[0];
+  const card = board.cards.t_108;
+  card.completed = false;
+  card.agentStatus = 'queued';
+  card.currentRunId = 'old';
+  const time = '2026-12-27T01:03:00.000Z';
+  const step = { ...card.workflowSteps![0], status: 'done' as const, updatedAt: time, runId: 'new', evidence: 'proof' };
+  const task = { cardId: card.id, boardId: board.id, assignedAgentId: 'kiro', runId: 'new', status: 'review', title: card.title,
+    startedAt: time, finishedAt: time, steps: [step], summary: 'confirmed result' };
+  const events = eventsForBoard(board, [task], []);
+  assert.deepEqual(events.map((e) => e.type), ['claimed', 'step', 'completed']);
+  assert.equal(events[1].stepEvidence, 'proof');
+  assert.equal(events[2].summary, 'confirmed result');
+  assert.deepEqual(eventsForBoard(board, [{ ...task, status: 'ready' }], []), []);
+  assert.deepEqual(eventsForBoard(board, [{ ...task, boardId: 'elsewhere' }], []), []);
+  assert.deepEqual(eventsForBoard(board, [task], events.slice().reverse()), events);
+  card.currentRunId = task.runId;
+  card.runSource = 'manual';
+  card.agentStatus = 'running';
+  assert.deepEqual(eventsForBoard(board, [task], []), []);
+  card.runSource = 'worker';
+  card.workflowSteps = [step];
+  assert.deepEqual(eventsForBoard(board, [{ ...task, status: 'stopped' }], []).map((e) => e.type), ['stopped']);
+  card.completed = true;
+  assert.deepEqual(eventsForBoard(board, [task], []), []);
 });

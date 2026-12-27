@@ -490,7 +490,8 @@ async fn worker_claim_does_not_restart_an_active_run() {
     let (_, duplicate) = post(&app, "/api/queue/claim", request).await;
     assert!(duplicate["task"].is_null());
     let (_, manual) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
-    assert_eq!(first, manual);
+    // A legacy poll must never start work that a managed worker already owns.
+    assert!(manual["task"].is_null());
 }
 
 #[tokio::test]

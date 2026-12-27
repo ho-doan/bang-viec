@@ -360,7 +360,7 @@ export const workspaceSlice = createSlice({
         source: action.payload.source ?? 'manual',
         title: action.payload.title,
         description: '',
-        repoUrl: 'github.com/team/bangviec',
+        repoUrl: null,
         baseBranch: 'main',
         taskBranch: buildTaskBranch(
           action.payload.ticketKey,
@@ -479,7 +479,7 @@ export const workspaceSlice = createSlice({
           source: t.source ?? (sourceLabel ? 'agent' : 'jira'),
           title: t.title,
           description: t.description,
-          repoUrl: t.repoUrl ?? 'github.com/team/bangviec',
+          repoUrl: t.repoUrl ?? null,
           baseBranch: t.baseBranch ?? 'main',
           taskBranch:
             t.taskBranch || buildTaskBranch(t.ticketKey, t.title, cardId),

@@ -120,7 +120,7 @@ npm run build    # Build web tĩnh và binary Rust release
 npm start        # Axum phục vụ web và API tại cổng 3000
 ```
 
-Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Hàng đợi nằm trong RAM. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
+Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Axum lưu hàng đợi theo project vào `queue.json` cạnh dữ liệu Bộ nhớ. Mỗi kho chỉ có một tiến trình server giữ khóa. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
 ### API Tổng quan
 
@@ -146,7 +146,7 @@ Với cùng bảng, thẻ và lượt đã xác nhận, web so sánh tên việc
 | Các bước | `workflowId` và `workflowSteps` lưu thứ tự, điều kiện, trạng thái, người cập nhật, thời điểm, lượt và bằng chứng. Server ghi lại sau mỗi cập nhật bước, khi hỏi và trả lời, dừng hoặc bàn giao. |
 | Thay đổi luồng | `mermaidBefore` và `mermaidAfter` nhận mã Mermaid. Giải thích nguyên nhân và cách vận hành trong `flowBefore`, `flowAfter`. Mỗi sơ đồ tối đa 12.000 ký tự, mỗi mục văn bản dài tối đa 16.000. Nếu không thể vẽ, web hiển thị mã nguồn. |
 | Bằng chứng | `evidence.commit` chứa SHA thật dài 7–64 chữ số thập lục phân. `diffSummary` mô tả phạm vi. `diff` chứa trích đoạn đã bỏ thông tin nhạy cảm, tối đa 65.536 ký tự. `prUrl` chỉ trỏ tới PR của chính việc này. |
-| Kiểm thử | `evidence.testCommand`, `testExitCode`, `testLog` là lệnh, mã thoát và kết quả thực tế. `testedCommit` và `testRecordedAt` ghi mốc lúc nhận log. `testStale` báo khi thay đổi commit hoặc diff đã nộp mà vẫn dùng log cũ. Nếu chỉ có tóm tắt thay đổi, hệ thống so sánh tóm tắt. Việc duyệt không xóa cảnh báo. Chạy lại và ghi log mới có thời điểm. Hệ thống chưa tự kiểm chứng Git và kết quả trên máy worker. |
+| Kiểm thử | `evidence.testCommand`, `testExitCode`, `testLog` là lệnh, mã thoát và kết quả thực tế. `testedCommit` và `testRecordedAt` ghi mốc lúc nhận log. `testStale` báo khi thay đổi commit hoặc diff đã nộp mà vẫn dùng log cũ. Nếu chỉ có tóm tắt thay đổi, hệ thống so sánh tóm tắt. Việc duyệt không xóa cảnh báo. Chạy lại và ghi log mới có thời điểm. Worker kiểm tra nhánh, SHA và trạng thái Git tại chỗ. Log kiểm thử do một bên tự khai vẫn cần đối chiếu. |
 | Sai lệch | Mỗi mục `deviations` có `id` ổn định, `kind` là `coordination`, `execution`, `workflow` hoặc `revision`, `expected`, `observed`, `evidence`, `cause` nếu đã biết nguyên nhân, `correction` và `prevention`. Khi đã kiểm lại, cập nhật `id` đó với `verification`. Server giữ nguồn gốc, thêm `verifiedAt` và `verifiedRunId`. Gửi `reopen: true` và bỏ `verification` để mở lại mục đã xác minh nhầm. Tái phạm ở lượt sau cần một mục mới. |
 | Bàn giao | `handoff` ghi phần còn mở, giới hạn, mốc cần kiểm lại và lệnh để tiếp tục. Bản Markdown gồm các bước, hai luồng, sai lệch, diff và log nếu có. |
 
@@ -180,11 +180,12 @@ Sao chép `.env.example` sang `.env` nếu cần cấu hình:
 | --- | --- | --- |
 | `APP_URL` | Không | URL gốc của ứng dụng (mặc định `http://localhost:3000` khi chạy worker). |
 | `AGENT_BRIDGE_TOKEN` | Không | Bearer token dùng chung để bảo vệ API Agent CLI, tổng quan, workspace, queue, memory và quy trình. Nếu để trống, API cho phép truy cập nội bộ không cần token. Nếu thiết lập, gửi header `Authorization: Bearer <token>` khi gọi API hoặc export biến này trước khi chạy `agent-worker.mjs`. |
-| `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `0.0.0.0:3000`. |
+| `HOST`, `PORT` | Không | Địa chỉ Axum lắng nghe tại production, mặc định `127.0.0.1:3000`. Bind ngoài loopback cần token. API và WebSocket kiểm tra nguồn trình duyệt. |
 | `BANGVIEC_DEV_API_PORT` | Không | Cổng Axum cho `npm run dev`. Mặc định hệ điều hành chọn một cổng trống. |
 | `BANGVIEC_DIST_DIR` | Không | Thư mục web đã build. |
 | `BANGVIEC_HOME` | Không | Thư mục dữ liệu BảngViệc, mặc định `~/.bangviec`. |
 | `BANGVIEC_PROJECT_ROOT` | Không | Thư mục project để chọn kho workspace, memory, quy trình và cấu hình Agent CLI. Mặc định server suy ra từ workspace hiện tại. |
+| `BANGVIEC_RUNS_DIR` | Không | Đặt trong môi trường worker. Mặc định giữ bản sao Git của mỗi lượt trong `~/.bangviec/runs/`, bên ngoài repo gốc. |
 | `BANGVIEC_MEMORY_FILE` | Không | Đường dẫn file memory cụ thể, ưu tiên hơn kho theo project. File workspace, quy trình và cấu hình Agent CLI nằm cùng thư mục. |
 | `LOG_LEVEL` | Không | Mức cấu hình log JSON của Axum, mặc định `info`. |
 | `GEMINI_API_KEY` | Không | Biến môi trường tuỳ chọn từ mẫu dự án. |
@@ -245,17 +246,26 @@ node scripts/agent-worker.mjs --url http://localhost:3000 --agent kiro
 Các tham số hỗ trợ:
 - `--url`: URL của **BảngViệc** (mặc định `APP_URL` hoặc `http://localhost:3000`).
 - `--agent`: `codex`, `claude`, `antigravity`, `kiro`, hoặc `cursor`.
+- `--repo` chọn thư mục gốc của Git trên máy, ưu tiên trước `BANGVIEC_PROJECT_ROOT`. Nếu bỏ cả hai, worker lấy repo chứa thư mục chạy lệnh. Dùng cùng project với server.
 - `--model` chọn model cho Codex. Hồ sơ mặc định dùng `gpt-6-luna`.
 - `--complexity`: danh sách mức ưu tiên nhận việc, cách nhau dấu phẩy (`trivial,simple,medium,complex`).
 - `--labels`: danh sách nhãn ưu tiên, cách nhau dấu phẩy (ví dụ `Backend,API`).
 - `--interval`: chu kỳ hỏi hàng đợi tính bằng mili-giây (mặc định `4000`).
 
-Lệnh CLI thực thi tương ứng của worker:
-- `codex` → `codex exec --model gpt-6-luna "<prompt>"` theo cấu hình mặc định
-- `claude` → `claude -p "<prompt>"`
-- `antigravity` → `antigravity run "<prompt>"`
-- `kiro` → `kiro-cli chat --no-interactive "<prompt>"`
-- `cursor` → `cursor-agent -p "<prompt>"`
+#### Giới hạn quyền và xác minh trước khi chạy
+
+- Dùng URL loopback hoặc HTTPS của máy chủ đã biết. Worker từ chối chuyển hướng HTTP và đối chiếu thư mục gốc trước khi nhận thẻ. Cập nhật cả server lẫn worker. Bản cũ không xác nhận được thư mục.
+- Worker kiểm tra `repoUrl` nếu có, nhánh gốc cục bộ và nhánh thẻ. URL chỉ dùng để đối chiếu. Worker không tải mã từ URL thẻ. Khi nhánh thẻ tồn tại, bản sao bắt đầu tại commit của nhánh đó. Nếu chưa có, worker dùng commit của nhánh gốc. Thẻ không có nhánh riêng dùng `bangviec/<runId>`.
+- Mỗi lượt tạo bản sao Git riêng không có remote, bỏ qua thay đổi chưa commit của repo gốc. Tệp `run.json` cạnh bản sao và nội dung `handoff` ghi đường dẫn, nhánh và các SHA. Giữ bản sao để người duyệt kiểm tra và lấy thay đổi. Xóa thủ công sau khi bảo toàn kết quả cần giữ. Không tự đẩy nhánh, nhập mã hoặc triển khai.
+- Worker giữ `AGENT_BRIDGE_TOKEN`, lọc biến môi trường truyền cho CLI và không gửi nguyên stdout hay stderr vào Bộ nhớ. Tài khoản, quyền đọc tệp, mạng và khả năng khởi chạy lệnh còn phụ thuộc nhà cung cấp CLI và hệ điều hành. Bản sao Git không cách ly toàn bộ máy. Chỉ dùng cho repo và CLI tin cậy. Không tự động chạy thay đổi chưa tin cậy trên máy có dữ liệu nhạy cảm.
+- Chế độ rà soát hoặc tắt sửa mã hay tắt chạy kiểm thử làm worker chọn chế độ chỉ đọc. Codex dùng `--sandbox read-only` hoặc `workspace-write`, bỏ cấu hình cá nhân và không sinh agent con. Cursor bật sandbox và thêm `--mode plan` cho chỉ đọc. Claude giới hạn các công cụ. Kiro dùng `--workspace-trust=untrusted --trust-tools=`, không cấp thêm quyền tự động. Antigravity bị từ chối ở lượt chỉ đọc. Nếu CLI sửa bản sao trong lượt chỉ đọc, worker báo lỗi.
+- Thiếu quy trình, không lấy được Bộ nhớ, mẫu bước không hợp lệ hoặc chưa xác nhận được trạng thái dừng thì worker không mở CLI. Khi đang chạy, hai lần liên tiếp không xác minh được trạng thái sẽ ngắt CLI. Trên macOS và Linux, worker gửi tín hiệu đến nhóm tiến trình và ngắt cưỡng bức sau thời gian chờ. Không bảo đảm ngắt được tiến trình đã tách sang nhóm khác.
+
+#### Theo dõi và bàn giao
+
+Worker gửi tiến độ khi xác nhận checkout và khoảng mỗi 15 giây khi CLI còn hoạt động. Nếu CLI có thể phát từng dòng, gửi `BANGVIEC_STEP` kèm JSON của bước hiện tại. Nếu CLI chỉ trả kết quả cuối, các bước chỉ được ghi khi có báo cáo. Không suy ra bước đã xong từ thời gian chạy.
+
+CLI kết thúc bằng `BANGVIEC_REPORT` kèm JSON đúng mẫu prompt. Gửi đúng `taskId`, `agentId`, `runId`, `outcome`, `summary`, `steps` và `memory`. Kết quả `needs_decision` cần có `question`. Với `done`, ghi đủ các bước đúng thứ tự, kèm `evidence` cho từng điều kiện và `note` cho bước bỏ qua. Worker từ chối báo cáo sai lượt, thiếu bước, trái bằng chứng đã gửi hoặc chỉ có mã thoát 0. CLI không tự gọi API bằng token của worker. Người làm việc trực tiếp qua MCP vẫn dùng các tool cập nhật bước và Bộ nhớ.
 
 Tắt **Tự động nhận việc khi sang Ready** hoặc tạm dừng agent để worker ngừng nhận thẻ mới sau lần đọc cấu hình kế tiếp. Dùng **Dừng** trên lượt đang chạy nếu cần ngắt việc đó. Người điều phối vẫn có thể nhận việc rõ ràng qua MCP. Khi chạy cho project khác, gọi script bằng đường dẫn tuyệt đối từ checkout của project đó.
 
@@ -281,11 +291,11 @@ export AGENT_BRIDGE_TOKEN="your-secret-token"
 | `GET` | `/api/queue` | Lấy snapshot trạng thái hàng đợi, task và sự kiện gần nhất. |
 | `POST` | `/api/queue/sync` | Đồng bộ danh sách thẻ `Ready` và nhận sự kiện mới. Gửi `previousRunId` của thẻ (hoặc `null` nếu chưa thấy lượt chạy) để chỉ đưa lượt đã biết trở lại hàng đợi. |
 | `POST` | `/api/queue/ingest` | Cho phép AI Agent bên ngoài nạp task mới vào cột `backlog` hoặc `ready`. |
-| `POST` | `/api/queue/claim` | Worker dùng `newOnly: true` và `requestId` riêng. Thử lại cùng mã nếu mất phản hồi. Client không gửi `newOnly` có thể nhận lại lượt đang chạy của cùng agent. |
+| `POST` | `/api/queue/claim` | Worker gửi `workerRoot`, `newOnly: true` và `requestId` riêng. Kiểm tra `projectMatched`. Khi mất phản hồi, thử lại cùng mã. Server nhớ 1.024 lần nhận có mã gần nhất. Client cũ chỉ có thể lấy lại lượt cũ của chính loại client đó trước restart. |
 | `POST` | `/api/queue/progress` | Agent gửi `cardId`, `agentId`, `runId` và `message`. |
 | `POST` | `/api/queue/step` | Agent gửi đúng ba ID, `stepId` hoặc `stepIndex` tính từ 0. `skipped` cần lý do trong `note`. |
 | `POST` | `/api/queue/decision` | Hỏi với `agentId`, `cardId`, `runId` và `question`. Trả lời đúng lượt chờ bằng `answer` và `resumeToReady`. |
-| `POST` | `/api/queue/stop` | Dừng lượt theo `cardId`, `runId` và `reason`. Khi nhận `stopped: true` và `memorySaved: false`, lệnh dừng đã có hiệu lực. Sau khi khôi phục kho, gửi lại cùng lượt để lưu bù. |
+| `POST` | `/api/queue/stop` | Dừng lượt theo `cardId`, `runId` và `reason`. Khi nhận `stopped: true` nhưng `memorySaved` hoặc `queueSaved` là `false`, lệnh dừng đã có hiệu lực. Sau khi khôi phục kho, gửi lại cùng lượt để lưu bù. |
 | `GET` | `/api/queue/stop?cardId=…&runId=…` | Worker kiểm tra yêu cầu dừng của lượt đã nhận. Lượt đã bị thay thế cũng nhận `stop: true`. |
 | `POST` | `/api/queue/complete` | Agent gửi kết quả cùng `runId`. Lượt thành công sang Chờ duyệt, lượt lỗi chờ thử lại. Nếu đang Cần quyết định, server lưu báo cáo tạm trong `pendingMemory` và thẻ tiếp tục chờ câu trả lời. Gửi lại kết quả của cùng lượt giữ nguyên kết quả đã nhận. |
 
@@ -341,5 +351,5 @@ curl -X POST http://localhost:3000/api/queue/step \
 ## Lưu ý về dữ liệu
 
 - Workspace, quy trình, cấu hình và Bộ nhớ nằm trong kho project. Trình duyệt giữ cache và bản nháp. Khi kiểm thử ghi, luôn trỏ `BANGVIEC_MEMORY_FILE` vào một thư mục tạm riêng.
-- Hàng đợi chạy trong RAM. Khi Axum khởi động lại, web đồng bộ danh sách Ready. Đọc lại Bộ nhớ, kiểm tra tiến trình và nhánh trước khi giao lại lượt bị gián đoạn. Worker thử gửi lại cùng kết quả khi gặp lỗi tạm thời trong lúc tiến trình còn chạy. Cơ chế này không khôi phục tiến trình sau khi tắt máy.
-- Kiểm thử web bằng `npm run lint`, `npm test` và `npm run build`. Chạy `E2E_BASE_URL=http://127.0.0.1:<cổng-test> npm run test:e2e` với server dùng kho tạm. Trong `my-flow-server`, chạy `cargo test --locked --workspace` và `cargo clippy --locked --workspace --all-targets -- -D warnings`.
+- Khi Axum khởi động lại, lượt đang chạy có `recoveryPending` cho đến khi worker cũ báo tiến độ. Không tự cấp lại lượt đó. Đối chiếu tiến trình, nhánh và Bộ nhớ, sau đó dừng đúng lượt nếu cần giao lại. Web đồng bộ thẻ Ready theo bảng và `previousRunId`. Khi có lỗi đọc `queue.json`, server trả `503` thay vì tạo hàng đợi trống. Giữ bản gốc và kiểm tra định dạng, project và quyền đọc ghi trước khi khởi động lại. Worker thử gửi lại cùng kết quả khi gặp lỗi tạm thời trong lúc tiến trình còn chạy. Cơ chế này không khôi phục tiến trình sau khi tắt máy.
+- Kiểm thử web bằng `npm run lint`, `npm test`, `npm run test:worker` và `npm run build`. Chạy `E2E_BASE_URL=http://127.0.0.1:<cổng-test> npm run test:e2e` với server dùng kho tạm. Trong `my-flow-server`, chạy `cargo test --locked --workspace` và `cargo clippy --locked --workspace --all-targets -- -D warnings`.

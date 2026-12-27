@@ -44,7 +44,7 @@ function normalizeWorkspace(state: WorkspaceState): WorkspaceState {
           c.taskBranch ?? buildTaskBranch(c.ticketKey, c.title, c.id);
         const sharedDefaults: Partial<Card> = {
           complexity,
-          repoUrl: c.repoUrl ?? 'github.com/team/bangviec',
+          repoUrl: c.repoUrl ?? null,
           baseBranch: c.baseBranch ?? 'main',
           taskBranch,
           acceptanceCriteria: c.acceptanceCriteria ?? '',

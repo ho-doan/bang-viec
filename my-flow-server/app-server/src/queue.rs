@@ -1,4 +1,6 @@
+mod checkpoint;
 mod ingest;
+pub(crate) use checkpoint::QueueStore;
 mod sync;
 
 use std::collections::BTreeMap;
@@ -31,12 +33,15 @@ use crate::wire::truncate;
 
 const DEFAULT_AGENTS: [&str; 5] = ["codex", "claude", "antigravity", "kiro", "cursor"];
 const MAX_EVENTS: usize = 200;
+const RECENT_CLAIMS: usize = 1024;
 const PROTECTION_MS: i64 = 8000;
 
+#[derive(Clone)]
 pub(crate) struct Queue {
     revision: u64,
     tasks: IndexMap<String, QueueTask>,
     events: VecDeque<QueueEvent>,
+    recent_claims: VecDeque<(String, String)>,
     agent_queue_order: Vec<String>,
     agent_status: BTreeMap<String, AgentStatus>,
     agent_current_task: BTreeMap<String, Option<String>>,
@@ -70,6 +75,7 @@ impl Default for Queue {
             revision: 0,
             tasks: IndexMap::new(),
             events: VecDeque::new(),
+            recent_claims: VecDeque::new(),
             agent_queue_order: DEFAULT_AGENTS.map(str::to_owned).into(),
             agent_status: DEFAULT_AGENTS
                 .into_iter()
@@ -133,14 +139,30 @@ impl Queue {
             .get(&agent_id)
             .and_then(Option::as_ref)
             .and_then(|id| self.tasks.get(id))
-            .filter(|task| task.status == TaskStatus::Running)
+            .filter(|task| matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision))
         {
             return request_id
+                .filter(|_| active.status == TaskStatus::Running)
                 .filter(|id| active.claim_request_id.as_deref() == Some(*id))
                 .map(|_| active.clone());
         }
+        // A delayed retry can outlive completion, a new run, or even removal of
+        // the card. Never let a recent successful request claim another task.
+        if let Some(id) = request_id
+            && self
+                .recent_claims
+                .iter()
+                .any(|(agent, key)| agent == &agent_id && key == id)
+        {
+            return None;
+        }
         let claimed = self.claim(&agent_id, labels, complexities)?;
-        self.tasks.get_mut(&claimed.card_id)?.claim_request_id = request_id.map(str::to_owned);
+        if let Some(id) = request_id {
+            self.recent_claims.push_front((agent_id, id.to_owned()));
+            self.recent_claims.truncate(RECENT_CLAIMS);
+        }
+        self.tasks.get_mut(&claimed.card_id)?.claim_request_id =
+            Some(request_id.unwrap_or_default().to_owned());
         Some(claimed)
     }
 
@@ -156,9 +178,13 @@ impl Queue {
             .get(&agent_id)
             .and_then(Option::as_ref)
             .and_then(|id| self.tasks.get(id))
-            .filter(|task| task.status == TaskStatus::Running)
+            .filter(|task| matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision))
         {
-            return Some(task.clone());
+            // Old clients may only recover their own legacy claim, never a managed worker.
+            return (task.status == TaskStatus::Running
+                && task.claim_request_id.is_none()
+                && !task.recovery_pending)
+                .then(|| task.clone());
         }
         let preferred_labels = labels
             .iter()
@@ -171,7 +197,7 @@ impl Queue {
         let task = self
             .tasks
             .values_mut()
-            .filter(|task| task.status == TaskStatus::Ready)
+            .filter(|task| task.status == TaskStatus::Ready && !task.recovery_pending)
             .min_by_key(|task| {
                 let complexity_match =
                     complexities.is_empty() || preferred_complexities.contains(&task.complexity);
@@ -198,6 +224,7 @@ impl Queue {
             step.insert("status".into(), "pending".into());
         }
         task.status = TaskStatus::Running;
+        task.recovery_pending = false;
         task.claim_request_id = None;
         task.run_id = Some(run_id.clone());
         task.stop_requested = Some(false);
@@ -247,6 +274,7 @@ impl Queue {
         if !active_run_matches(task, &agent_id, run_id) {
             return None;
         }
+        task.recovery_pending = false;
         let message = truncate(message.trim(), 1000);
         task.last_log = Some(message.clone());
         let task = task.clone();
@@ -288,6 +316,7 @@ impl Queue {
             }
             TaskStatus::Running | TaskStatus::NeedsDecision => {}
         }
+        task.recovery_pending = false;
         let waiting = task.status == TaskStatus::NeedsDecision;
         let summary = trimmed(input.summary, 1500);
         let branch = trimmed(input.branch, 200).or_else(|| task.details.task_branch.clone());
@@ -405,6 +434,7 @@ impl Queue {
             trimmed(reason, 500).unwrap_or_else(|| "Đã dừng agent giữa chừng theo yêu cầu.".into());
         let task = self.tasks.get_mut(&card_id).map(|task| {
             task.stop_requested = Some(true);
+            task.recovery_pending = false;
             task.status = TaskStatus::Stopped;
             task.finished_at = Some(now());
             task.summary = Some(reason.clone());
@@ -463,6 +493,7 @@ impl Queue {
         if run_id.and_then(nonempty).is_none() || !active_run_matches(task, &agent_id, run_id) {
             return None;
         }
+        task.recovery_pending = false;
         task.status = TaskStatus::NeedsDecision;
         task.decision_question = Some(Some(question.clone()));
         task.last_log = Some(format!("Cần quyết định: {question}"));
@@ -499,7 +530,11 @@ impl Queue {
         }
         self.revision += 1;
         info!(event = "task.decision_answered", taskId = %task.task_id, runId = ?task.run_id, resumeToReady = resume);
-        Some(task.clone())
+        let task = task.clone();
+        if resume && let Some(agent) = task.assigned_agent_id.as_deref() {
+            self.release_agent(agent, &task.card_id);
+        }
+        Some(task)
     }
 
     pub(crate) fn update_step(
@@ -528,6 +563,7 @@ impl Queue {
             return None;
         }
 
+        task.recovery_pending = false;
         let note = trimmed(input.note, 500);
         let evidence = trimmed(input.evidence, 1200);
         let steps = task.steps.as_mut()?;

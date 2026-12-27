@@ -10,6 +10,7 @@ pub(crate) struct StartupConfig {
     pub(crate) dist_dir: PathBuf,
     pub(crate) review_worker: PathBuf,
     pub(crate) memory_file: PathBuf,
+    pub(crate) project_root: PathBuf,
     pub(crate) notify_dev_ready: bool,
     pub(crate) log_level: String,
     pub(crate) token: Option<String>,
@@ -38,8 +39,25 @@ impl StartupConfig {
             .map_err(|err| {
                 io::Error::new(io::ErrorKind::InvalidInput, format!("Invalid PORT: {err}"))
             })?;
+        let host = setting("HOST").unwrap_or_else(|| "127.0.0.1".into());
+        let token = setting("AGENT_BRIDGE_TOKEN")
+            .map(|token| token.trim().to_owned())
+            .filter(|token| !token.is_empty());
+        if !crate::transport_access::local_host(&host) && token.is_none() {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "Use a loopback HOST or configure AGENT_BRIDGE_TOKEN for network access",
+            ));
+        }
+        let project_root = project_storage::project_directory(
+            &web_dir,
+            setting("BANGVIEC_PROJECT_ROOT")
+                .filter(|v| !v.is_empty())
+                .map(PathBuf::from)
+                .as_deref(),
+        )?;
         Ok(Self {
-            host: setting("HOST").unwrap_or_else(|| "0.0.0.0".into()),
+            host,
             port,
             dist_dir: setting("BANGVIEC_DIST_DIR")
                 .map(PathBuf::from)
@@ -48,24 +66,20 @@ impl StartupConfig {
                 Some(path) => PathBuf::from(path),
                 None => project_storage::memory_file(
                     &web_dir,
-                    setting("BANGVIEC_PROJECT_ROOT")
-                        .filter(|value| !value.is_empty())
-                        .map(PathBuf::from)
-                        .as_deref(),
+                    Some(&project_root),
                     setting("BANGVIEC_HOME")
                         .filter(|value| !value.is_empty())
                         .map(PathBuf::from)
                         .as_deref(),
                 )?,
             },
+            project_root,
             review_worker: setting("BANGVIEC_REVIEW_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),
             notify_dev_ready: env::var_os("BANGVIEC_DEV_READY").is_some(),
             log_level: setting("LOG_LEVEL").unwrap_or_default(),
-            token: setting("AGENT_BRIDGE_TOKEN")
-                .map(|token| token.trim().to_owned())
-                .filter(|token| !token.is_empty()),
+            token,
         })
     }
 }

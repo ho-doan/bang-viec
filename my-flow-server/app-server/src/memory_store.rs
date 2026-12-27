@@ -114,6 +114,13 @@ impl MemoryStore {
         Ok(())
     }
 
+    pub(crate) fn current_run(&self, id: &str, run: &str) -> Option<&TaskMemory> {
+        self.records
+            .current
+            .get(id)
+            .filter(|m| m.run_id.as_deref() == Some(run))
+    }
+
     pub(crate) fn list(
         &mut self,
         q: &str,

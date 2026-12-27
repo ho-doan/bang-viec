@@ -43,6 +43,14 @@ impl ApiError {
         Self(StatusCode::INTERNAL_SERVER_ERROR, "Không thể đọc memory.")
     }
 
+    pub(crate) fn queue_storage_failed(error: impl std::fmt::Display) -> Self {
+        tracing::warn!(event="queue.storage_failed", %error);
+        Self(
+            StatusCode::SERVICE_UNAVAILABLE,
+            "Không xác nhận được hàng đợi. Kiểm tra kho project và phiên server trước khi tiếp tục.",
+        )
+    }
+
     pub(crate) fn workflow_storage_failed() -> Self {
         Self(
             StatusCode::INTERNAL_SERVER_ERROR,

@@ -3,6 +3,7 @@ mod auth;
 mod memory;
 mod overview;
 mod queue;
+mod queue_recovery;
 mod request_validation;
 mod research;
 mod workflows;

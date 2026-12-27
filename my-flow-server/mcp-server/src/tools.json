@@ -384,7 +384,7 @@
     "path": "/api/queue/claim",
     "definition": {
       "name": "claim_task",
-      "description": "Claim the next matching Ready task for a CLI agent, or return its already running task.",
+      "description": "Claim matching Ready work. Use newOnly with a unique requestId for automated work. A legacy poll can only repeat a legacy claim before restart.",
       "inputSchema": {
         "type": "object",
         "properties": {
@@ -402,6 +402,11 @@
             "items": {
               "type": "string"
             }
+          },
+          "workerRoot": {
+            "type": "string",
+            "minLength": 1,
+            "description": "Canonical local project directory. The server checks it before claiming and returns projectMatched on success."
           },
           "newOnly": {
             "type": "boolean",
@@ -612,7 +617,7 @@
     "path": "/api/queue/stop",
     "definition": {
       "name": "stop_task",
-      "description": "Request a stop for the exact run from claim_task. Check memorySaved. If false, stopping succeeded but the snapshot needs a same-run retry after storage is restored.",
+      "description": "Request a stop for the exact run from claim_task. Check queueSaved and memorySaved. If either is false, stopping succeeded but the snapshot needs a same-run retry after storage is restored.",
       "inputSchema": {
         "type": "object",
         "properties": {

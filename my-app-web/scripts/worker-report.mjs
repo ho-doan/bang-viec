@@ -1,0 +1,133 @@
+import { stripVTControlCharacters } from 'node:util';
+
+const text = (value) => typeof value === 'string' && Boolean(value.trim());
+
+function select(input, keys, limit = 16_000) {
+  return Object.fromEntries(keys.filter((key) => text(input?.[key])).map((key) => [key, input[key].trim().slice(0, limit)]));
+}
+
+function memoryFields(input) {
+  const memory = {
+    ...select(input, ['workSummary', 'approach', 'decisionCriteria', 'flowBefore', 'flowAfter', 'lessons', 'handoff']),
+    ...select(input, ['mermaidBefore', 'mermaidAfter'], 12_000),
+  };
+  if (input?.deviations !== undefined) {
+    if (!Array.isArray(input.deviations) || input.deviations.length > 30) throw new Error('Danh sách sai lệch không hợp lệ.');
+    memory.deviations = input.deviations.map((item) => {
+      const update = select(item, ['id', 'kind', 'expected', 'observed', 'cause', 'evidence', 'correction', 'prevention', 'verification'], 2000);
+      if (!update.id || Buffer.byteLength(update.id) > 200 ||
+          (!update.verification && !update.observed) ||
+          (update.observed && !['coordination', 'execution', 'revision', 'workflow'].includes(update.kind))) {
+        throw new Error('Báo cáo sai lệch thiếu mã, loại hoặc nội dung.');
+      }
+      return update;
+    });
+  }
+  return memory;
+}
+
+function checkedStep(step, index, expected, outcome, count) {
+  if (!text(expected.id) || step?.stepId !== expected.id ||
+      !['done', 'skipped', 'failed'].includes(step.status) ||
+      (step.status === 'done' && expected.doneGate && !text(step.evidence)) ||
+      (step.status === 'skipped' && !text(step.note)) ||
+      (step.status === 'failed' && (outcome !== 'failed' || index !== count - 1))) {
+    throw new Error(`Bước ${index + 1} sai thứ tự, trạng thái hoặc thiếu bằng chứng.`);
+  }
+  return { stepId: expected.id, status: step.status, ...select(step, ['note'], 500), ...select(step, ['evidence'], 1200) };
+}
+
+// Interpret only a deliberately marked result. Logs, prompt echoes and process
+// exit status alone never authorize completion or create test evidence.
+export function parseReport(output, task) {
+  const stdout = stripVTControlCharacters(output).trim();
+  const markers = [...stdout.matchAll(/^[ \t]*(?:[>›●][ \t]*)?BANGVIEC_REPORT\s+/gm)];
+  if (markers.length !== 1) throw new Error('Cần đúng một BANGVIEC_REPORT trên stdout của CLI.');
+  let report;
+  try {
+    const marker = markers[0];
+    report = JSON.parse(stdout.slice(marker.index + marker[0].length));
+  } catch {
+    throw new Error('BANGVIEC_REPORT không phải JSON hợp lệ. Trả JSON đầy đủ, không kèm văn bản phía sau.');
+  }
+  if (report?.runId !== task.runId || report?.taskId !== task.cardId || report?.agentId !== task.assignedAgentId) {
+    throw new Error('BANGVIEC_REPORT không khớp thẻ, agent hoặc lượt chạy.');
+  }
+  if (!text(report.summary) || !['done', 'failed', 'needs_decision'].includes(report.outcome)) {
+    throw new Error('BANGVIEC_REPORT thiếu tóm tắt hoặc có kết quả không hợp lệ.');
+  }
+  const { outcome } = report;
+  if (outcome === 'needs_decision' && !text(report.question)) throw new Error('Chưa có câu hỏi cần quyết định.');
+  const template = task.steps || [];
+  if (!Array.isArray(report.steps) || report.steps.length > template.length ||
+      (outcome === 'done' && (!template.length || report.steps.length !== template.length))) {
+    throw new Error('Báo cáo chưa đủ các bước trong quy trình.');
+  }
+  const steps = report.steps.map((step, index) => checkedStep(step, index, template[index], outcome, report.steps.length));
+  return {
+    outcome, summary: report.summary.trim().slice(0, 1300), steps, memory: memoryFields(report.memory),
+    question: outcome === 'needs_decision' ? report.question.trim().slice(0, 1200) : undefined,
+  };
+}
+
+// Some CLIs stream their response, others provide only the final report.
+// Never fabricate an in-progress event for a batch-only provider.
+export function liveSteps(task, send) {
+  let fragment = '';
+  let running = false;
+  let writes = Promise.resolve();
+  let error;
+  const finished = [];
+  const handle = (line) => {
+    const match = /^(?:[>›●]\s*)?BANGVIEC_STEP\s+(.+)$/.exec(stripVTControlCharacters(line).trim());
+    if (!match) return;
+    let data;
+    try { data = JSON.parse(match[1]); } catch { throw new Error('BANGVIEC_STEP không phải JSON hợp lệ.'); }
+    const index = finished.length;
+    const expected = task.steps[index];
+    if (!expected || data?.runId !== task.runId || data.taskId !== task.cardId ||
+        data.agentId !== task.assignedAgentId || data.stepId !== expected.id) {
+      throw new Error('BANGVIEC_STEP không khớp thẻ, agent, lượt hoặc thứ tự bước.');
+    }
+    if (data.status === 'running') {
+      if (running) return;
+      running = true;
+      return { stepId: expected.id, status: 'running', ...select(data, ['note'], 500) };
+    }
+    const step = checkedStep(data, index, expected, 'done', index + 1);
+    finished.push(step);
+    running = false;
+    return step;
+  };
+  return {
+    push(chunk, stop) {
+      if (error) return;
+      const lines = (fragment + chunk).split(/\r?\n/);
+      fragment = lines.pop().slice(-12_000);
+      for (const line of lines) {
+        try {
+          const step = handle(line);
+          if (!step) continue;
+          writes = writes.then(() => !error && send(step)).catch((cause) => {
+            error = cause;
+            stop('Không lưu được bước của CLI.');
+          });
+        } catch (cause) {
+          error = cause;
+          stop(cause.message);
+          break;
+        }
+      }
+    },
+    async finish() {
+      await writes;
+      if (error) throw error;
+    },
+    remaining(report) {
+      if (finished.some((step, i) => JSON.stringify(report.steps[i]) !== JSON.stringify(step))) {
+        throw new Error('Báo cáo cuối không khớp bằng chứng đã ghi ở các bước trước.');
+      }
+      return report.steps.slice(finished.length);
+    },
+  };
+}

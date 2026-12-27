@@ -27,7 +27,7 @@ use tracing::warn;
 use crate::agent_settings::AgentSettingsStore;
 use crate::app_server_tracing::trace_request;
 use crate::memory_store::MemoryStore;
-use crate::queue::Queue;
+use crate::queue::QueueStore;
 use crate::realtime;
 use crate::realtime::Realtime;
 use crate::request_processors::ApiError;
@@ -40,6 +40,7 @@ use crate::request_processors::workflows;
 use crate::request_processors::workspace;
 use crate::research::Research;
 use crate::startup_config::StartupConfig;
+use crate::transport_access::{self, Access};
 use crate::workflows::WorkflowStore;
 use crate::workspace_store::WorkspaceStore;
 
@@ -47,7 +48,8 @@ use crate::workspace_store::WorkspaceStore;
 pub(crate) struct AppState(Arc<SharedState>);
 
 struct SharedState {
-    queue: Mutex<Queue>,
+    project_root: Option<PathBuf>,
+    queue: Mutex<QueueStore>,
     memory: Mutex<MemoryStore>,
     workflows: Mutex<WorkflowStore>,
     workspace: WorkspaceStore,
@@ -56,7 +58,10 @@ struct SharedState {
 }
 
 impl AppState {
-    pub(crate) fn queue(&self) -> MutexGuard<'_, Queue> {
+    pub(crate) fn project_root(&self) -> Option<&std::path::Path> {
+        self.0.project_root.as_deref()
+    }
+    pub(crate) fn queue(&self) -> MutexGuard<'_, QueueStore> {
         self.0
             .queue
             .lock()
@@ -114,10 +119,13 @@ pub(crate) fn api_router(
     memory_file: &std::path::Path,
     token: Option<&str>,
     worker: Option<PathBuf>,
+    project_root: Option<PathBuf>,
 ) -> Router {
+    let memory = MemoryStore::load(memory_file.to_owned());
     let state = AppState(Arc::new(SharedState {
-        queue: Mutex::new(Queue::default()),
-        memory: Mutex::new(MemoryStore::load(memory_file.to_owned())),
+        project_root,
+        queue: Mutex::new(QueueStore::load(memory_file, &memory)),
+        memory: Mutex::new(memory),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
         workspace: WorkspaceStore::new(memory_file),
         agents: AgentSettingsStore::new(memory_file),
@@ -158,7 +166,7 @@ pub(crate) fn api_router(
         .route("/api/agents/", agent_methods)
         .layer(DefaultBodyLimit::max(128 * 1024));
     let bridge = routes
-        .layer(DefaultBodyLimit::disable())
+        .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .merge(workflow_routes)
         .merge(workspace_routes)
         .merge(agent_routes)
@@ -187,7 +195,7 @@ async fn authorize(
     request: Request,
     next: Next,
 ) -> Result<Response, ApiError> {
-    if let Some(expected) = expected
+    if let Some(expected) = &expected
         && request
             .headers()
             .get(AUTHORIZATION)
@@ -196,6 +204,12 @@ async fn authorize(
     {
         return Err(ApiError::unauthorized());
     }
+    let access = if expected.is_some() {
+        Access::Authenticated
+    } else {
+        Access::LocalBridge
+    };
+    transport_access::validate(&request, access)?;
     Ok(next.run(request).await)
 }
 

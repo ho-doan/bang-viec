@@ -1,0 +1,227 @@
+// End-to-end with a real Axum process, two worker processes, a local Git repo
+// and a controllable CLI. No provider account or production project is used.
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import { once } from 'node:events';
+import { existsSync } from 'node:fs';
+import { readFile, rm, writeFile } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import { delimiter, join } from 'node:path';
+import test from 'node:test';
+import { setTimeout as wait } from 'node:timers/promises';
+import { fileURLToPath } from 'node:url';
+import { git, repository } from './worker-test-fixture.mjs';
+
+const serverBin = fileURLToPath(new URL('../../my-flow-server/target/debug/bangviec-app-server', import.meta.url));
+const workerScript = fileURLToPath(new URL('./agent-worker.mjs', import.meta.url));
+const headers = { 'Content-Type': 'application/json', Authorization: 'Bearer temporary-bridge-token' };
+
+async function until(query, reason) {
+  const start = Date.now();
+  while (Date.now() - start < 10_000) {
+    const value = await query();
+    if (value) return value;
+    await wait(50);
+  }
+  throw new Error(reason);
+}
+
+async function stop(process) {
+  if (process?.exitCode != null || process?.signalCode || !process) return;
+  const exited = once(process, 'exit');
+  process.kill('SIGTERM');
+  const force = setTimeout(() => process.kill('SIGKILL'), 4000);
+  try { await exited; } finally { clearTimeout(force); }
+}
+
+async function fixture(t) {
+  const { repo, directory, runs, sha } = await repository();
+  const env = {
+    PATH: directory + delimiter + process.env.PATH,
+    HOME: directory, AGENT_BRIDGE_TOKEN: 'temporary-bridge-token', HOST: '127.0.0.1',
+    BANGVIEC_RUNS_DIR: runs, BANGVIEC_PROJECT_ROOT: repo,
+    BANGVIEC_MEMORY_FILE: join(directory, 'memories.json'), BANGVIEC_DEV_READY: '1',
+  };
+  const children = [];
+  const start = (cmd, args, extra = {}) => {
+    const child = spawn(cmd, args, { env: { ...env, ...extra }, stdio: ['ignore', 'pipe', 'pipe'] });
+    children.push(child);
+    child.logs = '';
+    const capture = (data) => { child.logs += data; };
+    child.stdout.on('data', capture);
+    child.stderr.on('data', capture);
+    return child;
+  };
+  t.after(async () => {
+    for (const child of children.reverse()) await stop(child);
+    await rm(directory, { recursive: true, force: true });
+  });
+  let port = 0;
+  let server;
+  const boot = async () => {
+    if (server) await stop(server);
+    server = start(serverBin, [], { PORT: String(port) });
+    port = await until(() => server.logs.match(/BANGVIEC_READY=(\d+)/)?.[1], 'Server startup failed');
+  };
+  await boot();
+  const url = 'http://127.0.0.1:' + port;
+  const api = async (path, body, status = 200) => {
+    const response = await fetch(url + '/api/' + path, {
+      method: body ? 'POST' : 'GET', headers, body: body && JSON.stringify(body), signal: AbortSignal.timeout(3000),
+    });
+    const json = await response.json();
+    assert.equal(response.status, status, JSON.stringify(json));
+    return json;
+  };
+  const snapshot = async () => (await api('queue')).tasks[0];
+  const add = (overrides = {}) => api('queue/sync', { tasks: [{
+    cardId: 'local', boardId: 'test', title: 'Test worker', baseBranch: 'main', taskBranch: 'work/review',
+    workflowId: 'wf_code_review', steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
+    ...overrides,
+  }] });
+  const worker = (endpoint = url) => start(process.execPath, [workerScript, '--agent', 'codex', '--url', endpoint, '--interval', '120']);
+  const launched = join(directory, 'launched');
+  await writeFile(join(directory, 'codex'), `#!/usr/bin/env node
+const fs = require('node:fs');
+const path = require('node:path');
+if (process.argv.includes('--version')) process.exit(0);
+if (process.env.AGENT_BRIDGE_TOKEN) process.exit(2);
+const prompt = process.argv.at(-1);
+const info = JSON.parse(prompt.split('\\n').at(-1));
+const marker = path.join(__dirname, 'launched');
+fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId}) + '\\n');
+const gate = setInterval(() => {
+  if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
+  clearInterval(gate);
+  if (info.title === 'changed') fs.writeFileSync('tracked.txt', 'change');
+  if (info.title === 'empty') return;
+  console.log('BANGVIEC_REPORT ' + JSON.stringify({
+    taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: 'done',
+    steps: [{stepId:'check',status:'done',evidence:'reviewed the code'}],
+    memory:{workSummary:'Review completed',approvedAt:'false claim',evidence:{testExitCode:0,testLog:'not proof'}},
+  }));
+}, 25);
+`, { mode: 0o755 });
+  return {
+    boot, url, api, add, worker, snapshot, launched, sha, repo, runs, directory,
+    competing: () => start(serverBin, [], { PORT: '0' }),
+    finish: () => writeFile(join(directory, 'finish'), ''),
+  };
+}
+
+test('two workers, one checkout, authenticated restart, receipt and no work on a different root', { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  await f.add();
+  const competing = f.competing();
+  const [error] = await once(competing, 'exit');
+  assert.notEqual(error, 0);
+  assert.match(competing.logs, /project lock/);
+  await f.api('queue/claim', {
+    agentId: 'codex', newOnly: true, requestId: 'wrong', workerRoot: f.directory,
+  }, 409);
+  assert.equal((await f.snapshot()).status, 'ready');
+  const first = f.worker();
+  const second = f.worker();
+  await until(() => existsSync(f.launched), 'CLI was not launched');
+  const active = await f.snapshot();
+  assert.equal(active.status, 'running');
+  assert.equal(active.assignedAgentId, 'codex');
+  assert.match(active.lastLog, new RegExp(f.sha));
+  await f.boot();
+  const after = await f.snapshot();
+  assert.equal(after.runId, active.runId);
+  assert.equal(after.recoveryPending, true);
+  await wait(450);
+  await f.finish();
+  await until(async () => (await f.snapshot()).status === 'review', 'Missing handoff after restart');
+  await stop(first);
+  await stop(second);
+  const launched = (await readFile(f.launched, 'utf8')).trim().split('\n').map((line) => JSON.parse(line));
+  assert.equal(launched.length, 1);
+  assert.equal(launched[0].id, active.runId);
+  assert(launched[0].cwd.startsWith(f.runs + '/'));
+  const note = (await f.api('memory?taskId=local')).memories[0];
+  assert.equal(note.runId, active.runId);
+  assert.equal(note.runStatus, 'review');
+  assert.equal(note.workflowSteps[0].status, 'done');
+  assert.equal(note.workSummary, 'Review completed');
+  assert(!note.approvedAt && !note.evidence.testLog);
+  assert(note.handoff.includes(launched[0].cwd));
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+  await f.boot();
+  assert.equal((await f.snapshot()).status, 'review');
+});
+
+for (const [title, overrides, expected, invoked] of [
+  ['mismatched repo', { repoUrl: 'https://example.test/other' }, /repo/, false],
+  ['missing workflow', { steps: [] }, /quy trình/, false],
+  ['empty', {}, /BANGVIEC_REPORT/, true],
+  ['changed', {}, /chỉ đọc/, true],
+]) {
+  test('fail safely on ' + title, { timeout: 15_000 }, async (t) => {
+    const f = await fixture(t);
+    await f.add({ title, ...overrides });
+    await f.finish();
+    const worker = f.worker();
+    await until(async () => (await f.snapshot()).status === 'failed', 'Failure was not recorded');
+    await stop(worker);
+    const task = await f.snapshot();
+    assert.match(task.summary, expected);
+    assert.equal(existsSync(f.launched), invoked);
+    const note = (await f.api('memory?taskId=local')).memories[0];
+    assert.equal(note.runId, task.runId);
+    assert.equal(note.runStatus, 'failed');
+    assert.equal(note.deviations.filter((d) => d.observed === task.summary).length, 1);
+    assert.equal(git(f.repo, 'status', '--porcelain'), '');
+    assert.equal(await readFile(join(f.repo, 'tracked.txt'), 'utf8'), 'base\n');
+  });
+}
+
+// Simulate a proxy outage without modifying a live project or contacting a provider.
+for (const fault of ['missing stop confirmation', 'invalid completion payload']) {
+  test('worker does not strand an active claim on ' + fault, { timeout: 15_000 }, async (t) => {
+    const f = await fixture(t);
+    let deliveries = 0;
+    const proxy = createServer(async (request, response) => {
+      const chunks = [];
+      for await (const chunk of request) chunks.push(chunk);
+      if (request.url.startsWith('/api/queue/stop') && fault === 'missing stop confirmation') {
+        response.writeHead(503);
+        response.end('{}');
+        return;
+      }
+      if (request.url === '/api/queue/complete' && ++deliveries === 1 && fault === 'invalid completion payload') {
+        response.writeHead(400);
+        response.end('{"error":"invalid report"}');
+        return;
+      }
+      try {
+        const upstream = await fetch(f.url + request.url, {
+          method: request.method, headers, body: chunks.length ? Buffer.concat(chunks) : undefined,
+        });
+        response.writeHead(upstream.status, { 'Content-Type': 'application/json' });
+        response.end(await upstream.text());
+      } catch {
+        response.writeHead(503);
+        response.end('{}');
+      }
+    });
+    proxy.listen(0, '127.0.0.1');
+    await once(proxy, 'listening');
+    t.after(() => { proxy.closeAllConnections(); proxy.close(); });
+    await f.add();
+    await f.finish();
+    const worker = f.worker('http://127.0.0.1:' + proxy.address().port);
+    await until(async () => (await f.snapshot()).status === 'failed', 'Worker stranded a running claim after ' + fault);
+    await stop(worker);
+    if (fault === 'missing stop confirmation') {
+      assert(!existsSync(f.launched));
+    } else {
+      assert.equal(deliveries, 2);
+      assert.equal((await readFile(f.launched, 'utf8')).trim().split('\n').length, 1);
+    }
+    const note = (await f.api('memory?taskId=local')).memories[0];
+    assert.equal(note.runStatus, 'failed');
+    assert(!note.approvedAt && !note.evidence.testLog);
+  });
+}

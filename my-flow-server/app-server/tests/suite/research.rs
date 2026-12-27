@@ -89,7 +89,7 @@ async fn review_runs_in_background_and_keeps_the_result_for_the_web_client() {
     assert_eq!(status, StatusCode::ACCEPTED);
     assert_eq!(job["status"], "running");
     assert_eq!(request(&app, "POST", "{}").await.0, StatusCode::CONFLICT);
-    let (status, _, _) = call(&app, "GET", "/api/queue", "", &[]).await;
+    let (status, _, _) = call(&app, "GET", "/api/queue", "", &[("host", "localhost:3000")]).await;
     assert_eq!(status, StatusCode::OK);
 
     std::fs::write(directory.path().join("finish"), "").unwrap();

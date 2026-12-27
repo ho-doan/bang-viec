@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
 import { once } from 'node:events';
-import { mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { readFile, rm, writeFile } from 'node:fs/promises';
 import { createServer } from 'node:http';
-import { tmpdir } from 'node:os';
+import { repository } from './worker-test-fixture.mjs';
 import { delimiter, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
@@ -11,23 +11,24 @@ import { fileURLToPath } from 'node:url';
 const workerPath = fileURLToPath(new URL('./agent-worker.mjs', import.meta.url));
 
 for (const [id, binary, expectedFlags, signal] of [
-  ['codex', 'codex', ['exec', '--model', 'gpt-6-luna', '--']],
-  ['kiro', 'kiro-cli', ['chat', '--no-interactive']],
-  ['cursor', 'cursor-agent', ['-p']],
-  ['kiro', 'kiro-cli', ['chat', '--no-interactive'], 'SIGTERM'],
+  ['codex', 'codex', ['exec', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--no-subagents', '--ignore-user-config', '--disable', 'shell_tool', '--']],
+  ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--']],
+  ['cursor', 'cursor-agent', ['-p', '--sandbox', 'enabled', '--mode', 'plan', '--']],
+  ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--'], 'SIGTERM'],
 ]) {
   const name = signal
     ? `worker reports a failed run when ${id} exits on ${signal}`
     : `worker uses project settings when running ${id}`;
   test(name, { timeout: 12000 }, async () => {
-    const directory = await mkdtemp(join(tmpdir(), 'bangviec-worker-'));
+    const { directory, repo, runs, sha } = await repository();
     const argsFile = join(directory, 'arguments.json');
     await writeFile(join(directory, binary), `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
 if (!args.includes('--version')) {
-  writeFileSync(process.env.BANGVIEC_TEST_ARGS, JSON.stringify(args));
-  console.log('worker test completed');
+  writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, cwd: process.cwd(), token: process.env.AGENT_BRIDGE_TOKEN, other: process.env.TEST_PRIVATE_CREDENTIAL }));
+  console.log('BANGVIEC_STEP ' + JSON.stringify({ taskId: 'demo', runId: 'run-test', agentId: ${JSON.stringify(id)}, stepId: 'check', status: 'running' }));
+  console.log('BANGVIEC_REPORT ' + JSON.stringify({ taskId: 'demo', agentId: ${JSON.stringify(id)}, runId: 'run-test', summary: 'worker test completed', outcome: 'done', steps: [{stepId: 'check', status: 'done', evidence: 'checked'}], memory: { workSummary: 'reviewed work', evidence: { testExitCode: 0, testLog: 'unverified' } } }));
   const signal = ${JSON.stringify(signal ?? null)};
   if (signal) process.kill(process.pid, signal);
 }
@@ -40,25 +41,40 @@ if (!args.includes('--version')) {
     let claimed = false;
     let claims = 0;
     const deliveries = [];
+    const steps = [];
+    const progress = [];
     const server = createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
       const body = chunks.length ? JSON.parse(Buffer.concat(chunks)) : {};
       let result = {};
-      switch (request.url) {
+      if (request.headers.authorization !== 'Bearer local-bridge-secret') completed.reject(new Error('Bridge token missing'));
+      switch (request.url.split('?')[0]) {
+        case '/api/queue/stop':
+          result = { stop: false };
+          break;
+        case '/api/queue/progress':
+          progress.push(body);
+          result = { task: { cardId: 'demo', assignedAgentId: id, runId: 'run-test', status: 'running' } };
+          break;
+        case '/api/queue/step':
+          steps.push(body);
+          result = { event: { ...body, stepStatus: body.status } };
+          break;
         case '/api/agents':
           reads += 1;
           result = { settings: { autoDispatch: !(id === 'kiro' && reads === 1), agents: [{ ...profile, paused: id === 'cursor' && reads === 1 }] } };
           break;
-        case '/api/memory?taskId=demo&limit=1':
-          result = { memories: [{ taskId: 'demo', title: 'Previous', runId: 'first', deviations: [
-            { id: 'forgot-proof', kind: 'workflow', observed: 'Missing check', prevention: 'Compare the run IDs' },
-          ] }] };
-          break;
-        case '/api/memory?unresolvedOnly=true&limit=3':
-          result = { memories: [{ taskId: 'other', title: 'Other task', deviations: [
-            { id: 'other-incident', kind: 'coordination', observed: 'Wrong branch', prevention: 'Validate branch' },
-          ] }] };
+        case '/api/memory':
+          if (request.url.includes('taskId=demo')) {
+            result = { memories: [{ taskId: 'demo', title: 'Previous', runId: 'first', deviations: [
+              { id: 'forgot-proof', kind: 'workflow', observed: 'Missing check', prevention: 'Compare the run IDs' },
+            ] }] };
+          } else if (request.url.includes('unresolvedOnly=true')) {
+            result = { memories: [{ taskId: 'other', title: 'Other task', deviations: [
+              { id: 'other-incident', kind: 'coordination', observed: 'Wrong branch', prevention: 'Validate branch' },
+            ] }] };
+          } else result = { memories: [] };
           break;
         case '/api/queue/claim':
           claims++;
@@ -68,11 +84,11 @@ if (!args.includes('--version')) {
               if (id === 'kiro') assert(reads > 1, 'worker must not claim when autoDispatch is off');
               if (id === 'cursor') assert(reads > 1, 'worker must not claim while paused');
               assert.ok(body.requestId);
-              assert.deepEqual(body, { agentId: id, newOnly: true, requestId: body.requestId, preferredLabels: ['Kiểm thử'], preferredComplexities: ['simple'] });
+              assert.deepEqual(body, { agentId: id, workerRoot: repo, newOnly: true, requestId: body.requestId, preferredLabels: ['Kiểm thử'], preferredComplexities: ['simple'] });
             } catch (error) {
               completed.reject(error);
             }
-            result = { task: { cardId: 'demo', runId: 'run-test', title: 'Kiểm tra adapter CLI',
+            result = { projectMatched: true, task: { cardId: 'demo', runId: 'run-test', assignedAgentId: id, status: 'running', title: 'Kiểm tra adapter CLI',
               workflowId, taskBranch: 'feature/example', permissions: { autoEdit: false, autoRunTest: false }, steps: [{ id: 'check', title: 'Test', stage: 'check' }] } };
           }
           break;
@@ -93,7 +109,7 @@ if (!args.includes('--version')) {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const worker = spawn(process.execPath, [workerPath, '--agent', id, '--interval', '20', '--url', `http://127.0.0.1:${server.address().port}`], {
-      env: { ...process.env, PATH: directory + delimiter + process.env.PATH, BANGVIEC_TEST_ARGS: argsFile },
+      env: { ...process.env, PATH: directory + delimiter + process.env.PATH, BANGVIEC_RUNS_DIR: runs, BANGVIEC_PROJECT_ROOT: repo, AGENT_BRIDGE_TOKEN: 'local-bridge-secret', TEST_PRIVATE_CREDENTIAL: 'private' },
       stdio: 'ignore',
     });
     const exited = once(worker, 'exit');
@@ -104,7 +120,14 @@ if (!args.includes('--version')) {
         exited.then(([code]) => { throw new Error(`Worker exited before completing the task (${code})`); }),
         new Promise((_, reject) => { timer = setTimeout(() => reject(new Error('Worker did not complete the task')), 8000); }),
       ]);
-      const args = JSON.parse(await readFile(argsFile, 'utf8'));
+      const received = JSON.parse(await readFile(argsFile, 'utf8'));
+      const { args } = received;
+      assert.equal(received.token, undefined);
+      assert.equal(received.other, undefined);
+      assert(!args.join(' ').includes('local-bridge-secret'));
+      assert(received.cwd.startsWith(runs + '/'));
+      assert(progress.some(({ message }) => message.includes(sha)));
+      assert(outcome.memory.handoff.includes(received.cwd));
       assert.deepEqual(args.slice(0, -1), expectedFlags);
       assert(args.at(-1).includes('Kiểm tra adapter CLI'));
       const { taskId, title, runId, agentId } = JSON.parse(args.at(-1).split('\n').at(-1));
@@ -115,7 +138,7 @@ if (!args.includes('--version')) {
         agentId: id,
       });
       const prompt = args.at(-1);
-      for (const field of ['sửa code', 'chạy lint/test/build', '/api/queue/decision', 'handoff']) {
+      for (const field of ['sửa code', 'chạy lint/test/build', 'BANGVIEC_REPORT', 'handoff']) {
         assert(prompt.includes(field), 'Missing permission or handoff ' + field);
       }
       if (workflowId === 'wf_code_review') {
@@ -129,11 +152,18 @@ if (!args.includes('--version')) {
       assert.equal(outcome.outcome, signal ? 'failed' : 'done');
       if (signal) assert.match(outcome.summary, new RegExp(signal));
       assert.equal(outcome.runId, 'run-test');
-      assert.equal(outcome.evidence, undefined, 'stdout is not a test log');
+      assert.equal(outcome.evidence?.testExitCode, undefined, 'stdout is not a test log');
+      assert.equal(outcome.memory.evidence, undefined);
+      assert.equal(outcome.branch, 'feature/example');
+      assert.equal(outcome.evidence?.commit, undefined);
+      if (!signal) {
+        assert.equal(outcome.memory.workSummary, 'reviewed work');
+        assert.deepEqual(steps.map((s) => s.status), ['running', 'done']);
+      }
       assert.equal(claims, 1);
       assert.equal(deliveries.length, id === 'codex' ? 4 : 1);
       assert.deepEqual(deliveries.at(-1), deliveries[0]);
-      for (const field of ['workSummary', 'mermaidBefore', 'mermaidAfter', 'commit', 'diff', 'deviations', 'Compare the run IDs', 'Validate branch', 'status running']) {
+      for (const field of ['workSummary', 'mermaidBefore', 'mermaidAfter', 'commit', 'diff', 'deviations', 'Compare the run IDs', 'Validate branch', 'theo thứ tự']) {
         assert(args.at(-1).includes(field), 'Missing ' + field);
       }
     } finally {

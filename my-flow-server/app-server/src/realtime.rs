@@ -5,11 +5,7 @@ use axum::extract::State;
 use axum::extract::ws::Message;
 use axum::extract::ws::WebSocket;
 use axum::extract::ws::WebSocketUpgrade;
-use axum::http::HeaderMap;
 use axum::http::Method;
-use axum::http::Uri;
-use axum::http::header::HOST;
-use axum::http::header::ORIGIN;
 use axum::middleware::Next;
 use axum::response::Response;
 use bangviec_app_server_protocol::protocol::realtime::Invalidation;
@@ -35,34 +31,8 @@ impl Realtime {
 
 pub(crate) async fn upgrade(
     State(state): State<AppState>,
-    uri: Uri,
-    headers: HeaderMap,
     ws: WebSocketUpgrade,
 ) -> Result<Response, ApiError> {
-    if let Some(origin) = headers.get(ORIGIN) {
-        let host = uri
-            .authority()
-            .map(|authority| authority.as_str())
-            .or_else(|| headers.get(HOST)?.to_str().ok());
-        let origin = origin
-            .to_str()
-            .ok()
-            .and_then(|value| value.parse::<Uri>().ok());
-        let same_origin = origin.as_ref().is_some_and(|origin| {
-            matches!(origin.scheme_str(), Some("http" | "https"))
-                && origin.path() == "/"
-                && origin.query().is_none()
-                && origin
-                    .authority()
-                    .zip(host)
-                    .is_some_and(|(origin, host)| origin.as_str().eq_ignore_ascii_case(host))
-        });
-        if !same_origin {
-            return Err(ApiError::forbidden(
-                "Kết nối realtime phải cùng origin với web.",
-            ));
-        }
-    }
     let events = state.realtime().0.subscribe();
     Ok(ws
         .max_frame_size(1024)

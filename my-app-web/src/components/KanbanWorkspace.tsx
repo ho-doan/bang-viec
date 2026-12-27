@@ -6,17 +6,15 @@ import type {
   BoardTheme,
   Card,
   CliAgent,
-  Complexity,
   Label,
-  TaskEvidence,
   TaskMemory,
-  WorkflowStepStatus,
 } from '@/types/kanban';
 import { BOARD_THEMES } from '@/types/kanban';
 import { instantiateWorkflowSteps } from '@/data/workflows';
 import { pickBestAgentByComplexity } from '@/lib/complexity';
 import { createMemoryFromCard, readTaskMemory } from '@/lib/memory';
 import { createAssignmentMonitor } from '@/lib/assignmentMonitor';
+import { eventsForBoard } from '@/lib/bridgeEvents';
 import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep } from '@/lib/workflowReview';
 import { createRunId } from '@/lib/taskMeta';
 import { createClientTraceId, traceClient } from '@/lib/debugLog';
@@ -146,51 +144,6 @@ import { AgentPoolView } from './agents';
 import { WorkflowCanvasView } from './workflows';
 import { CardModal } from './card';
 import { BoardModal, JiraImportModal } from './modals';
-
-interface BridgeEvent {
-  id: string;
-  cardId: string;
-  taskId?: string;
-  runId?: string | null;
-  agentId: string;
-  type:
-    | 'ingested'
-    | 'claimed'
-    | 'progress'
-    | 'step'
-    | 'decision'
-    | 'stopped'
-    | 'completed'
-    | 'failed';
-  message: string;
-  branch?: string | null;
-  summary?: string | null;
-  question?: string | null;
-  evidence?: Partial<TaskEvidence>;
-  stepId?: string;
-  stepIndex?: number;
-  stepStatus?: WorkflowStepStatus;
-  stepNote?: string;
-  stepEvidence?: string;
-  task?: {
-    ticketKey: string | null;
-    title: string;
-    description: string;
-    repoUrl?: string | null;
-    baseBranch?: string | null;
-    taskBranch?: string | null;
-    acceptanceCriteria?: string;
-    labels: string[];
-    priority: 'low' | 'medium' | 'high' | 'urgent';
-    complexity?: Complexity;
-    source: string;
-    externalUrl: string | null;
-    workflowId?: string;
-    steps?: Card['workflowSteps'];
-    targetRole: 'backlog' | 'ready';
-  };
-  createdAt: string;
-}
 
 function isKnownAgentId(id: string, agents: CliAgent[]): id is AgentCliKey {
   return agents.some((a) => a.id === id);
@@ -520,10 +473,9 @@ function KanbanWorkspaceInner() {
           });
         }
 
-        // Apply new events emitted by external local CLI workers in chronological order
-        const events = Array.isArray(data?.events)
-          ? ([...(data.events as BridgeEvent[])].reverse())
-          : [];
+        const current = getCurrentBoard();
+        if (!current || current.id !== board.id) return;
+        const events = eventsForBoard(current, tasks, Array.isArray(data?.events) ? data.events : []);
 
         const appliedIds: string[] = [];
         const persistedIds = new Set(store.getState().workspace.bridgeEventIds);
@@ -532,7 +484,6 @@ function KanbanWorkspaceInner() {
           try {
             for (const ev of events) {
               if (!ev?.id || persistedIds.has(ev.id) || processedEventIdsRef.current.has(ev.id)) continue;
-              processedEventIdsRef.current.add(ev.id);
 
               const latest = store.getState();
               const curBoard =
@@ -578,9 +529,9 @@ function KanbanWorkspaceInner() {
                 continue;
               }
 
-              if (!card) continue;
+              if (!card || card.completed) continue;
               const task = tasks.find((item) => item.cardId === card.id);
-              if (task?.boardId && task.boardId !== curBoard.id) continue;
+              if (task?.status === 'ready' || (task?.boardId && task.boardId !== curBoard.id)) continue;
               if (ev.runId && task?.runId && ev.runId !== task.runId) continue;
               if (ev.type !== 'claimed' && ev.runId && card.currentRunId && ev.runId !== card.currentRunId) continue;
               if (ev.type !== 'stopped' && task?.assignedAgentId && ev.agentId !== task.assignedAgentId) continue;
@@ -767,7 +718,10 @@ function KanbanWorkspaceInner() {
             }
           } finally {
             dispatch(bridgeBatchEnded());
-            if (appliedIds.length) dispatch(rememberBridgeEvents(appliedIds));
+            if (appliedIds.length) {
+              appliedIds.forEach((id) => processedEventIdsRef.current.add(id));
+              dispatch(rememberBridgeEvents(appliedIds));
+            }
           }
         }
         const latestBoard = getCurrentBoard();
@@ -1176,7 +1130,7 @@ function KanbanWorkspaceInner() {
         throw new Error('Chưa xác nhận được đúng lượt. Vui lòng đối chiếu lại hàng đợi.');
       }
       traceClient('coordinator.' + action, { traceId, taskId: card.id, runId: card.currentRunId });
-      if (action === 'stop' && data.memorySaved === false) return 'stop-pending-memory';
+      if (action === 'stop' && (data.memorySaved === false || data.queueSaved === false)) return 'stop-pending-save';
       return 'worker';
     } catch (error) {
       showToast(error instanceof Error ? error.message : 'Không thể gửi lệnh điều phối.');
@@ -1192,11 +1146,11 @@ function KanbanWorkspaceInner() {
     const stopMsg = reason || 'Đã dừng agent giữa chừng theo lệnh điều phối.';
     const result = await sendCoordinatorAction(card, 'stop', { reason: stopMsg });
     if (!result) return;
-    if (result === 'worker' || result === 'stop-pending-memory') {
+    if (result === 'worker' || result === 'stop-pending-save') {
       await syncWithBridge(false);
       showToast(result === 'worker'
         ? 'Hàng đợi đã xác nhận lệnh dừng.'
-        : 'Đã dừng lượt. Chưa lưu được Bộ nhớ, cần lưu lại đúng lượt sau khi khôi phục kho.');
+        : 'Đã dừng lượt. Chưa lưu đủ dữ liệu hàng đợi hoặc Bộ nhớ. Gửi lại lệnh dừng đúng lượt sau khi khôi phục kho.');
       return;
     }
     const validAgentId =

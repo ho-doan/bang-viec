@@ -1639,6 +1639,53 @@ async function run() {
     await page.screenshot({ path: path.join(SCREENSHOT_DIR, '05_mobile_overview.png') });
   });
 
+  await step('59. A reopened board restores a handoff even after the event buffer rolls over', async () => {
+    await page.setViewportSize({ width: 1440, height: 960 });
+    await waitForWorkspaceSave(page);
+    await page.goto('about:blank');
+    const { json: current } = await apiJson('/api/workspace');
+    const board = current.workspace.boards.find(({ id }) => id === current.workspace.activeBoardId);
+    const ready = board.columns.find(({ role }) => role === 'ready');
+    const review = board.columns.find(({ role }) => role === 'review');
+    const cardId = 'offline_' + testRunTag;
+    const title = 'Offline recovery ' + testRunTag;
+    const steps = [{ id: 'offline', title: 'Check local changes', stage: 'check', tool: 'git', doneGate: 'proof', status: 'pending' }];
+    board.cards[cardId] = {
+      ...board.cards.t_108, id: cardId, columnId: ready.id, title, ticketKey: 'BV-OFF', completed: false,
+      workflowSteps: steps, workflowId: 'wf_code_review', agentStatus: 'queued', assignedAgentId: null,
+      currentRunId: null, runSource: undefined, agentLogs: [], memory: undefined, evidence: undefined,
+    };
+    ready.cardIds.unshift(cardId);
+    const saved = await apiJson('/api/workspace', {
+      method: 'PUT', body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
+    });
+    assert(saved.ok, 'Could not set up offline board');
+    const send = async (route, body) => {
+      const response = await apiJson('/api/queue/' + route, { method: 'POST', body: JSON.stringify(body) });
+      assert(response.ok, 'Unable to record ' + route);
+      return response.json;
+    };
+    const queue = await send('sync', { tasks: [{ cardId, boardId: board.id, title, steps, labels: [cardId], workflowId: 'wf_code_review' }] });
+    const agentId = ['codex', 'kiro', 'cursor', 'claude', 'antigravity'].find((id) => !queue.agentCurrentTask[id]);
+    const { task } = await send('claim', { agentId, newOnly: true, requestId: cardId, preferredLabels: [cardId] });
+    assert(task?.cardId === cardId, 'Unexpected claim for offline test');
+    const scope = { cardId, agentId, runId: task.runId };
+    await send('step', { ...scope, stepId: 'offline', status: 'done', evidence: 'offline proof' });
+    for (let index = 0; index < 61; index++) await send('progress', { ...scope, message: 'check ' + index });
+    await send('complete', { ...scope, outcome: 'done', exitCode: 0, summary: 'offline result' });
+    const { json: last } = await apiJson('/api/queue');
+    assert(!last.events.some((e) => e.runId === task.runId && ['claimed', 'step'].includes(e.type)), 'The setup did not exceed the event buffer');
+    await page.goto(BASE_URL);
+    await openTab(page, 'Bảng');
+    const reviewColumn = page.locator('section').filter({ has: page.getByRole('heading', { name: review.title, exact: true }) });
+    await reviewColumn.getByText(title, { exact: true }).waitFor({ timeout: 12000 });
+    await waitForWorkspaceSave(page);
+    const { json: updated } = await apiJson('/api/workspace');
+    const restored = updated.workspace.boards.find(({ id }) => id === board.id).cards[cardId];
+    assert(restored.agentStatus === 'review' && restored.currentRunId === task.runId, 'Missing actual run after recovery');
+    assert(restored.workflowSteps[0].evidence === 'offline proof', 'Missing recovered step evidence');
+  });
+
   await browser.close();
 
   console.log('\n=== E2E SUMMARY ===');

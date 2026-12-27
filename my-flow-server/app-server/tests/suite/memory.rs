@@ -10,9 +10,9 @@ use crate::common::test_router;
 #[tokio::test]
 async fn failed_memory_write_leaves_queue_claim_intact_until_completion_can_be_retried() {
     let directory = tempfile::tempdir().unwrap();
-    let storage = directory.path().join("storage");
-    std::fs::write(&storage, "temporarily unavailable").unwrap();
-    let path = memory_file(&storage);
+    let path = memory_file(directory.path());
+    // Only the memory file is unavailable. The queue must be able to persist a claim.
+    std::fs::create_dir(&path).unwrap();
     let app = test_router(path.clone(), None);
     let (status, _) = post(
         &app,
@@ -36,7 +36,7 @@ async fn failed_memory_write_leaves_queue_claim_intact_until_completion_can_be_r
     assert_eq!(snapshot["revision"], 2);
     assert_eq!(snapshot["agentCurrentTask"]["codex"], "card");
 
-    std::fs::remove_file(&storage).unwrap();
+    std::fs::remove_dir(&path).unwrap();
     let (status, completed) = post(&app, "/api/queue/complete", completion).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(completed["task"]["status"], "review");
@@ -413,9 +413,9 @@ async fn reopening_a_check_is_explicit_and_retains_its_cause_and_origin() {
 #[tokio::test]
 async fn stop_is_confirmed_if_storage_fails_and_snapshot_can_be_retried() {
     let directory = tempfile::tempdir().unwrap();
-    let storage = directory.path().join("unavailable");
-    std::fs::write(&storage, "unavailable").unwrap();
-    let app = test_router(memory_file(&storage), None);
+    let path = memory_file(directory.path());
+    std::fs::create_dir(&path).unwrap();
+    let app = test_router(path.clone(), None);
     post(
         &app,
         "/api/queue/sync",
@@ -431,7 +431,7 @@ async fn stop_is_confirmed_if_storage_fails_and_snapshot_can_be_retried() {
     assert_eq!(stopped["stopped"], true);
     assert_eq!(stopped["memorySaved"], false);
     assert!(stopped["warning"].is_string());
-    std::fs::remove_file(&storage).unwrap();
+    std::fs::remove_dir(&path).unwrap();
     let (_, retried) = post(&app, "/api/queue/stop", input).await;
     assert_eq!(retried["memorySaved"], true);
     let (_, _, after) = call(&app, "GET", "/api/queue", "", &[]).await;

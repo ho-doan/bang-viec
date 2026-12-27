@@ -1,4 +1,4 @@
-import type { Card, CardWorkflowStep, Deviation } from '@/types/kanban';
+import type { Card, CardWorkflowStep, Deviation, TaskEvidence } from '@/types/kanban';
 
 export interface BridgeTask {
   cardId: string;
@@ -6,6 +6,13 @@ export interface BridgeTask {
   assignedAgentId?: string | null;
   runId?: string | null;
   status: string;
+  recoveryPending?: boolean;
+  startedAt?: string | null;
+  finishedAt?: string | null;
+  summary?: string | null;
+  branch?: string | null;
+  decisionQuestion?: string | null;
+  evidence?: Partial<TaskEvidence>;
   title: string;
   acceptanceCriteria?: string;
   taskBranch?: string | null;
@@ -64,6 +71,11 @@ export function inspectWorkflow(card: Card, boardId: string, task?: BridgeTask, 
   const review = card.agentStatus === 'review' && !card.completed;
   const steps = card.workflowSteps ?? [];
   const pending = steps.findIndex((step) => !resolvedStep(step));
+  const recovering = running && connected && task?.recoveryPending && task.status === 'running' &&
+    task.runId && task.runId === card.currentRunId && task.cardId === card.id && (!task.boardId || task.boardId === boardId);
+  if (recovering) {
+    warnings.push('Máy chủ đã khởi động lại. Chờ worker cũ báo tiến độ hoặc kiểm tra và dừng lượt trước khi giao lại.');
+  }
   const active = steps.find((step) => step.status === 'running');
   if (running && !connected) warnings.push('Chưa kết nối được hàng đợi để xác nhận lượt chạy.');
   if (running && connected && (!task || !task.runId || task.status === 'ready')) {
@@ -96,5 +108,5 @@ export function inspectWorkflow(card: Card, boardId: string, task?: BridgeTask, 
   if (review && pending >= 0) warnings.push(`Chưa hoàn tất quy trình. Kiểm tra bước ${pending + 1}.`);
   if (review && !Object.values(card.evidence ?? {}).some((value) => typeof value === 'string' && value.trim()) &&
       !steps.some((step) => step.evidence?.trim())) warnings.push('Chưa có bằng chứng bàn giao.');
-  return { warnings, next: running ? active || steps[pending] : undefined };
+  return { warnings, next: running && !recovering ? active || steps[pending] : undefined };
 }

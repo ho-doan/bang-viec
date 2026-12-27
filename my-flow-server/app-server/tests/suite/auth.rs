@@ -48,3 +48,50 @@ async fn bearer_auth_applies_to_queue_and_memory_and_errors_keep_the_trace_id() 
         assert!(headers["x-trace-id"].to_str().unwrap().starts_with("tr_"));
     }
 }
+
+#[tokio::test]
+async fn local_bridge_rejects_foreign_browser_origins_and_forwarded_clients() {
+    let tmp = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(tmp.path()), None);
+    for headers in [
+        vec![
+            ("host", "localhost:3000"),
+            ("origin", "https://example.test"),
+        ],
+        vec![("host", "localhost:3000"), ("origin", "null")],
+        vec![("host", "example.test:3000")],
+        vec![
+            ("host", "127.0.0.1:3000"),
+            ("origin", "http://127.0.0.1:4040"),
+        ],
+        vec![
+            ("host", "localhost:3000"),
+            ("x-forwarded-for", "127.0.0.1, 192.0.2.1"),
+        ],
+    ] {
+        let (status, _, _) = call(
+            &app,
+            "POST",
+            "/api/queue/ingest",
+            r#"{"title":"not accepted","targetRole":"ready"}"#,
+            &headers,
+        )
+        .await;
+        assert_eq!(status, StatusCode::FORBIDDEN);
+    }
+    let (_, _, snapshot) = call(&app, "GET", "/api/queue", "", &[("host", "[::1]:3000")]).await;
+    assert_eq!(snapshot["tasks"], serde_json::json!([]));
+    let (status, _, _) = call(
+        &app,
+        "POST",
+        "/api/queue/ingest",
+        r#"{"title":"accepted","targetRole":"ready"}"#,
+        &[
+            ("host", "localhost:3000"),
+            ("origin", "http://localhost:3000"),
+            ("x-forwarded-for", "::1"),
+        ],
+    )
+    .await;
+    assert_eq!(status, StatusCode::CREATED);
+}

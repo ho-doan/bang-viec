@@ -39,21 +39,21 @@ pub enum Complexity {
     Complex,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum TargetRole {
     Backlog,
     Ready,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum AgentStatus {
     Queued,
     Running,
 }
 
-#[derive(Clone, Copy, Debug, Serialize)]
+#[derive(Clone, Copy, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "lowercase")]
 pub enum StepStatus {
     Pending,
@@ -75,7 +75,7 @@ impl StepStatus {
     }
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct TaskDetails {
     pub ticket_key: Option<String>,
@@ -89,7 +89,7 @@ pub struct TaskDetails {
     pub priority: Priority,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestedTask {
     #[serde(flatten)]
@@ -105,14 +105,14 @@ pub struct IngestedTask {
     pub steps: Option<Vec<Value>>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct IngestedItem {
     pub card_id: String,
     pub task: IngestedTask,
 }
 
-#[derive(Clone, Debug, Default, Serialize)]
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueTask {
     pub card_id: String,
@@ -128,6 +128,8 @@ pub struct QueueTask {
     pub preferred_agent_id: Option<String>,
     #[serde(skip)]
     pub claim_request_id: Option<String>,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub recovery_pending: bool,
     // Missing on legacy ingest tasks, explicit null if no workflow was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_id: Option<Option<String>>,
@@ -160,7 +162,7 @@ pub struct QueueTask {
     pub exit_code: Option<Number>,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueEvent {
     pub id: String,
@@ -174,7 +176,7 @@ pub struct QueueEvent {
     pub kind: QueueEventKind,
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(
     tag = "type",
     rename_all = "snake_case",
@@ -221,7 +223,7 @@ pub enum QueueEventKind {
     },
 }
 
-#[derive(Clone, Debug, Serialize)]
+#[derive(Clone, Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Completion {
     pub summary: Option<String>,
@@ -231,7 +233,7 @@ pub struct Completion {
     pub evidence: Option<Evidence>,
 }
 
-#[derive(Debug, Serialize)]
+#[derive(Debug, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueSnapshot {
     pub revision: u64,

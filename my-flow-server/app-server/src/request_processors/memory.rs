@@ -369,7 +369,13 @@ pub(super) fn memory_write_failed(error: impl std::fmt::Display) -> ApiError {
 async fn save(state: &AppState, input: MemoryInput) -> Result<TaskMemory, ApiError> {
     let state = state.clone();
     tokio::task::spawn_blocking(move || {
-        let queue = state.queue();
+        let store = state.queue();
+        let queue = store.read().map_err(ApiError::queue_storage_failed)?;
+        let _lock = queue
+            .task(&input.task_id)
+            .map(|_| store.begin())
+            .transpose()
+            .map_err(ApiError::queue_storage_failed)?;
         if !input.if_missing
             && !queue.accepts_report(
                 &input.task_id,

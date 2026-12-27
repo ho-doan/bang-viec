@@ -31,16 +31,31 @@ pub(crate) fn parent(file: &Path) -> &Path {
         .unwrap_or(Path::new("."))
 }
 
+pub(crate) fn server_lock(memory_file: &Path) -> io::Result<File> {
+    let (file, _) = path_and_id(memory_file, "server");
+    let lock = open_lock(&file)?;
+    lock.try_lock().map_err(|err| {
+        io::Error::other(format!(
+            "Cannot obtain the project lock. Check for another running BảngViệc server: {err}"
+        ))
+    })?;
+    Ok(lock)
+}
+
 pub(crate) fn lock(file: &Path) -> io::Result<File> {
+    let lock = open_lock(file)?;
+    lock.lock()?;
+    Ok(lock)
+}
+
+fn open_lock(file: &Path) -> io::Result<File> {
     // The sidecar stays in place when the data file is atomically replaced.
     fs::create_dir_all(parent(file))?;
-    let lock = OpenOptions::new()
+    OpenOptions::new()
         .write(true)
         .create(true)
         .truncate(false)
-        .open(file.with_extension("lock"))?;
-    lock.lock()?;
-    Ok(lock)
+        .open(file.with_extension("lock"))
 }
 
 pub(crate) fn write(file: &Path, document: &impl Serialize) -> io::Result<()> {
