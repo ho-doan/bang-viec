@@ -338,13 +338,26 @@ async function loop() {
     throw new Error('Tham số --model dùng cho Codex và phải là tên model hợp lệ.');
   }
   const root = repositoryRoot(getArg('repo', process.env.BANGVIEC_PROJECT_ROOT || ''));
+  const managed = process.argv.includes('--managed-once');
   const { cmd } = factory('', DEFAULT_CODEX_MODEL);
   const probe = spawnSync(cmd, ['--version'], { env: cliEnv, stdio: 'ignore', timeout: 4000 });
   if (probe.error?.code === 'ENOENT') throw new Error(`Không tìm thấy ${cmd} trong PATH của worker.`);
+  if (managed && agentId === 'cursor' && !cliEnv.CURSOR_API_KEY) {
+    const status = spawnSync(cmd, ['status', '--format', 'json'], {
+      env: cliEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
+    });
+    if (status.status !== 0) throw new Error('Không kiểm tra được xác thực của Cursor CLI.');
+    let authenticated;
+    try {
+      authenticated = JSON.parse(status.stdout)?.isAuthenticated;
+    } catch {
+      throw new Error('Cursor CLI trả về trạng thái xác thực không hợp lệ.');
+    }
+    if (authenticated !== true) throw new Error('Cursor CLI chưa có phiên xác thực trong môi trường worker.');
+  }
   logWorker('info', 'worker.started', { baseUrl, intervalMs, preferredLabels, preferredComplexities });
   let requestId = randomUUID();
   const close = () => { closing = true; };
-  const managed = process.argv.includes('--managed-once');
   if (managed) {
     process.stdin.once('end', close);
     process.stdin.resume();

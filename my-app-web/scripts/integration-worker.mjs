@@ -233,6 +233,31 @@ test('stopping production shuts down the CLI owned by its worker', { timeout: 15
   assert.equal((await f.snapshot()).runId, runId);
 });
 
+test('production keeps a task Ready when Cursor CLI has no authenticated session', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.directory, 'cursor-agent'), `#!/usr/bin/env node
+if (process.argv[2] === '--version') process.exit(0);
+if (process.argv[2] === 'status') {
+  console.log(JSON.stringify({ isAuthenticated: false }));
+  process.exit(0);
+}
+require('node:fs').writeFileSync(require('node:path').join(__dirname, 'launched'), 'unexpected run');
+process.exit(1);
+`, { mode: 0o755 });
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['cursor'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'cursor';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add();
+  await until(() => f.serverLogs().includes('Cursor CLI chưa có phiên xác thực trong môi trường worker'),
+    'Production did not report missing Cursor authentication');
+  const task = await f.snapshot();
+  assert.equal(task.status, 'ready');
+  assert.equal(task.runId, null);
+  assert.equal(existsSync(f.launched), false);
+});
+
 for (const [title, overrides, expected, invoked] of [
   ['mismatched repo', { repoUrl: 'https://example.test/other' }, /repo/, false],
   ['missing workflow', { steps: [] }, /quy trình/, false],
