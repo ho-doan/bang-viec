@@ -58,18 +58,19 @@ pub(crate) async fn replace(
             ApiError::bad_request("Dữ liệu workspace không hợp lệ.")
         }
     })?;
-    let result = tokio::task::spawn_blocking(move || state.workspace().replace(body))
-        .await
-        .map_err(storage_error)?
-        .map_err(|error| match error {
-            WorkspaceWriteError::Invalid => {
-                ApiError::bad_request("Bảng, cột, thẻ hoặc ngày đến hạn không hợp lệ.")
-            }
-            WorkspaceWriteError::Conflict => {
-                ApiError::conflict("Workspace đã thay đổi ở phiên khác.")
-            }
-            WorkspaceWriteError::Storage(error) => storage_error(error),
-        })?;
+    let result = tokio::task::spawn_blocking(move || {
+        let queue = state.queue();
+        state.workspace().replace(body, queue.read().ok())
+    })
+    .await
+    .map_err(storage_error)?
+    .map_err(|error| match error {
+        WorkspaceWriteError::Invalid => {
+            ApiError::bad_request("Bảng, cột, thẻ hoặc ngày đến hạn không hợp lệ.")
+        }
+        WorkspaceWriteError::Conflict => ApiError::conflict("Workspace đã thay đổi ở phiên khác."),
+        WorkspaceWriteError::Storage(error) => storage_error(error),
+    })?;
     let etag = workspace_etag(&result);
     Ok((
         [(ETAG, etag.as_str()), (CACHE_CONTROL, "private, no-cache")],

@@ -72,7 +72,15 @@ fn summarize(board: &Board) -> BoardOverview {
         total_cards: board.cards.len(),
         done_cards: 0,
         ready_card_ids,
-        running_card_ids: column_ids("running").to_vec(),
+        running_card_ids: column_ids("running")
+            .iter()
+            .filter(|id| {
+                board.cards.get(*id).is_some_and(|card| {
+                    !card.completed && !matches!(status(card), Some("failed" | "stopped"))
+                })
+            })
+            .cloned()
+            .collect(),
         needs_decision_card_ids: Vec::new(),
         review_card_ids: Vec::new(),
         issue_card_ids: Vec::new(),

@@ -9,8 +9,11 @@ use bangviec_app_server_protocol::protocol::workspace::WorkspaceDocument;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceResponse;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceUpdate;
 use chrono::NaiveDate;
+use serde_json::Value;
 
 use crate::project_document;
+use crate::queue::Queue;
+use crate::wire::now;
 
 pub(crate) struct WorkspaceStore {
     file: PathBuf,
@@ -35,9 +38,22 @@ impl WorkspaceStore {
         Ok(self.response(document))
     }
 
+    pub(crate) fn recover_missing_worker_runs(&self, queue: &Queue) -> io::Result<()> {
+        let _lock = project_document::lock(&self.file)?;
+        if let Some(mut document) = self.load()?
+            && mark_missing_worker_runs(&mut document.workspace, queue)
+        {
+            document.revision = next_revision(document.revision)?;
+            document.write_id = None;
+            project_document::write(&self.file, &document)?;
+        }
+        Ok(())
+    }
+
     pub(crate) fn replace(
         &self,
         update: WorkspaceUpdate,
+        queue: Option<&Queue>,
     ) -> Result<WorkspaceResponse, WorkspaceWriteError> {
         if update.project_id != self.project_id {
             return Err(WorkspaceWriteError::Conflict);
@@ -67,9 +83,10 @@ impl WorkspaceStore {
         if document.revision > revision || (document.revision < revision && !resumes_own_write) {
             return Err(WorkspaceWriteError::Conflict);
         }
-        document.revision = revision.checked_add(1).ok_or_else(|| {
-            WorkspaceWriteError::Storage(io::Error::other("Workspace revision exhausted"))
-        })?;
+        if let Some(queue) = queue {
+            mark_missing_worker_runs(&mut document.workspace, queue);
+        }
+        document.revision = next_revision(revision).map_err(WorkspaceWriteError::Storage)?;
         project_document::write(&self.file, &document).map_err(WorkspaceWriteError::Storage)?;
         Ok(self.response(Some(document)))
     }
@@ -102,6 +119,70 @@ impl WorkspaceStore {
             write_id,
         }
     }
+}
+
+fn next_revision(revision: u64) -> io::Result<u64> {
+    revision
+        .checked_add(1)
+        .ok_or_else(|| io::Error::other("Workspace revision exhausted"))
+}
+
+fn mark_missing_worker_runs(workspace: &mut Workspace, queue: &Queue) -> bool {
+    let mut changed = false;
+    let updated_at = now();
+    for board in &mut workspace.boards {
+        let ready = board
+            .columns
+            .iter()
+            .position(|column| column.role.as_deref() == Some("ready"));
+        let mut moved = Vec::new();
+        for card in board.cards.values_mut() {
+            let metadata = &mut card.metadata;
+            if card.completed
+                || metadata.get("runSource").and_then(Value::as_str) != Some("worker")
+                || !matches!(
+                    metadata.get("agentStatus").and_then(Value::as_str),
+                    Some("running" | "needs_decision")
+                )
+                || !metadata
+                    .get("currentRunId")
+                    .and_then(Value::as_str)
+                    .is_some_and(|run| !run.is_empty())
+                || queue
+                    .task(&card.id)
+                    .is_some_and(|task| task.board_id.is_empty() || task.board_id == board.id)
+            {
+                continue;
+            }
+
+            metadata.insert("agentStatus".into(), "failed".into());
+            metadata.insert(
+                "agentSummary".into(),
+                "Không tìm thấy lượt worker trong hàng đợi. Kiểm tra lượt cũ trước khi thử lại."
+                    .into(),
+            );
+            card.updated_at.clone_from(&updated_at);
+            board.updated_at.clone_from(&updated_at);
+            changed = true;
+            if let Some(ready) = ready
+                && card.column_id != board.columns[ready].id
+            {
+                card.column_id.clone_from(&board.columns[ready].id);
+                moved.push(card.id.clone());
+            }
+        }
+        if let Some(ready) = ready
+            && !moved.is_empty()
+        {
+            for column in &mut board.columns {
+                column
+                    .card_ids
+                    .retain(|id| board.cards[id].column_id == column.id);
+            }
+            board.columns[ready].card_ids.extend(moved);
+        }
+    }
+    changed
 }
 
 fn valid(workspace: &Workspace) -> bool {

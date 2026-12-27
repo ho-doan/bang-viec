@@ -11,6 +11,7 @@ use tower::ServiceExt;
 
 use crate::common::call;
 use crate::common::memory_file;
+use crate::common::post;
 use crate::common::test_router;
 
 const PATH: &str = "/api/workspace";
@@ -52,6 +53,106 @@ pub(super) fn board_data() -> Value {
             }}
         }]
     })
+}
+
+#[tokio::test]
+async fn workspace_reports_a_worker_run_missing_from_the_queue_as_failed() {
+    let project = tempfile::tempdir().unwrap();
+    let path = memory_file(project.path());
+    let app = test_router(path.clone(), None);
+    let mut draft = get(&app).await.1;
+    draft["workspace"] = board_data();
+    let board = &mut draft["workspace"]["boards"][0];
+    board["columns"][0]["role"] = json!("running");
+    let card = &mut board["cards"]["task"];
+    card["agentStatus"] = json!("running");
+    card["runSource"] = json!("worker");
+    card["workflowSteps"] = json!([{"id": "check", "status": "done", "evidence": "Recorded"}]);
+
+    // This is a saved workspace from before the queue was persisted.
+    std::fs::write(
+        project.path().join("workspace.json"),
+        json!({"revision": 1, "workspace": draft["workspace"]}).to_string(),
+    )
+    .unwrap();
+    drop(app);
+
+    let restarted = test_router(path.clone(), None);
+    let (status, recovered) = get(&restarted).await;
+    assert_eq!(status, StatusCode::OK);
+    let board = &recovered["workspace"]["boards"][0];
+    let card = &board["cards"]["task"];
+    assert_eq!(card["agentStatus"], "failed");
+    assert_eq!(card["currentRunId"], "run-1");
+    assert_eq!(card["workflowSteps"][0]["evidence"], "Recorded");
+    assert_eq!(card["columnId"], "ready");
+    assert_eq!(board["columns"][0]["cardIds"], json!([]));
+    assert_eq!(board["columns"][1]["cardIds"], json!(["task"]));
+    assert_eq!(recovered["revision"], 2);
+    let (status, _, overview) = call(&restarted, "GET", "/api/overview", "", &[]).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(overview["overview"]["runningCardIds"], json!([]));
+    assert_eq!(overview["overview"]["readyCardIds"], json!([]));
+    assert_eq!(overview["overview"]["issueCardIds"], json!(["task"]));
+    let (_, _, queue) = call(&restarted, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(queue["tasks"], json!([]));
+    drop(restarted);
+    assert_eq!(get(&test_router(path, None)).await.1, recovered);
+}
+
+#[tokio::test]
+async fn workspace_import_preserves_active_worker_and_manual_runs() {
+    let project = tempfile::tempdir().unwrap();
+    let path = memory_file(project.path());
+    let app = test_router(path.clone(), None);
+    assert_eq!(
+        post(
+            &app,
+            "/api/queue/sync",
+            json!({"tasks": [{"cardId": "task", "boardId": "board", "title": "Active"}]}),
+        )
+        .await
+        .0,
+        StatusCode::OK
+    );
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId": "codex"})).await;
+
+    let (_, mut draft) = get(&app).await;
+    draft["workspace"] = board_data();
+    let board = &mut draft["workspace"]["boards"][0];
+    board["columns"][0]["role"] = json!("running");
+    board["columns"][0]["cardIds"] = json!(["task", "manual", "missing"]);
+    let card = &mut board["cards"]["task"];
+    card["agentStatus"] = json!("running");
+    card["runSource"] = json!("worker");
+    card["currentRunId"] = claim["task"]["runId"].clone();
+    assert!(card["currentRunId"].is_string());
+    let mut manual = card.clone();
+    manual["id"] = json!("manual");
+    manual["runSource"] = json!("manual");
+    manual["currentRunId"] = json!("manual-run");
+    let mut missing = card.clone();
+    missing["id"] = json!("missing");
+    missing["agentStatus"] = json!("needs_decision");
+    missing["currentRunId"] = json!("missing-run");
+    board["cards"]["manual"] = manual.clone();
+    board["cards"]["missing"] = missing;
+
+    let (status, saved) = put(&app, &draft).await;
+    assert_eq!(status, StatusCode::OK);
+    let saved_board = &saved["workspace"]["boards"][0];
+    assert_eq!(
+        saved_board["cards"]["task"],
+        draft["workspace"]["boards"][0]["cards"]["task"]
+    );
+    assert_eq!(saved_board["cards"]["manual"], manual);
+    assert_eq!(saved_board["cards"]["missing"]["agentStatus"], "failed");
+    assert_eq!(
+        saved_board["columns"][0]["cardIds"],
+        json!(["task", "manual"])
+    );
+    drop(app);
+    assert_eq!(get(&test_router(path, None)).await.1, saved);
 }
 
 #[tokio::test]

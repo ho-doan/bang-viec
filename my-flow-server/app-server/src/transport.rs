@@ -122,12 +122,19 @@ pub(crate) fn api_router(
     project_root: Option<PathBuf>,
 ) -> Router {
     let memory = MemoryStore::load(memory_file.to_owned());
+    let queue = QueueStore::load(memory_file, &memory);
+    let workspace = WorkspaceStore::new(memory_file);
+    if let Ok(queue) = queue.read()
+        && let Err(error) = workspace.recover_missing_worker_runs(queue)
+    {
+        warn!(event = "workspace.recover_worker_runs_failed", %error);
+    }
     let state = AppState(Arc::new(SharedState {
         project_root,
-        queue: Mutex::new(QueueStore::load(memory_file, &memory)),
+        queue: Mutex::new(queue),
         memory: Mutex::new(memory),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
-        workspace: WorkspaceStore::new(memory_file),
+        workspace,
         agents: AgentSettingsStore::new(memory_file),
         realtime: Realtime::new(),
     }));

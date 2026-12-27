@@ -269,7 +269,11 @@ export async function syncWorkspace(
         }
       }
       initialize = false;
-      remember(remote, workspaceChanged(before, getState().workspace));
+      const editedDuringSave = workspaceChanged(before, getState().workspace);
+      if (!editedDuringSave && remote.workspace && fingerprint(remote.workspace) !== fingerprint(before)) {
+        dispatch(hydrateWorkspace(remote.workspace));
+      }
+      remember(remote, editedDuringSave);
     }
     dispatch(workspaceSyncStatusChanged('ready'));
   } catch (error) {

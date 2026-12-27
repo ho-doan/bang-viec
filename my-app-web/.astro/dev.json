@@ -1,18 +1,14 @@
 {
-	"pid": 94357,
+	"pid": 52077,
 	"port": 3000,
-	"url": "http://localhost:3000",
+	"url": "http://127.0.0.1:3000",
 	"urls": {
 		"local": [
-			"http://localhost:3000/"
+			"http://127.0.0.1:3000/"
 		],
-		"network": [
-			"http://192.168.1.159:3000/"
-		],
-		"networkInterfaceNames": [
-			"en0"
-		]
+		"network": [],
+		"networkInterfaceNames": []
 	},
 	"background": false,
-	"startedAt": "2026-12-26T17:33:00.674Z"
+	"startedAt": "2026-12-27T05:11:01.451Z"
 }
