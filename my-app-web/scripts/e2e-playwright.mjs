@@ -98,7 +98,7 @@ async function run() {
     args: ['--no-sandbox', '--disable-setuid-sandbox'],
   });
 
-  const context = await browser.newContext({ viewport: { width: 1440, height: 900 } });
+  const context = await browser.newContext({ viewport: { width: 1440, height: 900 }, colorScheme: 'light' });
   const page = await context.newPage();
 
   const realtimeEvents = [];
@@ -1605,6 +1605,7 @@ async function run() {
   });
 
   await step('56a. WebSocket refreshes the Completed column after a Workspace API write', async () => {
+    await openTab(page, 'Bảng');
     await waitForWorkspaceSave(page);
     const { json: current } = await apiJson('/api/workspace');
     const board = current.workspace.boards.find(({ id }) => id === current.workspace.activeBoardId);
