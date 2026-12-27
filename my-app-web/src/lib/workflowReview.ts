@@ -5,6 +5,7 @@ export interface BridgeTask {
   cardId: string;
   boardId?: string;
   assignedAgentId?: string | null;
+  requestedAgentId?: string | null;
   runId?: string | null;
   status: string;
   recoveryPending?: boolean;

@@ -16,7 +16,6 @@ import { createMemoryFromCard, readTaskMemory } from '@/lib/memory';
 import { createAssignmentMonitor } from '@/lib/assignmentMonitor';
 import { eventsForBoard } from '@/lib/bridgeEvents';
 import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep } from '@/lib/workflowReview';
-import { createRunId } from '@/lib/taskMeta';
 import { createClientTraceId, traceClient } from '@/lib/debugLog';
 import type { ParsedJiraTicket } from '@/lib/jiraParser';
 import {
@@ -313,7 +312,7 @@ function KanbanWorkspaceInner() {
     (
       cardId: string,
       agentId: AgentCliKey,
-      overrideRunId?: string | null
+      runId: string
     ) => {
       const state = store.getState();
       const board =
@@ -321,13 +320,8 @@ function KanbanWorkspaceInner() {
         state.workspace.boards[0];
       const card = board?.cards[cardId];
       const agent = state.agents.agents.find((a) => a.id === agentId);
-      if (!board || !card || !agent) return false;
+      if (!board || !card || !agent || !runId) return false;
 
-      if (!overrideRunId && state.agents.bridgeTasks?.some((t) => t.cardId === cardId && ['running', 'needs_decision'].includes(t.status))) {
-        showToast('Worker đã nhận việc. Kiểm tra lượt đang chạy trước khi giao lại.');
-        return false;
-      }
-      const runId = overrideRunId || createRunId();
       const replacesRun = card.currentRunId !== runId;
       const runningCol = board.columns.find((c) => c.role === 'running');
       dispatch(assignAgentToCard({ agentId, cardId }));
@@ -349,14 +343,14 @@ function KanbanWorkspaceInner() {
           cardId,
           patch: {
             assignedAgentId: agentId,
-            agentStatus: overrideRunId ? 'running' : 'assigned',
+            agentStatus: 'running',
             agentSummary: null,
             ...(replacesRun ? {
               agentBranch: null, evidence: undefined, evidenceEdits: undefined, workflowSteps: freshSteps(card.workflowSteps),
             } : {}),
             currentRunId: runId,
-            runSource: overrideRunId ? 'worker' : 'manual',
-            runStartedAt: overrideRunId ? new Date().toISOString() : null,
+            runSource: 'worker',
+            runStartedAt: new Date().toISOString(),
             decisionQuestion: null,
           },
         })
@@ -367,10 +361,10 @@ function KanbanWorkspaceInner() {
         addCardAgentLog({
           cardId,
           runId,
-          text: overrideRunId ? `Worker CLI ${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.` : `Điều phối thủ công cho ${agent.name}. Chưa xác nhận qua worker.`,
+          text: `Worker CLI ${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.`,
         })
       );
-      showToast(overrideRunId ? `${agent.name} đã nhận việc "${label}" (${runId}).` : `Đã giao thủ công cho ${agent.name}. Chưa khởi chạy CLI.`);
+      showToast(`${agent.name} đã nhận việc "${label}" (${runId}).`);
       return true;
     },
     [dispatch, showToast]
@@ -378,10 +372,13 @@ function KanbanWorkspaceInner() {
 
   // Automatic assignments stay in Ready until a worker actually claims them.
   const syncWithBridge = useCallback(
-    async (manual = false) => {
+    async (manual = false, assignment?: { cardId: string; agentId: AgentCliKey }) => {
       try {
         const state = store.getState();
-        if (state.workspaceSync.status === 'loading' || state.workspaceSync.status === 'conflict') return;
+        if (state.workspaceSync.status === 'loading' || state.workspaceSync.status === 'conflict') {
+          if (assignment) showToast('Hãy chờ workspace đồng bộ trước khi giao việc.');
+          return;
+        }
         const board =
           state.workspace.boards.find((b) => b.id === state.workspace.activeBoardId) ||
           state.workspace.boards[0];
@@ -448,20 +445,32 @@ function KanbanWorkspaceInner() {
           headers: { 'Content-Type': 'application/json', 'x-trace-id': traceId },
           body: JSON.stringify({
             tasks: readyPayload,
+            boardId: board.id,
             agentIds: state.agents.agents.map((a) => a.id),
             sinceRevision: state.agents.bridgeRevision,
+            ...(assignment ? { dispatch: { ...assignment, boardId: board.id } } : {}),
           }),
         });
         const resTraceId = res.headers.get('x-trace-id') || traceId;
         if (!res.ok) {
           traceClient('bridge.sync.failed', { traceId: resTraceId, detail: { status: res.status } }, 'warn');
-          dispatch(setBridgeStatus({ connected: false }));
-          if (manual) showToast('Không thể đồng bộ với API /api/queue/sync.');
+          if (assignment) {
+            const error = await res.json().catch(() => null);
+            showToast(error?.error || 'API chưa xác nhận yêu cầu giao việc.');
+          } else {
+            dispatch(setBridgeStatus({ connected: false }));
+            if (manual) showToast('Không thể đồng bộ với API /api/queue/sync.');
+          }
           return;
         }
         const data = await res.json();
         const tasks: BridgeTask[] = Array.isArray(data.tasks) ? data.tasks : [];
         dispatch(setBridgeStatus({ connected: true, revision: data?.revision, tasks }));
+        if (assignment && data.dispatchTask?.cardId === assignment.cardId &&
+            data.dispatchTask.requestedAgentId === assignment.agentId) {
+          const agent = state.agents.agents.find(({ id }) => id === assignment.agentId);
+          showToast(`Đã xếp hàng cho ${agent?.name ?? assignment.agentId}. Chờ worker nhận việc.`);
+        }
         if (manual || (Array.isArray(data?.events) && data.events.length > 0)) {
           traceClient('bridge.sync.ok', {
             traceId: resTraceId,
@@ -543,7 +552,7 @@ function KanbanWorkspaceInner() {
                 latest.agents.agents.find((a) => a.id === ev.agentId)?.name || ev.agentId;
 
               if (ev.type === 'claimed') {
-                if (validAgentId) {
+                if (validAgentId && ev.runId) {
                   dispatchCardToAgent(ev.cardId, validAgentId, ev.runId);
                 }
                 appliedIds.push(ev.id);
@@ -741,7 +750,7 @@ function KanbanWorkspaceInner() {
         }
       } catch {
         dispatch(setBridgeStatus({ connected: false }));
-        if (manual) showToast('Không thể kết nối tới API server.');
+        if (manual || assignment) showToast('Không thể kết nối tới API server.');
       }
     },
     [dispatch, dispatchCardToAgent, pushCardNotification, showToast]
@@ -1008,8 +1017,7 @@ function KanbanWorkspaceInner() {
         state.agents.queueOrder
       );
       if (best) {
-        dispatchCardToAgent(cid, best.id);
-        void syncWithBridge(false);
+        void syncWithBridge(false, { cardId: cid, agentId: best.id });
         return;
       }
     }
@@ -1651,8 +1659,7 @@ function KanbanWorkspaceInner() {
             }}
             onDispatchNext={handleDispatchNext}
             onDispatchSpecific={(cardId, agentId) => {
-              dispatchCardToAgent(cardId, agentId);
-              void syncWithBridge(false);
+              void syncWithBridge(false, { cardId, agentId });
             }}
             onCompleteAgentTask={handleCompleteAgentTask}
             onLogAgentProgress={(cardId, text) => {
@@ -1738,8 +1745,7 @@ function KanbanWorkspaceInner() {
           onMoveColumn={(toColId) => handleMoveCardToColumn(activeCard.id, toColId)}
           onSendToReady={() => handleSendToReady(activeCard.id)}
           onDispatchCard={(agentId) => {
-            dispatchCardToAgent(activeCard.id, agentId);
-            void syncWithBridge(false);
+            void syncWithBridge(false, { cardId: activeCard.id, agentId });
           }}
           onStopCard={(reason) => handleStopCard(activeCard.id, reason)}
           onAskDecision={(question) => handleAskDecision(activeCard.id, question)}

@@ -22,6 +22,23 @@ use crate::wire::truncate;
 use crate::wire::truthy;
 
 impl Queue {
+    pub(crate) fn request_agent(
+        &mut self,
+        board: &str,
+        card: &str,
+        agent: &str,
+    ) -> Option<QueueTask> {
+        let task = self.tasks.get_mut(card)?;
+        if task.board_id != board || task.status != TaskStatus::Ready || task.recovery_pending {
+            return None;
+        }
+        if task.requested_agent_id.as_deref() != Some(agent) {
+            task.requested_agent_id = Some(agent.to_owned());
+            self.revision += 1;
+        }
+        Some(task.clone())
+    }
+
     pub(crate) fn has_restored_ready(&self) -> bool {
         self.tasks
             .values()
@@ -100,6 +117,16 @@ impl Queue {
         agent_ids: &[Value],
         since: f64,
     ) -> QueueSnapshot {
+        self.sync_for_board(incoming, agent_ids, since, None)
+    }
+
+    pub(crate) fn sync_for_board(
+        &mut self,
+        incoming: &[Value],
+        agent_ids: &[Value],
+        since: f64,
+        board: Option<&str>,
+    ) -> QueueSnapshot {
         let incoming_ids = self.sync_ready_items(incoming);
 
         // Ingested tasks are protected until the client has observed them.
@@ -107,7 +134,11 @@ impl Queue {
         self.tasks.retain(|id, task| {
             let protected = task.pending_client_ack == Some(true)
                 || task.protected_until.is_some_and(|until| until > now);
-            if task.status == TaskStatus::Ready && !protected && !incoming_ids.contains(id) {
+            if task.status == TaskStatus::Ready
+                && !protected
+                && !incoming_ids.contains(id)
+                && board.is_none_or(|board| task.board_id == board)
+            {
                 self.revision += 1;
                 info!(event = "task.evicted", taskId = %task.task_id, reason = "not_in_client_ready_sync");
                 return false;
@@ -201,6 +232,7 @@ impl Queue {
                         continue;
                     }
                     task.status = TaskStatus::Ready;
+                    task.requested_agent_id = None;
                     task.stop_requested = Some(false);
                     task.assigned_agent_id = None;
                     task.queued_at = queued_at();

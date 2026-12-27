@@ -103,7 +103,7 @@ async function loadAgentProfile() {
   if (!response.ok) throw new Error(`Không đọc được cấu hình Agent CLI (HTTP ${response.status}).`);
   const { settings } = await response.json();
   const profile = settings.agents.find(({ id }) => id === agentId);
-  return { ...profile, paused: settings.autoDispatch === false || !profile || profile.paused };
+  return { ...profile, paused: !profile || profile.paused, autoDispatch: settings.autoDispatch };
 }
 
 const reviewWorkflows = new Set(['wf_code_review', 'wf_cli_review', 'wf_test_review']);
@@ -179,7 +179,11 @@ function buildPrompt(task, memories, checkout, readOnly) {
     `  ${i + 1}. [${s.stage || 'task'}] ${s.title} (id: ${s.id}, tool: ${s.tool || 'auto'}, gate: ${s.doneGate || 'pass'})`
   );
   parts.push(`Các bước theo thứ tự và điều kiện hoàn tất của project:\n${stepLines.join('\n')}`);
-  parts.push('Nếu CLI hỗ trợ phát từng dòng tiến độ, khi bắt đầu bước hãy xuất một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Khi kết thúc bước hãy gửi cùng cấu trúc với status done hoặc skipped, kèm note và evidence. Giữ nguyên các bước đó trong báo cáo cuối. Nếu chỉ có câu trả lời cuối, chỉ xuất báo cáo.');
+  if (task.assignedAgentId === 'kiro') {
+    parts.push('Gửi toàn bộ trạng thái từng bước và bằng chứng trong BANGVIEC_REPORT cuối cùng. Không phát BANGVIEC_STEP trong khi làm việc.');
+  } else {
+    parts.push('Nếu CLI hỗ trợ phát từng dòng tiến độ, khi bắt đầu bước hãy xuất một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Khi kết thúc bước hãy gửi cùng cấu trúc với status done hoặc skipped, kèm note và evidence. Giữ nguyên các bước đó trong báo cáo cuối. Nếu chỉ có câu trả lời cuối, chỉ xuất báo cáo.');
+  }
   parts.push('Worker báo tiến độ trong khi CLI chạy. Trả các bước thực sự đã thực hiện theo thứ tự, mỗi bước một lần. Chỉ ghi done sau khi kiểm đúng điều kiện và có evidence, ghi failed khi lỗi. Bỏ qua bằng skipped phải nêu lý do trong note. Không ghi bằng chứng chưa kiểm chứng. Ghi rõ lệnh đã chạy và kết quả thực tế. Không chép dữ liệu bí mật.');
   parts.push('Ghi sai lệch phát hiện được vào deviations với id ổn định, kind (coordination, execution, workflow, revision), expected, observed, evidence, cause, correction, prevention. Khi kiểm lại cùng sai lệch của thẻ chỉ ghi id và verification kèm kết quả kiểm chứng. Ghi luồng trước và sau sửa bằng Mermaid kèm diễn giải. Bỏ trường không áp dụng. Worker sẽ đo diff và commit độc lập.');
   parts.push('Kết thúc bằng đúng một dòng bắt đầu bằng BANGVIEC_REPORT và một dấu cách rồi đến JSON hợp lệ, không dùng khối Markdown. Chọn outcome là done, failed hoặc needs_decision. Không kèm lời dẫn hoặc giải thích sau JSON. Bắt buộc giữ nguyên taskId, agentId, runId của lượt này. Thay toàn bộ ví dụ bằng kết quả thực tế, gồm đủ các bước đã làm theo thứ tự.');
@@ -303,21 +307,23 @@ async function runCli(task, factory, model, root, matched) {
     const minutes = Number(task.guardrails?.timeoutMinutes ?? 30);
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) throw new Error('Giới hạn thời gian không hợp lệ.');
     const profile = await loadAgentProfile();
-    if (profile.paused || closing) throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
+    if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
+      throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
+    }
     await progress(task, `Đã kiểm tra ${readOnly ? 'quyền chỉ đọc' : 'bản sao riêng'}. ${handoff}`);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được quyền khởi chạy CLI.');
-    const live = liveSteps(task, (step) => publishReport(task, { steps: [step] }));
+    const live = agentId === 'kiro' ? null : liveSteps(task, (step) => publishReport(task, { steps: [step] }));
     const cli = await runProcess({
-      onOutput: live.push,
+      onOutput: live?.push,
       ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs: Math.round(minutes * 60_000), poll,
       heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
     });
-    await live.finish();
+    await live?.finish();
     if (cli.exitCode) return { ...failedRun(cli.summary, handoff, cli.exitCode), branch: checkout.branch };
     const actual = inspectCheckout(checkout, readOnly);
     const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, task);
     if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
-    await publishReport(task, { ...report, steps: live.remaining(report) });
+    await publishReport(task, { ...report, steps: live ? live.remaining(report) : report.steps });
     const evidence = {};
     if (actual.commit) evidence.commit = actual.commit;
     if (actual.diffSummary) evidence.diffSummary = actual.diffSummary;
@@ -367,7 +373,7 @@ async function loop() {
   while (!closing) {
     try {
       const profile = await loadAgentProfile();
-      if (profile?.paused) {
+      if (profile.paused || (!managed && profile.autoDispatch === false)) {
         if (managed) break;
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;

@@ -209,7 +209,7 @@ export const workspaceSlice = createSlice({
         columns: [
           { id: createId('c'), title: 'Backlog', role: 'backlog', wipLimit: null, cardIds: [] },
           { id: createId('c'), title: 'Sẵn sàng (Ready)', role: 'ready', wipLimit: null, cardIds: [] },
-          { id: createId('c'), title: 'Đang chạy', role: 'running', wipLimit: 3, cardIds: [] },
+          { id: createId('c'), title: 'Đang xử lý', role: 'running', wipLimit: 3, cardIds: [] },
           { id: createId('c'), title: 'Chờ duyệt', role: 'review', wipLimit: null, cardIds: [] },
           { id: createId('c'), title: 'Hoàn thành', role: 'done', wipLimit: null, cardIds: [] },
         ],

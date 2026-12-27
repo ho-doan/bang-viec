@@ -75,6 +75,9 @@ export function CardAgentSection({
 
   const currentCol = board.columns.find((c) => c.id === card.columnId);
   const confirmed = useAppSelector((state) => selectRunningTasks(state).includes(card));
+  const requestedAgentId = useAppSelector((state) => state.agents.bridgeTasks?.find(
+    (task) => task.cardId === card.id && task.status === 'ready'
+  )?.requestedAgentId);
   const statusMeta = cardAgentStatusMeta(card, confirmed);
   const manual = isManualAssignment(card);
   const assignedAgent = card.assignedAgentId
@@ -161,6 +164,17 @@ export function CardAgentSection({
         </div>
       </div>
 
+      {requestedAgentId && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          Đã xếp hàng cho {agents.find((agent) => agent.id === requestedAgentId)?.name ?? requestedAgentId}. Chờ worker nhận việc.
+        </p>
+      )}
+      {manual && (
+        <p className="text-xs text-amber-700 dark:text-amber-400">
+          Đây là phân công cũ trên bảng. Thẻ chưa được gửi tới worker.
+        </p>
+      )}
+
       {recommendedAgents.length > 0 && (
         <div className="flex flex-wrap items-center gap-x-1.5 gap-y-1 text-[11.5px] text-slate-500 dark:text-slate-400">
           <span>Gợi ý:</span>
@@ -218,7 +232,7 @@ export function CardAgentSection({
       {/* Action buttons matched to current stage */}
       <div className="flex flex-wrap items-center gap-2">
         {currentCol?.role !== 'ready' &&
-          currentCol?.role !== 'running' &&
+          (currentCol?.role !== 'running' || manual) &&
           currentCol?.role !== 'review' && (
             <button
               type="button"
@@ -240,7 +254,7 @@ export function CardAgentSection({
             }}
             className="h-8 px-2.5 rounded-md border border-[#2557D6] bg-white dark:bg-[#192234] text-[12px] font-medium text-[#1E46B0] dark:text-blue-300 focus:outline-none"
           >
-            <option value="">Giao thủ công cho Agent...</option>
+            <option value="">Giao cho worker...</option>
             {idleAgents.map(({ agent: a, complexityMatch }) => (
               <option key={a.id} value={a.id}>
                 {a.name} ({a.cliBin}){complexityMatch ? ' · phù hợp' : ''}

@@ -111,9 +111,6 @@ impl Dispatcher {
 
     fn dispatch(&mut self, state: &AppState) -> std::io::Result<()> {
         let settings = state.agents().read()?.document.settings;
-        if !settings.auto_dispatch {
-            return Ok(());
-        }
         let queue = state.queue().read()?.snapshot(0.0);
         let active = |agent: &str| {
             queue
@@ -122,10 +119,11 @@ impl Dispatcher {
                 .is_some_and(Option::is_some)
         };
         let reserved = self.children.keys().filter(|agent| !active(agent)).count();
-        let ready = queue
-            .tasks
-            .iter()
-            .filter(|task| task.status == TaskStatus::Ready && !task.recovery_pending);
+        let ready = queue.tasks.iter().filter(|task| {
+            task.status == TaskStatus::Ready
+                && !task.recovery_pending
+                && (settings.auto_dispatch || task.requested_agent_id.is_some())
+        });
         for task in ready.skip(reserved) {
             let agent = settings
                 .queue_order
@@ -136,7 +134,11 @@ impl Dispatcher {
                         .agents
                         .iter()
                         .find(|profile| profile.id == *id && !profile.paused)?;
-                    if active(agent)
+                    if task
+                        .requested_agent_id
+                        .as_deref()
+                        .is_some_and(|expected| expected != agent)
+                        || active(agent)
                         || self.children.contains_key(agent)
                         || self.retry_after.contains_key(agent)
                     {
@@ -154,7 +156,7 @@ impl Dispatcher {
                 })
                 .min_by_key(|(rank, _)| *rank)
                 .map(|(_, agent)| agent);
-            let Some(agent) = agent else { break };
+            let Some(agent) = agent else { continue };
             if let Err(error) = self.spawn(agent) {
                 warn!(event = "dispatch.worker_start_failed", agentId = agent, %error);
                 self.retry_after.insert(agent, Instant::now() + RETRY_DELAY);

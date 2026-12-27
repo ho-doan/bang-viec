@@ -126,6 +126,8 @@ pub struct QueueTask {
     pub assigned_agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_agent_id: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub requested_agent_id: Option<String>,
     #[serde(skip)]
     pub claim_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]

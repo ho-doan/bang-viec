@@ -38,10 +38,10 @@ impl WorkspaceStore {
         Ok(self.response(document))
     }
 
-    pub(crate) fn recover_missing_worker_runs(&self, queue: &Queue) -> io::Result<()> {
+    pub(crate) fn reconcile_run_state(&self, queue: Option<&Queue>) -> io::Result<()> {
         let _lock = project_document::lock(&self.file)?;
         if let Some(mut document) = self.load()?
-            && mark_missing_worker_runs(&mut document.workspace, queue)
+            && reconcile_run_state(&mut document.workspace, queue)
         {
             document.revision = next_revision(document.revision)?;
             document.write_id = None;
@@ -83,9 +83,7 @@ impl WorkspaceStore {
         if document.revision > revision || (document.revision < revision && !resumes_own_write) {
             return Err(WorkspaceWriteError::Conflict);
         }
-        if let Some(queue) = queue {
-            mark_missing_worker_runs(&mut document.workspace, queue);
-        }
+        reconcile_run_state(&mut document.workspace, queue);
         document.revision = next_revision(revision).map_err(WorkspaceWriteError::Storage)?;
         project_document::write(&self.file, &document).map_err(WorkspaceWriteError::Storage)?;
         Ok(self.response(Some(document)))
@@ -127,10 +125,17 @@ fn next_revision(revision: u64) -> io::Result<u64> {
         .ok_or_else(|| io::Error::other("Workspace revision exhausted"))
 }
 
-fn mark_missing_worker_runs(workspace: &mut Workspace, queue: &Queue) -> bool {
+fn reconcile_run_state(workspace: &mut Workspace, queue: Option<&Queue>) -> bool {
     let mut changed = false;
     let updated_at = now();
     for board in &mut workspace.boards {
+        for column in &mut board.columns {
+            if column.role.as_deref() == Some("running") && column.title == "Đang chạy" {
+                column.title = "Đang xử lý".into();
+                board.updated_at.clone_from(&updated_at);
+                changed = true;
+            }
+        }
         let ready = board
             .columns
             .iter()
@@ -138,12 +143,24 @@ fn mark_missing_worker_runs(workspace: &mut Workspace, queue: &Queue) -> bool {
         let mut moved = Vec::new();
         for card in board.cards.values_mut() {
             let metadata = &mut card.metadata;
-            if card.completed
-                || metadata.get("runSource").and_then(Value::as_str) != Some("worker")
-                || !matches!(
-                    metadata.get("agentStatus").and_then(Value::as_str),
-                    Some("running" | "needs_decision")
-                )
+            if card.completed {
+                continue;
+            }
+            let source = metadata.get("runSource").and_then(Value::as_str);
+            let status = metadata.get("agentStatus").and_then(Value::as_str);
+            if source == Some("manual") && status == Some("running") {
+                metadata.insert("agentStatus".into(), "assigned".into());
+                metadata.insert("runStartedAt".into(), Value::Null);
+                card.updated_at.clone_from(&updated_at);
+                board.updated_at.clone_from(&updated_at);
+                changed = true;
+                continue;
+            }
+            let Some(queue) = queue else {
+                continue;
+            };
+            if source != Some("worker")
+                || !matches!(status, Some("running" | "needs_decision"))
                 || !metadata
                     .get("currentRunId")
                     .and_then(Value::as_str)

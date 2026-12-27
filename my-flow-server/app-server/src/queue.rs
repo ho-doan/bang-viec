@@ -132,6 +132,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
         request_id: Option<&str>,
+        requested_only: bool,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(active) = self
@@ -156,7 +157,7 @@ impl Queue {
         {
             return None;
         }
-        let claimed = self.claim(&agent_id, labels, complexities)?;
+        let claimed = self.claim_matching(&agent_id, labels, complexities, requested_only)?;
         if let Some(id) = request_id {
             self.recent_claims.push_front((agent_id, id.to_owned()));
             self.recent_claims.truncate(RECENT_CLAIMS);
@@ -171,6 +172,16 @@ impl Queue {
         agent_id: &str,
         labels: &[String],
         complexities: &[String],
+    ) -> Option<QueueTask> {
+        self.claim_matching(agent_id, labels, complexities, false)
+    }
+
+    fn claim_matching(
+        &mut self,
+        agent_id: &str,
+        labels: &[String],
+        complexities: &[String],
+        requested_only: bool,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(task) = self
@@ -197,7 +208,14 @@ impl Queue {
         let task = self
             .tasks
             .values_mut()
-            .filter(|task| task.status == TaskStatus::Ready && !task.recovery_pending)
+            .filter(|task| {
+                task.status == TaskStatus::Ready
+                    && !task.recovery_pending
+                    && match task.requested_agent_id.as_deref() {
+                        Some(requested) => requested == agent_id,
+                        None => !requested_only,
+                    }
+            })
             .min_by_key(|task| {
                 let complexity_match =
                     complexities.is_empty() || preferred_complexities.contains(&task.complexity);
@@ -208,7 +226,12 @@ impl Queue {
                     .any(|label| preferred_labels.contains(&label.to_lowercase()));
                 let suggested = task.preferred_agent_id.as_deref() == Some(&agent_id);
                 let score = 2 * u8::from(complexity_match) + u8::from(label_match);
-                (std::cmp::Reverse(score), !suggested, task.queued_at.clone())
+                (
+                    task.requested_agent_id.is_none(),
+                    std::cmp::Reverse(score),
+                    !suggested,
+                    task.queued_at.clone(),
+                )
             })?;
         let run_id = new_id("run");
         // A workflow is a template. Proof belongs only to the run that produced it.

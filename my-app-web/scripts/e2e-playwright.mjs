@@ -853,32 +853,33 @@ async function run() {
     await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
   });
 
-  await step('42. AgentPoolView excludes needs_decision BV-104 from Ready, dispatches eligible card & returns to Ready', async () => {
+  await step('42. AgentPoolView queues the selected worker without reporting a run before claim', async () => {
     const readyPanel = page.locator('div.rounded-xl').filter({ has: page.getByRole('heading', { name: /Hàng đợi Ready/ }) }).first();
     await readyPanel.waitFor();
     assert(!(await readyPanel.innerText()).includes('BV-104'), 'BV-104 (needs_decision) must NOT appear in dispatchable Ready queue');
 
-    const readySelect = readyPanel.locator('select').filter({ hasText: 'Giao thủ công cho...' }).first();
+    const readySelect = readyPanel.locator('select').filter({ hasText: 'Giao cho worker...' }).first();
     if (await readySelect.count()) {
       const optVal = await readySelect.locator('option').nth(1).getAttribute('value');
+      const response = page.waitForResponse((res) => res.url().endsWith('/api/queue/sync') &&
+        res.request().postDataJSON()?.dispatch?.agentId === optVal && res.ok());
       await readySelect.selectOption(optVal);
-      await page.getByText('Đã giao thủ công', { exact: true }).waitFor();
-      await page.getByPlaceholder('Ghi cập nhật tiến độ từ CLI...').first().waitFor({ timeout: 4000 });
-      await page.getByPlaceholder('Ghi cập nhật tiến độ từ CLI...').first().fill('Đang đọc repo & chạy test baseline');
-      await page.getByRole('button', { name: 'Ghi log' }).first().click();
-      await openTab(page, 'Tổng quan');
-      await page.getByRole('heading', { name: /Chưa xác nhận thực thi/ }).waitFor();
-      await waitForWorkspaceSave(page);
-      const { json: { workspace } } = await apiJson('/api/workspace');
-      const board = workspace.boards.find((item) => item.id === workspace.activeBoardId);
-      const manual = Object.values(board.cards).find((card) =>
-        card.assignedAgentId === optVal && card.agentStatus === 'assigned' && card.runSource === 'manual'
-      );
-      assert(manual && !manual.runStartedAt, 'Manual assignment recorded a worker start');
+      const { dispatchTask } = await (await response).json();
+      assert(dispatchTask.status === 'ready' && !dispatchTask.runId && dispatchTask.requestedAgentId === optVal,
+        'Assignment did not stay queued for the selected worker');
+      await readyPanel.getByText('Đã xếp hàng, chờ worker nhận việc').first().waitFor();
       const { json: { overview } } = await apiJson('/api/overview');
-      assert(!overview.runningCardIds.includes(manual.id), 'API counted a manual assignment as running');
-      await openTab(page, 'Agent CLI');
-      await page.getByRole('button', { name: 'Trả về Ready' }).first().click();
+      assert(!overview.runningCardIds.includes(dispatchTask.cardId), 'API counted an unclaimed assignment as running');
+      const { json: { tasks } } = await apiJson('/api/queue');
+      const result = await apiJson('/api/queue/sync', {
+        method: 'POST',
+        body: JSON.stringify({
+          boardId: dispatchTask.boardId,
+          tasks: tasks.filter((task) => task.boardId === dispatchTask.boardId &&
+            task.status === 'ready' && task.cardId !== dispatchTask.cardId),
+        }),
+      });
+      assert(result.ok, 'Failed to clear the unclaimed fixture before later claim tests');
     }
   });
 

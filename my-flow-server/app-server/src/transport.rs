@@ -149,10 +149,8 @@ fn api_and_state(
     let memory = MemoryStore::load(memory_file.to_owned());
     let queue = QueueStore::load(memory_file, &memory);
     let workspace = WorkspaceStore::new(memory_file);
-    if let Ok(queue) = queue.read()
-        && let Err(error) = workspace.recover_missing_worker_runs(queue)
-    {
-        warn!(event = "workspace.recover_worker_runs_failed", %error);
+    if let Err(error) = workspace.reconcile_run_state(queue.read().ok()) {
+        warn!(event = "workspace.reconcile_run_state_failed", %error);
     }
     let state = AppState(Arc::new(SharedState {
         project_root,

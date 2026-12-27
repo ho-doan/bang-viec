@@ -113,7 +113,7 @@ export function createSeedWorkspace(): WorkspaceState {
           },
           {
             id: 'c_doing',
-            title: 'Đang chạy',
+            title: 'Đang xử lý',
             role: 'running',
             wipLimit: 3,
             cardIds: [],

@@ -121,6 +121,7 @@ async fn workspace_import_preserves_active_worker_and_manual_runs() {
     draft["workspace"] = board_data();
     let board = &mut draft["workspace"]["boards"][0];
     board["columns"][0]["role"] = json!("running");
+    board["columns"][0]["title"] = json!("Đang chạy");
     board["columns"][0]["cardIds"] = json!(["task", "manual", "missing"]);
     let card = &mut board["cards"]["task"];
     card["agentStatus"] = json!("running");
@@ -145,7 +146,12 @@ async fn workspace_import_preserves_active_worker_and_manual_runs() {
         saved_board["cards"]["task"],
         draft["workspace"]["boards"][0]["cards"]["task"]
     );
-    assert_eq!(saved_board["cards"]["manual"], manual);
+    let saved_manual = &saved_board["cards"]["manual"];
+    assert_eq!(saved_manual["agentStatus"], "assigned");
+    assert_eq!(saved_manual["runSource"], "manual");
+    assert_eq!(saved_manual["currentRunId"], "manual-run");
+    assert!(saved_manual["runStartedAt"].is_null());
+    assert_eq!(saved_board["columns"][0]["title"], "Đang xử lý");
     assert_eq!(saved_board["cards"]["missing"]["agentStatus"], "failed");
     assert_eq!(
         saved_board["columns"][0]["cardIds"],

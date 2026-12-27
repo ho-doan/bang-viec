@@ -374,7 +374,7 @@ export const COLUMN_ROLE_META: Record<
 > = {
   backlog: { label: 'Backlog', hint: 'Nơi AI Agent nạp yêu cầu / ticket vào' },
   ready: { label: 'Ready', hint: 'Kéo vào đây để xếp hàng cho Agent CLI' },
-  running: { label: 'Đang chạy', hint: 'Agent đang thực thi tác vụ' },
+  running: { label: 'Đang xử lý', hint: 'Việc đã giao thủ công hoặc worker đã nhận' },
   review: { label: 'Chờ duyệt', hint: 'Agent đã xong và tự quay lại hàng đợi' },
   done: { label: 'Hoàn thành', hint: 'Đã kiểm duyệt xong' },
   custom: { label: 'Tuỳ chỉnh', hint: 'Danh sách tự tạo' },

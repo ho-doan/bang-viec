@@ -60,13 +60,54 @@ pub(crate) async fn snapshot(
 }
 
 pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): BridgeJson) -> ApiResult {
-    update_queue(state, move |_, queue| {
-        let result = queue.sync(
-            array(&body["tasks"]),
-            array(&body["agentIds"]),
-            revision(&js_string(&body["sinceRevision"])),
-        );
-        Ok(Json(json!(result)))
+    update_queue(state, move |state, queue| {
+        let since = revision(&js_string(&body["sinceRevision"]));
+        let tasks = array(&body["tasks"]);
+        let agents = array(&body["agentIds"]);
+        let mut result = json!(match text(&body["boardId"]) {
+            Some(board) => queue.sync_for_board(tasks, agents, since, Some(board)),
+            None => queue.sync(tasks, agents, since),
+        });
+        if let Some(dispatch) = body.get("dispatch") {
+            let (Some(card), Some(board), Some(agent)) = (
+                text(&dispatch["cardId"]),
+                text(&dispatch["boardId"]),
+                text(&dispatch["agentId"]),
+            ) else {
+                return Err(ApiError::bad_request(
+                    "Thiếu thẻ, bảng hoặc agent nhận việc.",
+                ));
+            };
+            let agent_id = serde_json::from_str::<
+                bangviec_app_server_protocol::protocol::agents::AgentId,
+            >(&json!(agent).to_string())
+            .map_err(|_| ApiError::bad_request("Agent không được hỗ trợ."))?;
+            let settings = state
+                .agents()
+                .read()
+                .map_err(super::workspace::storage_error)?;
+            if !settings
+                .document
+                .settings
+                .agents
+                .iter()
+                .any(|profile| profile.id == agent_id && !profile.paused)
+            {
+                return Err(ApiError::conflict("Agent đang tạm dừng."));
+            }
+            if !tasks
+                .iter()
+                .any(|task| task["cardId"] == card && task["boardId"] == board)
+            {
+                return Err(ApiError::conflict("Thẻ cần ở Ready trước khi giao việc."));
+            }
+            let task = queue
+                .request_agent(board, card, agent)
+                .ok_or_else(|| ApiError::conflict("Thẻ đã được nhận hoặc không còn ở Ready."))?;
+            result = json!(queue.snapshot(since));
+            result["dispatchTask"] = json!(task);
+        }
+        Ok(Json(result))
     })
     .await
 }
@@ -158,7 +199,7 @@ pub(crate) async fn claim(
         }
     }
     let matched = root.is_some();
-    update_queue(state, move |_state, queue| {
+    update_queue(state, move |state, queue| {
         let agent_id =
             text(&body["agentId"]).ok_or_else(|| ApiError::bad_request("Thiếu agentId"))?;
         let labels = array(&body["preferredLabels"])
@@ -177,7 +218,21 @@ pub(crate) async fn claim(
                     "requestId phải có từ 1 đến 128 byte.",
                 ));
             }
-            queue.claim_new(agent_id, &labels, &complexities, text(&body["requestId"]))
+            let requested_only = matched
+                && !state
+                    .agents()
+                    .read()
+                    .map_err(super::workspace::storage_error)?
+                    .document
+                    .settings
+                    .auto_dispatch;
+            queue.claim_new(
+                agent_id,
+                &labels,
+                &complexities,
+                text(&body["requestId"]),
+                requested_only,
+            )
         } else {
             queue.claim(agent_id, &labels, &complexities)
         };

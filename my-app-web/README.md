@@ -132,7 +132,7 @@ Tab dùng kết quả tổng hợp của cùng phiên bản workspace để hi�
 
 ### Đối chiếu công việc đang chạy
 
-Web đồng bộ khi có sự kiện WebSocket, khi trở lại tab và khoảng mỗi 6 giây trong lúc mở ứng dụng. BảngViệc chỉ tính việc đang chạy khi mã lượt và agent trên thẻ khớp với hàng đợi, và lượt đó đã được worker nhận hoặc xác nhận lại sau khi máy chủ khởi động. Giao thủ công ghi nhận agent trên thẻ, không khởi chạy CLI và xuất hiện trong mục **Chưa xác nhận thực thi**. Tab Tổng quan và chi tiết thẻ chỉ ra bước kế tiếp, lượt không khớp, bước bỏ qua thiếu lý do, bước thiếu bằng chứng và các sai lệch cần kiểm tra lại.
+Web đồng bộ khi có sự kiện WebSocket, khi trở lại tab và khoảng mỗi 6 giây trong lúc mở ứng dụng. Chọn **Giao cho worker** trên thẻ Ready để xếp thẻ cho đúng agent, kể cả khi đã tắt tự động nhận các thẻ Ready khác. Thẻ ở Ready cho đến khi worker nhận và cấp mã lượt. BảngViệc chỉ tính việc đang chạy khi mã lượt và agent trên thẻ khớp với hàng đợi. Các phân công lưu từ phiên bản cũ có thể xuất hiện trong mục **Chưa xác nhận thực thi**. Tab Tổng quan và chi tiết thẻ chỉ ra bước kế tiếp, lượt không khớp, bước bỏ qua thiếu lý do, bước thiếu bằng chứng và các sai lệch cần kiểm tra lại.
 
 Với cùng bảng, thẻ và lượt đã xác nhận, web so sánh tên việc, agent, nhánh, tiêu chí và danh sách bước. Cùng một thay đổi ở hai lần đồng bộ liên tiếp sẽ tạo một mục điều phối trong Bộ nhớ. Trước khi lưu hoặc duyệt, web cũng đối chiếu lần cuối. Nếu mất kết nối hoặc mã lượt khác nhau, web cảnh báo để người vận hành đối chiếu. Server ghi nhận việc làm bước sau quá sớm, bước lỗi, nhánh báo cáo khác nhánh giao, lượt thất bại và thiếu bằng chứng khi bàn giao ngay cả khi web đóng. Không tự suy ra nguyên nhân lỗi từ cảnh báo.
 

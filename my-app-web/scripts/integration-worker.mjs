@@ -210,6 +210,39 @@ test('production starts workers on demand and recovers saved Ready cards without
   assert.equal((await readFile(f.launched, 'utf8')).trim().split('\n').length, 2);
 });
 
+test('production dispatches the chosen card to the requested worker even with auto-claim off', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  const config = await f.api('agents');
+  config.settings.autoDispatch = false;
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  const task = {
+    cardId: 'chosen', boardId: 'test', title: 'Chosen work', workflowId: 'wf_code_review',
+    steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
+  };
+  const tasks = [{ ...task, cardId: 'other', title: 'Unassigned work' }, task];
+  await f.api('queue/sync', { tasks });
+  const result = await f.api('queue/sync', {
+    tasks, dispatch: { cardId: 'chosen', boardId: 'test', agentId: 'codex' },
+  });
+  assert.equal(result.dispatchTask.status, 'ready');
+  assert.equal(result.dispatchTask.requestedAgentId, 'codex');
+  assert.equal(result.dispatchTask.runId, null);
+  const running = await until(async () => {
+    const queue = await f.api('queue');
+    return queue.tasks.find((entry) => entry.cardId === 'chosen' && entry.status === 'running');
+  }, 'Chosen worker did not claim the card');
+  assert.equal(running.assignedAgentId, 'codex');
+  await f.finish();
+  await until(async () => (await f.api('queue')).tasks.some(
+    (entry) => entry.cardId === 'chosen' && entry.status === 'review'
+  ), 'Chosen worker did not deliver the work');
+  const queue = await f.api('queue');
+  const other = queue.tasks.find((entry) => entry.cardId === 'other');
+  assert.equal(other.status, 'ready');
+  assert.equal(other.runId, null);
+});
+
 test('stopping production shuts down the CLI owned by its worker', { timeout: 15_000 }, async (t) => {
   const f = await fixture(t);
   await f.boot(true);

@@ -28,6 +28,9 @@ const args = process.argv.slice(2);
 if (!args.includes('--version')) {
   writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, cwd: process.cwd(), token: process.env.AGENT_BRIDGE_TOKEN, other: process.env.TEST_PRIVATE_CREDENTIAL }));
   console.log('BANGVIEC_STEP ' + JSON.stringify({ taskId: 'demo', runId: 'run-test', agentId: ${JSON.stringify(id)}, stepId: 'check', status: 'running' }));
+if (${JSON.stringify(id)} === 'kiro') {
+  console.log('BANGVIEC_STEP ' + JSON.stringify({ taskId: 'demo', runId: 'run-test', agentId: 'kiro', stepId: 'check', status: 'done', evidence: 'intermediate wording' }));
+}
   console.log('BANGVIEC_REPORT ' + JSON.stringify({ taskId: 'demo', agentId: ${JSON.stringify(id)}, runId: 'run-test', summary: 'worker test completed', outcome: 'done', steps: [{stepId: 'check', status: 'done', evidence: 'checked'}], memory: { workSummary: 'reviewed work', evidence: { testExitCode: 0, testLog: 'unverified' } } }));
   const signal = ${JSON.stringify(signal ?? null)};
   if (signal) process.kill(process.pid, signal);
@@ -158,7 +161,8 @@ if (!args.includes('--version')) {
       assert.equal(outcome.evidence?.commit, undefined);
       if (!signal) {
         assert.equal(outcome.memory.workSummary, 'reviewed work');
-        assert.deepEqual(steps.map((s) => s.status), ['running', 'done']);
+        assert.deepEqual(steps.map((s) => s.status), id === 'kiro' ? ['done'] : ['running', 'done']);
+        assert.equal(steps.at(-1).evidence, 'checked');
       }
       assert.equal(claims, 1);
       assert.equal(deliveries.length, id === 'codex' ? 4 : 1);

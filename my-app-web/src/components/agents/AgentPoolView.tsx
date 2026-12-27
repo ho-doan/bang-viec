@@ -67,6 +67,7 @@ export function AgentPoolView({
 }: AgentPoolViewProps) {
   const dispatch = useAppDispatch();
   const settingsStatus = useAppSelector((state) => state.agents.settingsSync.status);
+  const queueTasks = useAppSelector((state) => state.agents.bridgeTasks);
   const [editingAgentId, setEditingAgentId] = useState<AgentCliKey | null>(null);
   const [progressDrafts, setProgressDrafts] = useState<Record<string, string>>({});
   const [summaryDrafts, setSummaryDrafts] = useState<Record<string, string>>({});
@@ -138,7 +139,7 @@ export function AgentPoolView({
               className="inline-flex items-center gap-1.5 px-3.5 py-2 rounded-lg text-[12.5px] font-medium bg-[#2557D6] text-white hover:bg-[#1E46B0] disabled:opacity-45 whitespace-nowrap"
             >
               <Play className="w-3.5 h-3.5" />
-              <span>Giao thủ công việc tiếp theo</span>
+              <span>Giao việc tiếp theo</span>
             </button>
           </div>
         </div>
@@ -542,7 +543,7 @@ export function AgentPoolView({
                             }}
                             className="h-6 px-1.5 rounded border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[11.5px] text-slate-700 dark:text-slate-200 focus:outline-none focus:border-[#2557D6]"
                           >
-                            <option value="">Giao thủ công cho...</option>
+                            <option value="">Giao cho worker...</option>
                             {queuedAgents
                               .map((a) => ({ agent: a, ...getAgentMatchScore(a, task, board) }))
                               .sort((a, b) => b.score - a.score)
@@ -554,6 +555,12 @@ export function AgentPoolView({
                           </select>
                         )}
                       </div>
+                      {queueTasks?.find((queued) => queued.cardId === task.id && queued.status === 'ready')
+                        ?.requestedAgentId && (
+                        <p className="text-[11.5px] text-amber-700 dark:text-amber-400">
+                          Đã xếp hàng, chờ worker nhận việc
+                        </p>
+                      )}
                     </div>
                   ))}
                 </div>
