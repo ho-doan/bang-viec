@@ -556,6 +556,26 @@ export const workspaceSlice = createSlice({
       board.updatedAt = now;
     },
 
+    setCompletedCardsDueDate(
+      state,
+      action: PayloadAction<{ boardId: string; cardIds: string[]; dueDate: string }>
+    ) {
+      if (state.activeBoardId !== action.payload.boardId) return;
+      const board = state.boards.find((item) => item.id === action.payload.boardId);
+      if (!board) return;
+      const eligibleCards = action.payload.cardIds
+        .map((cardId) => board.cards[cardId])
+        .filter((card) => card?.completed && !card.dueDate);
+      if (eligibleCards.length === 0) return;
+      pushHistory(state);
+      const now = new Date().toISOString();
+      for (const card of eligibleCards) {
+        card.dueDate = action.payload.dueDate;
+        card.updatedAt = now;
+      }
+      board.updatedAt = now;
+    },
+
     addCardAgentLog(
       state,
       action: PayloadAction<{
@@ -890,6 +910,7 @@ export const {
   addCard,
   importJiraTickets,
   updateCard,
+  setCompletedCardsDueDate,
   addCardAgentLog,
   toggleCardComplete,
   moveCard,

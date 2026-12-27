@@ -57,6 +57,7 @@ import {
   removeChecklistItem,
   renameColumn,
   selectBoard,
+  setCompletedCardsDueDate,
   sortColumn,
   toggleCardComplete,
   toggleChecklistItem,
@@ -1643,6 +1644,9 @@ function KanbanWorkspaceInner() {
             visibleCardIds={visibleCardIds}
             onOpenCard={(cardId) => dispatch(setActiveCardId(cardId))}
             onAddCardWithDate={(iso) => handleOpenNewCardModal(iso)}
+            onSetCompletedCardsDueDate={(cardIds, dueDate) =>
+              dispatch(setCompletedCardsDueDate({ boardId: activeBoard.id, cardIds, dueDate }))
+            }
           />
         )}
 
