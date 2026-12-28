@@ -188,6 +188,24 @@ test('a missing Perplexity login fails its step before a CLI starts', { timeout:
   await stop(worker);
 });
 
+test('a mismatched checkout waits for a decision before Perplexity or the CLI', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t, { preflight: 'failed' });
+  await f.add({ title: 'wrong checkout', repoUrl: 'https://example.com/another/project.git', workflowId: 'wf_bugfix',
+    steps: [{ id: 'perplexity_preflight', title: 'Perplexity' }, { id: 'check', title: 'Verify' }],
+  });
+  const worker = f.worker();
+  await until(async () => {
+    const task = await f.snapshot();
+    if (task.status !== 'needs_decision') return;
+    assert.match(task.decisionQuestion, /repo trên thẻ không khớp.*workspace/);
+    assert.ok(task.steps.every((step) => (step.status ?? 'pending') === 'pending'));
+    assert.ok(!existsSync(f.reviews));
+    assert.ok(!existsSync(f.launched));
+    return task;
+  }, 'Mismatched checkout did not preserve the decision request');
+  await stop(worker);
+});
+
 test('review approval imports only the confirmed worker commit and leaves drafts alone', { timeout: 20000 }, async (t) => {
   const f = await fixture(t);
   const doc = await f.api('workspace');

@@ -12,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { inspectCheckout, prepareCheckout, repositoryRoot } from './worker-checkout.mjs';
+import { checkCheckoutTarget, CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot } from './worker-checkout.mjs';
 import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
@@ -402,6 +402,7 @@ async function runCli(task, factory, model, root, matched) {
     if (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== task.steps.length - 1) || !cliTask.steps.length) {
       throw new Error('Đặt bước Perplexity ở đầu, Gemini ở cuối và giữ các bước thực hiện cho CLI.');
     }
+    checkCheckoutTarget(root, task);
     if (preflightIndex === 0) {
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
@@ -463,6 +464,18 @@ async function runCli(task, factory, model, root, matched) {
       ...observed,
     };
   } catch (error) {
+    if (error instanceof CheckoutTargetError) {
+      try {
+        if (await poll() === false) {
+          const summary = error.message;
+          const question = `${summary} Hãy xác nhận workspace chạy từ đúng checkout và nhánh gốc của thẻ trước khi giao lại.`;
+          await publishReport(task, { steps: [], question });
+          return { summary, exitCode: 0, memory: { workSummary: summary, handoff: question } };
+        }
+      } catch (decisionError) {
+        return failure(`${error.message} ${decisionError.message}`);
+      }
+    }
     return failure(error.message || 'Không xác nhận được kết quả CLI.');
   }
 }

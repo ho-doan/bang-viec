@@ -67,11 +67,20 @@ function ensureOutside(root, runs) {
   }
 }
 
-export function prepareCheckout(root, task, runsDir = process.env.BANGVIEC_RUNS_DIR || join(homedir(), '.bangviec', 'runs')) {
-  if (!matchesProject(root, task.repoUrl)) throw new Error('Địa chỉ repo trên thẻ không khớp với project của worker.');
+export class CheckoutTargetError extends Error {}
+
+export function checkCheckoutTarget(root, task) {
+  if (!matchesProject(root, task.repoUrl)) {
+    throw new CheckoutTargetError('Địa chỉ repo trên thẻ không khớp với project của worker.');
+  }
   const baseBranch = task.baseBranch || 'main';
   const base = branchCommit(root, baseBranch);
-  if (!base) throw new Error('Không tìm thấy nhánh gốc của thẻ trong repo trên máy.');
+  if (!base) throw new CheckoutTargetError('Không tìm thấy nhánh gốc của thẻ trong repo trên máy.');
+  return { baseBranch, base };
+}
+
+export function prepareCheckout(root, task, runsDir = process.env.BANGVIEC_RUNS_DIR || join(homedir(), '.bangviec', 'runs')) {
+  const { baseBranch, base } = checkCheckoutTarget(root, task);
   const branch = task.taskBranch || 'bangviec/' + task.runId;
   const start = branchCommit(root, branch) || base;
   const runs = resolve(runsDir);

@@ -38,6 +38,8 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 
 Với thẻ cần checkout, đọc lại `repoUrl` và `baseBranch` trên chính thẻ. Đối chiếu `repoUrl` với `origin` hoặc đường dẫn Git thực tế của worker. Kiểm tra `baseBranch` tồn tại dưới `refs/heads/` ở checkout đó và đối chiếu SHA với mốc yêu cầu. Bảng hoặc ticket có tên đúng vẫn có thể nằm trong workspace của repo khác. Nếu không khớp, giữ thẻ ở Backlog và dùng workspace phục vụ checkout đúng khi giao việc. Kiểm tra lại cả repo và nhánh trước khi đưa một lượt lỗi về Ready.
 
+Worker kiểm tra repo và nhánh trước khi chạy các bước đã cấu hình trên thẻ. Đọc thứ tự và công cụ từ workflow của lượt. Khi thẻ không khớp checkout hoặc thiếu nhánh gốc trên máy, đọc câu hỏi ở **Cần quyết định** và sửa nơi giao việc trước khi chạy lại. Khi xem trace, phân biệt bước cuối đã `done` với lỗi phát sinh sau đó bằng `lastLog` và các sự kiện của cùng `runId`.
+
 ## Bắt đầu và tiếp tục công việc
 
 1. Đọc `get_overview`, `get_queue`, `get_workflows` và `get_agent_settings` khi cần. Đọc để trả lời câu hỏi thì giữ nguyên dữ liệu. `claim_task` có thể nhận một thẻ khác đang Ready. Chỉ gọi khi được giao làm worker và đã kiểm tra các thẻ đủ điều kiện.
