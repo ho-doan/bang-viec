@@ -43,12 +43,14 @@ impl AgentSettingsStore {
             return Err(AgentSettingsError::Conflict);
         }
         let mut document = update.document;
+        let _lock = project_document::lock(&self.file).map_err(AgentSettingsError::Storage)?;
+        let current = self.load().map_err(AgentSettingsError::Storage)?;
+        if current.revision != document.revision {
+            return Err(AgentSettingsError::Conflict);
+        }
+        add_sol_profile(&mut document.settings, &current.settings);
         if !valid(&document.settings) {
             return Err(AgentSettingsError::Invalid);
-        }
-        let _lock = project_document::lock(&self.file).map_err(AgentSettingsError::Storage)?;
-        if self.load().map_err(AgentSettingsError::Storage)?.revision != document.revision {
-            return Err(AgentSettingsError::Conflict);
         }
         document.revision = document.revision.checked_add(1).ok_or_else(|| {
             AgentSettingsError::Storage(io::Error::other("Agent settings revision exhausted"))
@@ -61,19 +63,16 @@ impl AgentSettingsStore {
         let bytes = match fs::read(&self.file) {
             Ok(bytes) => bytes,
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let defaults = DEFAULTS.get_or_init(|| {
-                    serde_json::from_str(include_str!("agents/defaults.json"))
-                        .expect("bundled agent settings are valid JSON")
-                });
                 return Ok(AgentSettingsDocument {
                     revision: 0,
-                    settings: defaults.clone(),
+                    settings: defaults().clone(),
                 });
             }
             Err(error) => return Err(error),
         };
-        let document: AgentSettingsDocument =
+        let mut document: AgentSettingsDocument =
             serde_json::from_slice(&bytes).map_err(io::Error::other)?;
+        add_sol_profile(&mut document.settings, defaults());
         if document.revision == 0 || !valid(&document.settings) {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidData,
@@ -88,6 +87,34 @@ impl AgentSettingsStore {
             project_id: self.project_id.clone(),
             document,
         }
+    }
+}
+
+fn defaults() -> &'static AgentSettings {
+    DEFAULTS.get_or_init(|| {
+        serde_json::from_str(include_str!("agents/defaults.json"))
+            .expect("bundled agent settings are valid JSON")
+    })
+}
+
+fn add_sol_profile(settings: &mut AgentSettings, source: &AgentSettings) {
+    if settings
+        .agents
+        .iter()
+        .any(|agent| agent.id == AgentId::CodexSol)
+    {
+        return;
+    }
+    let sol = source
+        .agents
+        .iter()
+        .find(|agent| agent.id == AgentId::CodexSol)
+        .expect("source settings include Codex Sol");
+    settings.agents.push(sol.clone());
+    if let Some(position) = source.queue_order.iter().position(|id| *id == sol.id) {
+        settings
+            .queue_order
+            .insert(position.min(settings.queue_order.len()), sol.id);
     }
 }
 
@@ -118,10 +145,9 @@ fn valid(settings: &AgentSettings) -> bool {
                     .collect::<HashSet<_>>()
                     .len()
                     == profile.complexity_levels.len()
-                && profile
-                    .model
-                    .as_ref()
-                    .is_none_or(|model| profile.id == AgentId::Codex && valid_model(model))
+                && profile.model.as_ref().is_none_or(|model| {
+                    matches!(profile.id, AgentId::Codex | AgentId::CodexSol) && valid_model(model)
+                })
         })
 }
 

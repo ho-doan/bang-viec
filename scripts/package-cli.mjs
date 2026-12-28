@@ -44,7 +44,7 @@ try {
   const binaries = join(rust, 'target', target ?? '', 'release');
   cpSync(join(binaries, `bangviec-app-server${suffix}`), join(staging, `bang-viec-cli${suffix}`));
   cpSync(join(binaries, `bangviec-mcp${suffix}`), join(staging, `bangviec-mcp${suffix}`));
-  for (const name of ['agent-worker.mjs', 'worker-checkout.mjs', 'worker-runner.mjs', 'worker-report.mjs', 'perplexity', 'gemini']) {
+  for (const name of ['agent-worker.mjs', 'worker-checkout.mjs', 'worker-runner.mjs', 'worker-report.mjs', 'worker-toolchain.mjs', 'perplexity', 'gemini']) {
     cpSync(join(web, 'scripts', name), join(workerScripts, name), { recursive: true });
   }
   cpSync(join(web, 'node_modules/playwright-core'), join(workerWeb, 'node_modules/playwright-core'), { recursive: true, dereference: true });

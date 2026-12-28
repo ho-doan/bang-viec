@@ -13,7 +13,7 @@ const workerPath = fileURLToPath(new URL('./agent-worker.mjs', import.meta.url))
 for (const [id, binary, expectedFlags, signal] of [
   ['codex', 'codex', ['exec', '--json', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--no-subagents', '--ignore-user-config', '--disable', 'shell_tool', '--']],
   ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--']],
-  ['cursor', 'cursor-agent', ['-p', '--sandbox', 'enabled', '--mode', 'plan', '--']],
+  ['cursor', 'cursor-agent', ['-p', '--trust', '--sandbox', 'enabled', '--mode', 'plan', '--']],
   ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--'], 'SIGTERM'],
 ]) {
   const name = signal

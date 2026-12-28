@@ -875,6 +875,7 @@ async function run() {
 
   await step('41. AgentPoolView saves CLI configuration with the project defaults', async () => {
     await page.getByText(/codex · gpt-6-luna/).waitFor();
+    await page.getByText(/codex · gpt-6\.2-sol/).waitFor();
     await page.locator('span').filter({ hasText: /^Cursor Agent$/ }).waitFor();
     await page.locator('span').filter({ hasText: /^Kiro CLI$/ }).waitFor();
     await page.getByRole('button', { name: 'Lệnh CLI' }).first().click();
@@ -1164,8 +1165,8 @@ async function run() {
         sourceAgent: 'e2e',
         targetRole: 'ready',
         tasks: [
-          { ticketKey: 'RT-LBL', title: 'Label Only Task', complexity: 'simple', labels: [labelTag] },
-          { ticketKey: 'RT-CMP', title: 'Complexity + Label Match Task', complexity: 'complex', labels: [labelTag] },
+          { ticketKey: 'RT-LBL', title: 'Label Only Task', repoUrl: 'https://github.com/bangviec/e2e-fixture', baseBranch: 'main', complexity: 'simple', labels: [labelTag] },
+          { ticketKey: 'RT-CMP', title: 'Complexity + Label Match Task', repoUrl: 'https://github.com/bangviec/e2e-fixture', baseBranch: 'main', complexity: 'complex', labels: [labelTag] },
         ],
       }),
     });
@@ -1206,7 +1207,7 @@ async function run() {
       body: JSON.stringify({
         sourceAgent: 'e2e',
         targetRole: 'ready',
-        tasks: [{ ticketKey: 'DC-1', title: 'Double Claim Guard Check', complexity: 'medium', labels: [`dc-${testRunTag}`] }],
+        tasks: [{ ticketKey: 'DC-1', title: 'Double Claim Guard Check', repoUrl: 'https://github.com/bangviec/e2e-fixture', baseBranch: 'main', complexity: 'medium', labels: [`dc-${testRunTag}`] }],
       }),
     });
     const dcCardId = ing.json.ingested[0].cardId;
@@ -1233,7 +1234,7 @@ async function run() {
       body: JSON.stringify({
         sourceAgent: 'e2e',
         targetRole: 'ready',
-        tasks: [{ ticketKey: 'STP-1', title: 'Stop Signal Check', complexity: 'simple', labels: [`stp-${testRunTag}`] }],
+        tasks: [{ ticketKey: 'STP-1', title: 'Stop Signal Check', repoUrl: 'https://github.com/bangviec/e2e-fixture', baseBranch: 'main', complexity: 'simple', labels: [`stp-${testRunTag}`] }],
       }),
     });
     const stpCardId = ing.json.ingested[0].cardId;
@@ -1557,7 +1558,7 @@ async function run() {
       body: JSON.stringify({
         sourceAgent: 'e2e',
         targetRole: 'ready',
-        tasks: [{ ticketKey: 'SYNC-1', title: 'Survive Stale Sync', complexity: 'simple', labels: [`sync-${testRunTag}`] }],
+        tasks: [{ ticketKey: 'SYNC-1', title: 'Survive Stale Sync', repoUrl: 'https://github.com/bangviec/e2e-fixture', baseBranch: 'main', complexity: 'simple', labels: [`sync-${testRunTag}`] }],
       }),
     });
     const freshId = ing.json.ingested[0].cardId;
@@ -1586,6 +1587,8 @@ async function run() {
     assert(dbgCount === 0, `Expected window.__bvDebug ring buffer ready, got ${dbgCount}`);
 
     // Toggle dark mode on
+    const showSidebar = page.getByRole('button', { name: 'Hiện thanh bên' });
+    if (await showSidebar.isVisible()) await showSidebar.click();
     await page.getByRole('button', { name: 'Chuyển sang nền tối' }).click();
     await page.waitForTimeout(200);
     assert(await page.evaluate(() => document.documentElement.classList.contains('dark')), 'Dark mode did not activate');

@@ -54,7 +54,7 @@ export type CardAgentStatus =
 
 export type AgentPoolStatus = 'queued' | 'running' | 'paused';
 
-export type AgentCliKey = 'codex' | 'claude' | 'antigravity' | 'kiro' | 'cursor';
+export type AgentCliKey = 'codex' | 'codex-sol' | 'claude' | 'antigravity' | 'kiro' | 'cursor';
 
 export interface TaskGuardrails {
   timeoutMinutes: number;

@@ -214,6 +214,7 @@ impl Dispatcher {
 fn local_agent(id: AgentId) -> Option<&'static str> {
     match id {
         AgentId::Codex => Some("codex"),
+        AgentId::CodexSol => Some("codex-sol"),
         AgentId::Cursor => Some("cursor"),
         AgentId::Kiro => Some("kiro"),
         AgentId::Claude | AgentId::Antigravity => None,

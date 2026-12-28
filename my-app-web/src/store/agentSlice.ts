@@ -52,6 +52,21 @@ const DEFAULT_AGENTS: CliAgent[] = [
     accentColor: '#0F766E',
   },
   {
+    id: 'codex-sol',
+    name: 'Codex Sol',
+    cliBin: 'codex',
+    commandTemplate: 'codex exec --model gpt-6.2-sol "{{prompt}}"',
+    model: 'gpt-6.2-sol',
+    preferredLabels: ['Backend', 'Hiệu năng', 'Lỗi cần sửa'],
+    complexityLevels: ['medium', 'complex'],
+    roleHint: 'Chạy gpt-6.2-sol qua Codex CLI',
+    status: 'queued',
+    currentCardId: null,
+    completedCount: 0,
+    lastRunAt: null,
+    accentColor: '#0369A1',
+  },
+  {
     id: 'claude',
     name: 'Claude Code',
     cliBin: 'claude',
@@ -109,7 +124,7 @@ const DEFAULT_AGENTS: CliAgent[] = [
   },
 ];
 
-const DEFAULT_ORDER: AgentCliKey[] = ['codex', 'cursor', 'kiro', 'claude', 'antigravity'];
+const DEFAULT_ORDER: AgentCliKey[] = ['codex', 'cursor', 'kiro', 'claude', 'antigravity', 'codex-sol'];
 const AGENT_STORAGE_KEY = 'bangviec_agents_v2';
 const LEGACY_AGENT_STORAGE_KEY = 'bangviec_agents_v1';
 

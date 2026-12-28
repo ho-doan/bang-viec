@@ -38,7 +38,7 @@ export const commands = {
     cmd: 'kiro-cli', args: ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--', prompt],
   }),
   cursor: (prompt, _, readOnly) => ({
-    cmd: 'cursor-agent', args: ['-p', '--sandbox', 'enabled', ...(readOnly ? ['--mode', 'plan'] : []), '--', prompt],
+    cmd: 'cursor-agent', args: ['-p', '--trust', '--sandbox', 'enabled', ...(readOnly ? ['--mode', 'plan'] : []), '--', prompt],
   }),
 };
 
@@ -54,7 +54,7 @@ function signalGroup(child, signal) {
 
 function exitSummary(cmd, code, stderr, stdout) {
   const errorLines = stripVTControlCharacters(stdout).split(/\r?\n/).filter((line) =>
-    /^\s*(?:error\b|fatal\b|(?:you are )?not logged in\b)/i.test(line)
+    /^\s*(?:error\b|fatal\b|(?:you are )?not logged in\b|(?:⚠\s*)?workspace trust required|connection lost, reconnecting)/i.test(line)
   );
   const diagnostic = stripVTControlCharacters(stderr) + '\n' + errorLines.join('\n');
   const knownErrors = [
@@ -64,7 +64,9 @@ function exitSummary(cmd, code, stderr, stdout) {
       'Nhà cung cấp báo hết hạn mức hoặc giới hạn tần suất.'],
     [/permission denied|operation not permitted|sandbox (?:denied|error)/i,
       'CLI báo thiếu quyền hoặc bị sandbox chặn.'],
-    [/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b|failed to connect|network error/i,
+    [/workspace trust required/i,
+      'Cursor yêu cầu xác nhận thư mục checkout trước khi chạy.'],
+    [/\b(?:ECONNREFUSED|ECONNRESET|ENOTFOUND|ETIMEDOUT)\b|failed to connect|network error|connection lost, reconnecting/i,
       'CLI báo lỗi kết nối mạng.'],
   ];
   const reason = knownErrors.find(([pattern]) => pattern.test(diagnostic))?.[1];

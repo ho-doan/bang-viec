@@ -17,7 +17,7 @@ import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
 import { prepareCodexToolchain } from './worker-toolchain.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
-const DEFAULT_CODEX_MODEL = 'gpt-6-luna';
+const codexModels = new Map([['codex', 'gpt-6-luna'], ['codex-sol', 'gpt-6.2-sol']]);
 
 function getArg(name, fallback = '') {
   const idx = process.argv.indexOf(`--${name}`);
@@ -26,7 +26,9 @@ function getArg(name, fallback = '') {
 
 const baseUrl = getArg('url', process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const agentId = getArg('agent', 'codex');
-const cliEnv = cliEnvironment(agentId);
+const defaultCodexModel = codexModels.get(agentId);
+const provider = defaultCodexModel ? 'codex' : agentId;
+const cliEnv = cliEnvironment(provider);
 const modelOverride = getArg('model');
 const intervalMs = Number(getArg('interval', '4000')) || 4000;
 const labelsRaw = getArg('labels', '');
@@ -504,7 +506,7 @@ async function runCli(task, factory, model, root, matched) {
         ...evidenceFromCheckout(),
       };
     }
-    if (agentId === 'codex') {
+    if (provider === 'codex') {
       await progress(task, 'Đang chuẩn bị công cụ cục bộ của lượt chạy.');
       toolchain = await prepareCodexToolchain({ cwd: checkout.cwd, env: cliEnv, readOnly, deadline });
     }
@@ -601,14 +603,14 @@ async function runCli(task, factory, model, root, matched) {
 }
 
 async function loop() {
-  const factory = Object.hasOwn(commands, agentId) ? commands[agentId] : null;
-  if (!factory) throw new Error(`Không hỗ trợ agent "${agentId}". Chọn: ${Object.keys(commands).join(', ')}`);
-  if (modelOverride && (agentId !== 'codex' || !/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(modelOverride))) {
+  const factory = Object.hasOwn(commands, provider) ? commands[provider] : null;
+  if (!factory) throw new Error(`Không hỗ trợ agent "${agentId}". Chọn: ${[...Object.keys(commands), 'codex-sol'].join(', ')}`);
+  if (modelOverride && (!defaultCodexModel || !/^[a-z0-9][a-z0-9._-]{0,99}$/i.test(modelOverride))) {
     throw new Error('Tham số --model dùng cho Codex và phải là tên model hợp lệ.');
   }
   const root = repositoryRoot(getArg('repo', process.env.BANGVIEC_PROJECT_ROOT || ''));
   const managed = process.argv.includes('--managed-once');
-  const { cmd } = factory('', DEFAULT_CODEX_MODEL);
+  const { cmd } = factory('', defaultCodexModel);
   const probe = spawnSync(cmd, ['--version'], { env: cliEnv, stdio: 'ignore', timeout: 4000 });
   if (probe.error?.code === 'ENOENT') throw new Error(`Không tìm thấy ${cmd} trong PATH của worker.`);
   if (managed && agentId === 'cursor' && !cliEnv.CURSOR_API_KEY) {
@@ -641,7 +643,7 @@ async function loop() {
         await new Promise((resolve) => setTimeout(resolve, intervalMs));
         continue;
       }
-      const model = agentId === 'codex' ? modelOverride || profile?.model || DEFAULT_CODEX_MODEL : undefined;
+      const model = defaultCodexModel ? modelOverride || profile.model || defaultCodexModel : undefined;
       const claimTraceId = createTraceId();
       if (closing) break;
       const { task, projectMatched } = await postJson(

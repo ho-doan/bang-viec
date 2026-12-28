@@ -111,7 +111,8 @@ if (info.title.startsWith('Prompt data fixture')) fs.writeFileSync(path.join(__d
 if (info.title === 'preflight test' && (!prompt.includes('Ghi rõ cách để xác minh từ nguồn') ||
     info.steps.some(step => step.stepId === 'perplexity_preflight'))) process.exit(2);
 const marker = path.join(__dirname, 'launched');
-fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid, steps: info.steps.map(step => step.stepId)}) + '\\n');
+const model = process.argv[process.argv.indexOf('--model') + 1];
+fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid, model, steps: info.steps.map(step => step.stepId)}) + '\\n');
 const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
@@ -681,6 +682,27 @@ test('stopping production shuts down the CLI owned by its worker', { timeout: 15
     }
   }, 'CLI outlived its parent server');
   assert.equal((await f.snapshot()).runId, runId);
+});
+
+test('production claims and records a task through the independent Codex Sol profile', { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  const config = await f.api('agents');
+  assert.equal(config.settings.agents.find(({ id }) => id === 'codex').model, 'gpt-6-luna');
+  config.settings.queueOrder = ['codex-sol'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex-sol';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add();
+  await until(() => existsSync(f.launched), 'Production did not launch Codex Sol');
+  await f.finish();
+  await until(async () => (await f.snapshot()).status === 'review', 'Codex Sol did not submit');
+  const task = await f.snapshot();
+  const processRecord = JSON.parse((await readFile(f.launched, 'utf8')).trim());
+  const { memories } = await f.api('memory?taskId=local');
+  assert.equal(task.assignedAgentId, 'codex-sol');
+  assert.equal(processRecord.model, 'gpt-6.2-sol');
+  assert.equal(processRecord.id, task.runId);
+  assert.equal(memories[0].agentId, 'codex-sol');
 });
 
 test('production keeps a task Ready when Cursor CLI has no authenticated session', { timeout: 15_000 }, async (t) => {

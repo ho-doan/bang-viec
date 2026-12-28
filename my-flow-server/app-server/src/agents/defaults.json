@@ -1,6 +1,6 @@
 {
   "autoDispatch": true,
-  "queueOrder": ["codex", "cursor", "kiro", "claude", "antigravity"],
+  "queueOrder": ["codex", "cursor", "kiro", "claude", "antigravity", "codex-sol"],
   "agents": [
     {
       "id": "codex",
@@ -9,6 +9,14 @@
       "complexityLevels": ["medium", "complex"],
       "paused": false,
       "model": "gpt-6-luna"
+    },
+    {
+      "id": "codex-sol",
+      "commandTemplate": "codex exec --model gpt-6.2-sol \"{{prompt}}\"",
+      "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
+      "complexityLevels": ["medium", "complex"],
+      "paused": false,
+      "model": "gpt-6.2-sol"
     },
     {
       "id": "cursor",

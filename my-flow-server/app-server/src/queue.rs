@@ -35,7 +35,14 @@ use crate::wire::nonempty;
 use crate::wire::now;
 use crate::wire::truncate;
 
-const DEFAULT_AGENTS: [&str; 5] = ["codex", "claude", "antigravity", "kiro", "cursor"];
+const DEFAULT_AGENTS: [&str; 6] = [
+    "codex",
+    "claude",
+    "antigravity",
+    "kiro",
+    "cursor",
+    "codex-sol",
+];
 const MAX_EVENTS: usize = 200;
 const RECENT_CLAIMS: usize = 1024;
 const PROTECTION_MS: i64 = 8000;

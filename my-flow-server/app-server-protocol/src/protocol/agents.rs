@@ -7,6 +7,8 @@ use super::queue::Complexity;
 #[serde(rename_all = "lowercase")]
 pub enum AgentId {
     Codex,
+    #[serde(rename = "codex-sol")]
+    CodexSol,
     Cursor,
     Kiro,
     Claude,
@@ -14,8 +16,9 @@ pub enum AgentId {
 }
 
 impl AgentId {
-    pub const ALL: [Self; 5] = [
+    pub const ALL: [Self; 6] = [
         Self::Codex,
+        Self::CodexSol,
         Self::Cursor,
         Self::Kiro,
         Self::Claude,
