@@ -156,6 +156,35 @@ fn ingest_caps_batch_size_and_invalid_batches_do_not_advance_revision() {
 }
 
 #[test]
+fn managed_claim_respects_declared_checkout_capability() {
+    let mut queue = Queue::default();
+    queue.sync(
+        &[
+            json!({"cardId":"edit","title":"Edit files","workflowId":"wf_feature","labels":["preferred"]}),
+            json!({"cardId":"review","title":"Review files","workflowId":"wf_code_review"}),
+        ],
+        &[],
+        0.0,
+    );
+    let can_edit = crate::agent_settings::can_edit_checkout;
+    let review = queue
+        .claim_new(
+            "kiro",
+            &["preferred".into()],
+            &[],
+            None,
+            false,
+            !can_edit("kiro"),
+        )
+        .unwrap();
+    assert_eq!(review.card_id, "review");
+    let edit = queue
+        .claim_new("codex", &[], &[], None, false, !can_edit("codex"))
+        .unwrap();
+    assert_eq!(edit.card_id, "edit");
+}
+
+#[test]
 fn claim_prefers_score_then_fifo_and_reuses_an_active_run() {
     let mut queue = Queue::default();
     queue.sync(&[

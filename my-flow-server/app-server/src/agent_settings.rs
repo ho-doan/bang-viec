@@ -1,4 +1,4 @@
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::fs;
 use std::io;
 use std::path::Path;
@@ -9,10 +9,41 @@ use bangviec_app_server_protocol::protocol::agents::AgentId;
 use bangviec_app_server_protocol::protocol::agents::AgentSettings;
 use bangviec_app_server_protocol::protocol::agents::AgentSettingsDocument;
 use bangviec_app_server_protocol::protocol::agents::AgentSettingsResponse;
+use serde::Deserialize;
 
 use crate::project_document;
 
+const BUILTIN_SETTINGS: &str = include_str!("agents/defaults.json");
 static DEFAULTS: OnceLock<AgentSettings> = OnceLock::new();
+static EDIT_CAPABILITIES: OnceLock<HashMap<String, bool>> = OnceLock::new();
+
+pub(crate) fn can_edit_checkout(agent: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Registry {
+        agents: Vec<Capability>,
+    }
+
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Capability {
+        id: String,
+        can_edit_checkout: bool,
+    }
+
+    EDIT_CAPABILITIES
+        .get_or_init(|| {
+            let registry: Registry = serde_json::from_str(BUILTIN_SETTINGS)
+                .expect("each bundled agent declares checkout access");
+            registry
+                .agents
+                .into_iter()
+                .map(|item| (item.id, item.can_edit_checkout))
+                .collect()
+        })
+        .get(agent)
+        .copied()
+        .unwrap_or(true)
+}
 
 pub(crate) struct AgentSettingsStore {
     file: PathBuf,
@@ -92,8 +123,7 @@ impl AgentSettingsStore {
 
 fn defaults() -> &'static AgentSettings {
     DEFAULTS.get_or_init(|| {
-        serde_json::from_str(include_str!("agents/defaults.json"))
-            .expect("bundled agent settings are valid JSON")
+        serde_json::from_str(BUILTIN_SETTINGS).expect("bundled agent settings are valid JSON")
     })
 }
 

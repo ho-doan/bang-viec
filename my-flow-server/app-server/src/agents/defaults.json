@@ -4,6 +4,7 @@
   "agents": [
     {
       "id": "codex",
+      "canEditCheckout": true,
       "commandTemplate": "codex exec --model gpt-6-luna \"{{prompt}}\"",
       "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
       "complexityLevels": ["medium", "complex"],
@@ -12,6 +13,7 @@
     },
     {
       "id": "codex-sol",
+      "canEditCheckout": true,
       "commandTemplate": "codex exec --model gpt-6.2-sol \"{{prompt}}\"",
       "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
       "complexityLevels": ["medium", "complex"],
@@ -20,6 +22,7 @@
     },
     {
       "id": "cursor",
+      "canEditCheckout": true,
       "commandTemplate": "cursor-agent -p \"{{prompt}}\"",
       "preferredLabels": ["Giao diện", "Lỗi cần sửa"],
       "complexityLevels": ["trivial", "simple", "medium"],
@@ -28,6 +31,7 @@
     },
     {
       "id": "kiro",
+      "canEditCheckout": false,
       "commandTemplate": "kiro-cli chat --no-interactive \"{{prompt}}\"",
       "preferredLabels": ["Tài liệu", "Kiểm thử"],
       "complexityLevels": ["trivial", "simple"],
@@ -36,6 +40,7 @@
     },
     {
       "id": "claude",
+      "canEditCheckout": true,
       "commandTemplate": "claude -p \"{{prompt}}\"",
       "preferredLabels": ["Kiểm thử", "Tài liệu", "Backend"],
       "complexityLevels": ["simple", "medium", "complex"],
@@ -44,6 +49,7 @@
     },
     {
       "id": "antigravity",
+      "canEditCheckout": true,
       "commandTemplate": "antigravity run \"{{prompt}}\"",
       "preferredLabels": ["Giao diện", "Hiệu năng"],
       "complexityLevels": ["simple", "medium"],

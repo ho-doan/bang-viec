@@ -98,6 +98,16 @@ impl Default for Queue {
 }
 
 impl Queue {
+    pub(crate) fn read_only_task(task: &QueueTask) -> bool {
+        matches!(
+            task.workflow_id.as_ref().and_then(|id| id.as_deref()),
+            Some("wf_code_review" | "wf_cli_review" | "wf_test_review")
+        ) || task.permissions.as_ref().is_some_and(|permissions| {
+            permissions["autoEdit"].as_bool() == Some(false)
+                || permissions["autoRunTest"].as_bool() == Some(false)
+        })
+    }
+
     pub(crate) fn review_blockers(task: &QueueTask) -> Vec<WorkflowReviewBlocker> {
         use WorkflowReviewBlockerReason::{Incomplete, MissingEvidence, MissingSkipReason};
 
@@ -195,6 +205,7 @@ impl Queue {
         complexities: &[String],
         request_id: Option<&str>,
         requested_only: bool,
+        read_only: bool,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(active) = self
@@ -219,7 +230,8 @@ impl Queue {
         {
             return None;
         }
-        let claimed = self.claim_matching(&agent_id, labels, complexities, requested_only)?;
+        let claimed =
+            self.claim_matching(&agent_id, labels, complexities, requested_only, read_only)?;
         if let Some(id) = request_id {
             self.recent_claims.push_front((agent_id, id.to_owned()));
             self.recent_claims.truncate(RECENT_CLAIMS);
@@ -235,7 +247,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
     ) -> Option<QueueTask> {
-        self.claim_matching(agent_id, labels, complexities, false)
+        self.claim_matching(agent_id, labels, complexities, false, false)
     }
 
     fn claim_matching(
@@ -244,6 +256,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
         requested_only: bool,
+        read_only: bool,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(task) = self
@@ -273,6 +286,7 @@ impl Queue {
             .filter(|task| {
                 task.status == TaskStatus::Ready
                     && !task.recovery_pending
+                    && (!read_only || Self::read_only_task(task))
                     && match task.requested_agent_id.as_deref() {
                         Some(requested) => requested == agent_id,
                         None => !requested_only,

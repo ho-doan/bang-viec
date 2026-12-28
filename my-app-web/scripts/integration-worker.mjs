@@ -117,6 +117,7 @@ const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
   if (info.title === 'changed') fs.writeFileSync('tracked.txt', 'change');
+  if (['dirty done', 'blocked commit'].includes(info.title)) fs.writeFileSync('tracked.txt', 'draft by CLI\\n');
   if (info.title === 'merge') {
     const { execFileSync } = require('node:child_process');
     fs.writeFileSync('tracked.txt', 'reviewed change\\n');
@@ -158,8 +159,10 @@ const gate = setInterval(() => {
     console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text } }));
     return;
   }
+  const blockedCommit = info.title === 'blocked commit';
   const text = 'BANGVIEC_REPORT ' + JSON.stringify({
-    taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: 'done',
+    taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: blockedCommit ? 'failed' : 'done',
+    ...(blockedCommit && {blocker:{stage:'commit', command:'git commit -m "Draft"', error:'Author identity unknown'}}),
     steps: [{stepId:'check',status:'done',evidence:'reviewed the code'}],
     memory:{workSummary:'Review completed',approvedAt:'false claim',evidence:{testExitCode:0,testLog:'not proof'}},
   });
@@ -683,6 +686,30 @@ test('stopping production shuts down the CLI owned by its worker', { timeout: 15
   }, 'CLI outlived its parent server');
   assert.equal((await f.snapshot()).runId, runId);
 });
+
+for (const [title, reason, expectedDetail] of [
+  ['dirty done', 'uncommitted_checkout', /còn thay đổi chưa commit/],
+  ['blocked commit', 'agent_report', /Author identity unknown/],
+]) {
+  test('a code run with ' + title + ' preserves the draft and stays out of review', { timeout: 20_000 }, async (t) => {
+    const f = await fixture(t);
+    await f.add({ title, workflowId: 'wf_hotfix' });
+    const worker = f.worker();
+    await f.finish();
+    await until(async () => (await f.snapshot()).status === 'failed', 'Commit blocker was not recorded');
+    await stop(worker);
+    const task = await f.snapshot();
+    assert.match(task.summary, expectedDetail);
+    assert(!task.evidence?.commit);
+    const { checkouts: [checkout] } = await f.api('queue/checkouts?cardId=local');
+    assert.equal(git(checkout.path, 'rev-parse', 'HEAD'), f.sha);
+    assert.equal(await readFile(join(checkout.path, 'tracked.txt'), 'utf8'), 'draft by CLI\n');
+    assert.equal(git(f.repo, 'status', '--porcelain'), '');
+    const { memories: [memory] } = await f.api('memory?taskId=local');
+    assert.match(memory.handoff, expectedDetail);
+    assert(f.serverLogs().split('\n').some(line => line.includes('workflow.run.completed') && line.includes(reason)));
+  });
+}
 
 test('production claims and records a task through the independent Codex Sol profile', { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);

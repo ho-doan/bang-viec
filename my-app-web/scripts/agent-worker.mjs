@@ -229,7 +229,10 @@ function buildPrompt(task, memories, checkout, readOnly, research = '', toolchai
     parts.push('Nếu CLI hỗ trợ phát từng dòng tiến độ, khi bắt đầu bước hãy xuất một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Khi kết thúc bước hãy gửi cùng cấu trúc với status done hoặc skipped, kèm note và evidence. Giữ nguyên các bước đó trong báo cáo cuối. Nếu chỉ có câu trả lời cuối, chỉ xuất báo cáo.');
   }
   parts.push('Worker báo tiến độ trong khi CLI chạy. Nếu outcome là done, steps phải chứa từng mã bước đúng thứ tự và mỗi mã một lần. Dùng skipped cùng note cho bước không áp dụng và done cùng evidence khi đã đạt điều kiện. Với needs_decision, chỉ ghi các bước đã hoàn thành hoặc bỏ qua trước điểm dừng. Nếu bị chặn ngay ở bước đầu, dùng steps: []. Ghi phần còn thiếu trong question và để bước bị chặn ngoài steps. Với failed, giữ thứ tự các bước đã xử lý và có thể đánh dấu bước cuối là failed. Không ghi bằng chứng chưa kiểm chứng hoặc chép dữ liệu bí mật.');
-  parts.push('Ghi sai lệch phát hiện được vào deviations với id ổn định, kind (coordination, execution, workflow, revision), expected, observed, evidence, cause, correction, prevention. Khi kiểm lại cùng sai lệch của thẻ chỉ ghi id và verification kèm kết quả kiểm chứng. Ghi luồng trước và sau sửa bằng Mermaid kèm diễn giải. Bỏ trường không áp dụng. Worker sẽ đo diff và commit độc lập.');
+  parts.push('Ghi sai lệch phát hiện được vào deviations với id ổn định, kind (coordination, execution, workflow, revision), expected, observed, evidence, cause, correction, prevention. Khi kiểm lại cùng sai lệch của thẻ chỉ ghi id và verification kèm kết quả kiểm chứng. Ghi luồng trước và sau sửa bằng Mermaid kèm diễn giải. Bỏ trường không áp dụng. Worker sẽ xác minh diff và SHA của commit bạn bàn giao.');
+  if (!readOnly) {
+    parts.push('Nếu bạn sửa mã, bạn chịu trách nhiệm tạo commit Git cục bộ trên nhánh checkout được giao trước khi báo done. Sau khi kiểm chứng, xem git status và git diff --check, stage đúng các tệp đã sửa bằng git add -- <tệp>, chạy git commit -m "<mô tả>" rồi kiểm tra SHA và trạng thái sạch. Giữ nguyên cấu hình Git và quyền sandbox. Nếu Git hoặc công cụ chạy lệnh bị chặn, giữ bản sửa và trả outcome failed kèm blocker có stage là commit, command là lệnh hoặc công cụ đã thử, error là lỗi quan sát được. Nếu không cần sửa gì, ghi lý do và bằng chứng trong báo cáo, không tạo commit rỗng.');
+  }
   parts.push('Kết thúc bằng đúng một dòng bắt đầu bằng BANGVIEC_REPORT và một dấu cách rồi đến JSON hợp lệ, không dùng khối Markdown. Chọn outcome là done, failed hoặc needs_decision. Không kèm lời dẫn hoặc giải thích sau JSON. Bắt buộc giữ nguyên taskId, agentId, runId của lượt này. Thay toàn bộ ví dụ bằng kết quả thực tế, gồm đủ các bước đã làm theo thứ tự.');
   parts.push('Khi điều kiện thực thi sai ngay từ đầu, trả outcome: "failed", nêu điều kiện kỹ thuật trong summary và dùng steps: []. Mẫu done dưới đây chỉ áp dụng khi công việc đã hoàn tất.');
   parts.push(JSON.stringify({
@@ -423,9 +426,8 @@ async function runCli(task, factory, model, root, matched) {
   let readOnly;
   let toolchain;
   let research = '';
-  const evidenceFromCheckout = () => {
-    if (!checkout) return {};
-    const actual = inspectCheckout(checkout, readOnly);
+  const evidenceFromCheckout = (actual = checkout && inspectCheckout(checkout, readOnly)) => {
+    if (!actual) return {};
     const evidence = {};
     if (actual.commit) evidence.commit = actual.commit;
     if (actual.diffSummary) evidence.diffSummary = actual.diffSummary;
@@ -580,16 +582,24 @@ async function runCli(task, factory, model, root, matched) {
       alreadyAllowed.has(report.decisionAction) || !report.decisionAction || report.decisionAction === 'missing_prerequisite'
     );
     await publishReport(task, { ...report, question: operational ? undefined : report.question, source: 'final', steps });
-    const observed = evidenceFromCheckout();
-    const readingReview = report.outcome === 'done' && memoryReviewIndex >= 0
+    const actual = inspectCheckout(checkout, readOnly);
+    const observed = evidenceFromCheckout(actual);
+    const missingCommit = report.outcome === 'done' && actual.dirty;
+    const commitBlocker = report.blocker ? 'agent_report' : missingCommit ? 'uncommitted_checkout' : undefined;
+    const blocker = report.blocker
+      ? `Agent báo bị chặn khi commit. ${report.blocker.command}: ${report.blocker.error}`
+      : missingCommit ? 'CLI báo hoàn thành nhưng checkout còn thay đổi chưa commit. Agent chưa gửi nguyên nhân chặn Git.' : '';
+    const readyForReview = report.outcome === 'done' && !blocker;
+    const readingReview = readyForReview && memoryReviewIndex >= 0
       ? await reviewMemory(task, report.memory, poll, deadline) : '';
-    const summary = operational && report.decisionAction === 'missing_prerequisite'
+    const summary = blocker || (operational && report.decisionAction === 'missing_prerequisite'
       ? `Thiếu điều kiện thực thi. ${report.summary}`
-      : operational ? `CLI chưa xác định được quyết định cần người dùng. ${report.summary}` : report.summary;
+      : operational ? `CLI chưa xác định được quyết định cần người dùng. ${report.summary}` : report.summary);
     return {
-      summary, exitCode: operational || report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
-      verifiedSteps: report.outcome === 'done' ? report.steps : [],
-      memory: { ...report.memory, handoff: [handoff, research, readingReview, report.memory.handoff, operational && report.question].filter(Boolean).join('\n\n').slice(0, 16_000) },
+      summary, exitCode: operational || blocker || report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
+      commitBlocker,
+      verifiedSteps: readyForReview ? report.steps : [],
+      memory: { ...report.memory, handoff: [handoff, blocker, research, readingReview, report.memory.handoff, operational && report.question].filter(Boolean).join('\n\n').slice(0, 16_000) },
       ...observed,
     };
   } catch (error) {

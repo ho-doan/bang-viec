@@ -85,10 +85,19 @@ export function parseReport(output, task) {
   const decisionAction = ['local_edit', 'local_test', 'isolated_submodule_edit', 'delete_source',
     'task_scope', 'product_choice', 'external_approval', 'missing_prerequisite'].includes(report.decisionAction)
     ? report.decisionAction : undefined;
+  let blocker;
+  if (report.blocker != null) {
+    const detail = select(report.blocker, ['command', 'error'], 500);
+    if (outcome !== 'failed' || report.blocker.stage !== 'commit' || !detail.command || !detail.error) {
+      throw new Error('Báo cáo bị chặn phải ghi đúng bước commit, lệnh đã thử và lỗi quan sát được.');
+    }
+    blocker = { stage: 'commit', ...detail };
+  }
   return {
     outcome, summary: report.summary.trim().slice(0, 1300), steps, memory: memoryFields(report.memory),
     question: outcome === 'needs_decision' ? report.question.trim().slice(0, 1200) : undefined,
     decisionAction: outcome === 'needs_decision' ? decisionAction : undefined,
+    ...(blocker && { blocker }),
   };
 }
 

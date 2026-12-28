@@ -146,6 +146,15 @@ pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): Bridge
             {
                 return Err(ApiError::conflict("Thẻ cần ở Ready trước khi giao việc."));
             }
+            if !crate::agent_settings::can_edit_checkout(agent)
+                && queue
+                    .task(card)
+                    .is_some_and(|task| !Queue::read_only_task(task))
+            {
+                return Err(ApiError::conflict(
+                    "Agent này chỉ đọc checkout. Chọn agent có quyền sửa mã cho thẻ này.",
+                ));
+            }
             let task = queue
                 .request_agent(board, card, agent)
                 .ok_or_else(|| ApiError::conflict("Thẻ đã được nhận hoặc không còn ở Ready."))?;
@@ -285,6 +294,7 @@ pub(crate) async fn claim(
                 &complexities,
                 text(&body["requestId"]),
                 requested_only,
+                matched && !crate::agent_settings::can_edit_checkout(agent_id),
             )
         } else {
             queue.claim(agent_id, &labels, &complexities)
@@ -373,6 +383,11 @@ pub(crate) async fn complete(
     BridgeJson(body): BridgeJson,
 ) -> Result<Response, ApiError> {
     let requested_run = body["runId"].as_str().map(str::to_owned);
+    let commit_blocker = match body["commitBlocker"].as_str() {
+        Some(value @ ("agent_report" | "uncommitted_checkout")) => value.to_owned(),
+        _ => String::new(),
+    };
+    let blocked_commit = !commit_blocker.is_empty();
     let reply = update_queue(state.clone(), move |state, queue| {
         let (Some(card_id), Some(agent_id)) = (text(&body["cardId"]), text(&body["agentId"]))
         else {
@@ -391,7 +406,8 @@ pub(crate) async fn complete(
         if !body["exitCode"].is_null() && exit_code.as_ref().and_then(|n| n.as_i64()).is_none() {
             return Err(ApiError::bad_request("exitCode phải là số nguyên."));
         }
-        let failed = outcome.is_some_and(|v| v == "failed")
+        let failed = blocked_commit
+            || outcome.is_some_and(|v| v == "failed")
             || exit_code.as_ref().is_some_and(|n| n.as_i64() != Some(0));
         validate_evidence(&body["evidence"])?;
         let context = memory_context(&body["memory"])?;
@@ -510,6 +526,8 @@ pub(crate) async fn complete(
         card_id = task["cardId"].as_str().unwrap_or_default(),
         agent_id = task["assignedAgentId"].as_str().unwrap_or_default(),
         status = task["status"].as_str().unwrap_or_default(),
+        commit = task["evidence"]["commit"].as_str().unwrap_or_default(),
+        %commit_blocker,
         expected_steps = steps.len(),
         reported_steps = reported,
         resolved_steps = resolved

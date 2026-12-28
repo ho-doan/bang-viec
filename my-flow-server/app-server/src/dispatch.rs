@@ -142,6 +142,11 @@ impl Dispatcher {
                 .iter()
                 .filter_map(|id| {
                     let agent = local_agent(*id)?;
+                    if !crate::agent_settings::can_edit_checkout(agent)
+                        && !crate::queue::Queue::read_only_task(task)
+                    {
+                        return None;
+                    }
                     let profile = settings
                         .agents
                         .iter()
