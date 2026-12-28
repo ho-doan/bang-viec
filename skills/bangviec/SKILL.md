@@ -1,6 +1,6 @@
 ---
 name: bangviec
-description: Use the BảngViệc app from any project to read or update its board and calendar, work with its Agent CLI queue and workflows, check agent progress against assigned steps, and keep run evidence, handoffs and prevention notes in project memory through MCP or HTTP.
+description: Use BảngViệc from any project to manage boards and calendars, import detailed tasks from Jira or other sources, coordinate Agent CLI workflows, and keep evidence, handoffs and lessons in project memory through MCP or HTTP.
 ---
 
 # Dùng BảngViệc cho project hiện tại
@@ -19,6 +19,20 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 
 3. Trỏ client MCP stdio vào binary Rust `bangviec-mcp` của bản cài BảngViệc và đặt `BANGVIEC_MCP_URL` theo cổng của project. Dùng `AGENT_BRIDGE_TOKEN` nếu phiên đó yêu cầu xác thực. Nếu MCP chưa cấu hình, dùng cùng các API HTTP của endpoint đã xác nhận.
 4. Đọc `get_workspace` trước khi chọn bảng. Kiểm tra tên bảng, `projectId` và `revision`. Dùng `boardId` khi đọc Tổng quan cho bảng cụ thể.
+
+## Nạp task có đủ ngữ cảnh
+
+1. Xác định phạm vi nạp và bảng đích. Với Jira, dùng skill hoặc connector của project để tìm theo mã hay bộ lọc được yêu cầu. Đọc chi tiết từng ticket trước khi tạo thẻ. Khi ticket thiếu mô tả, phạm vi hoặc tiêu chí, đọc ticket cha và các bình luận, đặc tả hoặc PR liên quan trực tiếp. Ghi rõ thông tin lấy từ ticket cha và chỉ dùng phần áp dụng cho thẻ đang nạp.
+2. Giữ mã ticket, tiêu đề, link nguồn và mức ưu tiên theo dữ liệu đọc được. Ghi trạng thái và người phụ trách ở nguồn trong mô tả nếu có. Chỉ điền hạn, repo và nhánh khi đã xác minh. Chọn mẫu quy trình theo việc thực tế, chẳng hạn spike cần kiểm chứng giả thuyết hoặc PR review cần xác định mốc so sánh.
+3. Viết mô tả để người thực hiện biết bắt đầu từ đâu. Dùng các mục sau cho thẻ có nguồn bên ngoài:
+
+   - **Phạm vi và bối cảnh** — nêu mục tiêu, hành vi hiện tại và mong muốn, phần việc cụ thể, điều kiện hoặc phụ thuộc đã biết. Với lỗi, giữ điều kiện và bước tái hiện từ nguồn.
+   - **Cách kiểm tra đề xuất** — nêu thao tác, dữ liệu hoặc môi trường cần có và kết quả mong đợi. Nếu nguồn có tiêu chí nghiệm thu rõ, lưu thêm vào `acceptanceCriteria` khi đường nạp hỗ trợ. Ghi rõ đâu là đề xuất chưa chạy và điểm nào cần xác minh.
+   - **Nguồn đối chiếu** — dẫn ticket gốc và ticket cha, bình luận, đặc tả hoặc PR đã dùng. Ghi giới hạn khi nguồn thiếu hoặc chưa chốt.
+   - **Nội dung đã nhập từ Jira** — giữ phần mô tả gốc có thể lưu vào thẻ và dữ kiện nguồn cần tra lại. Bỏ bí mật và dữ liệu cá nhân không cần thiết. Nếu phải rút gọn vì giới hạn của đường nạp, giữ link tới nguồn đầy đủ và nêu phần đã rút gọn.
+
+4. Đối chiếu mã ticket với workspace để tránh tạo trùng. Nếu người dùng yêu cầu bổ sung thẻ đã có, sửa chính thẻ đó, giữ nội dung người dùng đã ghi và cập nhật phần tóm tắt hiện có. Mặc định nạp vào Backlog. Chỉ đưa sang Ready khi được yêu cầu giao việc vì worker có thể tự nhận. Nếu ghi qua workspace API, dùng `projectId` và `revision` mới nhất. Nếu nhận `409` hoặc mất phản hồi, đọc lại trước khi thử lại.
+5. Đọc lại bảng sau khi nạp. Đối chiếu số thẻ, mã ticket, cột, mô tả và mẫu quy trình đã gắn với dữ liệu gửi. Báo số thẻ thêm, cập nhật hoặc bỏ qua vì đã có, cùng các thẻ còn thiếu nguồn để hoàn thiện.
 
 ## Bắt đầu và tiếp tục công việc
 

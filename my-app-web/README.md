@@ -22,6 +22,7 @@
   - Hiển thị gợi ý Agent phù hợp ngay trên thẻ và đánh dấu `(phù hợp)` trong danh sách giao việc thủ công.
 - **Nạp task từ bên ngoài (Inbound)**:
   - Các AI Agent đẩy task trực tiếp vào `POST /api/queue/ingest` (hoặc dùng `scripts/agent-worker.mjs --push`), kèm hỗ trợ dán JSON/CSV/danh sách dòng qua nút **Nạp task**.
+  - Khi nạp từ Jira, chuẩn bị mô tả theo [quy trình nạp task trong skill BảngViệc](../skills/bangviec/SKILL.md#nạp-task-có-đủ-ngữ-cảnh). Mỗi thẻ cần có phạm vi, cách kiểm tra đề xuất và link để tra lại ticket gốc. Dùng Backlog khi mới nạp việc.
 - **Quy trình chuẩn sau khi code**:
   - Mỗi thẻ gắn một bộ bước dạng checkbox (có `stage`, `tool`, `doneGate`, `note`). Agent có thể cập nhật trực tiếp trạng thái từng bước qua `POST /api/queue/step`.
   - Cảnh báo nếu hoàn tất task khi vẫn còn bước ở giai đoạn **Kiểm tra sau code** chưa được đánh dấu xong.

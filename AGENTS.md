@@ -2,6 +2,10 @@
 
 Bám theo chức năng và hợp đồng hiện tại của web, CLI worker và API. Đọc [README của ứng dụng](my-app-web/README.md) để biết hành vi và lệnh chạy. Repo này là một project sử dụng BảngViệc. Skill [bangviec](skills/bangviec/SKILL.md) dùng chung cho mọi project kết nối ứng dụng.
 
+## Nạp công việc từ Jira
+
+Áp dụng mục **Nạp task có đủ ngữ cảnh** trong skill `bangviec`. Với Jira AstroStage, dùng skill `astrostage-rovo` để đọc ticket, ticket cha và trao đổi liên quan khi cần. Nạp vào bảng AstroStage ở cột Backlog mặc định và gắn mẫu FE Spike hoặc PR Review khi đúng loại việc. Mỗi thẻ cần có bối cảnh, phạm vi, cách kiểm tra đề xuất, link nguồn và phần mô tả Jira đã nhập. Khi làm giàu thẻ đã có, cập nhật theo mã Jira và đọc lại thẻ sau khi lưu.
+
 ## Tra cứu code
 
 Trong repo có `.codegraph/`, dùng `codegraph_explore` hoặc `codegraph explore` trước khi tìm hay đọc source. Khi chưa có index, dùng Serena để tìm symbol và `rg` để tìm văn bản. Khi cần tham chiếu kiến trúc Codex, dùng checkout cục bộ `~/Documents/code/rust/openai-codex`.
