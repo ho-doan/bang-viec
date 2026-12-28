@@ -845,6 +845,37 @@ process.exit(1);
   assert.equal(existsSync(f.launched), false);
 });
 
+test('Cursor submits the approach from Ask mode without invoking its native planning tool', { timeout: 15_000 }, async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.directory, 'cursor-agent'), `#!/usr/bin/env node
+const args = process.argv.slice(2);
+if (args.includes('--version')) process.exit(0);
+if (args[0] === 'status') {
+  console.log(JSON.stringify({ isAuthenticated: true }));
+  process.exit(0);
+}
+if (args[args.indexOf('--mode') + 1] !== 'ask' || args[args.indexOf('--output-format') + 1] !== 'json' ||
+    args[args.indexOf('--sandbox') + 1] !== 'enabled') process.exit(2);
+const template = JSON.parse(args.at(-1).split('\\n').at(-1));
+const result = 'BANGVIEC_REPORT ' + JSON.stringify({ ...template, summary: 'Approach ready', approach: {
+  scope: 'List breakpoints', design: 'Reuse list actions', verification: 'Check mobile and desktop', questions: [],
+} });
+console.log(JSON.stringify({ type: 'result', subtype: 'success', result }));
+`, { mode: 0o755 });
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['cursor'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'cursor';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add({ skipApproach: false });
+  const task = await until(async () => {
+    const current = await f.snapshot();
+    return current?.status === 'review' && current;
+  }, 'Cursor did not submit the structured approach');
+  assert.equal(task.approach.design, 'Reuse list actions');
+  assert.equal(task.steps[0].status, 'pending');
+});
+
 test('production releases a claim after the managed worker exits abruptly', { timeout: 20_000 }, async (t) => {
   const f = await fixture(t);
   const config = await f.api('agents');

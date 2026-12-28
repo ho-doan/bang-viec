@@ -37,8 +37,11 @@ export const commands = {
   kiro: (prompt) => ({
     cmd: 'kiro-cli', args: ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--', prompt],
   }),
-  cursor: (prompt, _, readOnly) => ({
-    cmd: 'cursor-agent', args: ['-p', '--trust', '--sandbox', 'enabled', ...(readOnly ? ['--mode', 'plan'] : []), '--', prompt],
+  cursor: (prompt, _model, readOnly, _noShell, _toolchainArgs, preparingApproach) => ({
+    cmd: 'cursor-agent', stdoutFormat: preparingApproach ? 'cursor-json' : undefined,
+    args: ['-p', '--trust', '--sandbox', 'enabled',
+      ...(preparingApproach ? ['--mode', 'ask', '--output-format', 'json'] : readOnly ? ['--mode', 'plan'] : []),
+      '--', prompt],
   }),
 };
 
@@ -166,6 +169,15 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       if (fragment) record(codexMessage(fragment) + '\n');
       cleanup();
       if (stopping) signalGroup(child, 'SIGKILL');
+      if (!stopping && code === 0 && stdoutFormat === 'cursor-json') {
+        try {
+          const response = JSON.parse(stripVTControlCharacters(output));
+          if (response.type === 'result' && response.subtype === 'success' && typeof response.result === 'string') {
+            return resolve({ exitCode: 0, output: response.result, summary: '' });
+          }
+        } catch { /* Only a successful final result is accepted. */ }
+        return resolve({ exitCode: 1, output: '', summary: 'Cursor CLI không trả kết quả JSON thành công cho lượt soạn approach.' });
+      }
       resolve({
         exitCode: stopping ? 130 : code ?? 1, output,
         summary: stopping || (signal ? `Tiến trình ${cmd} bị dừng bởi tín hiệu ${signal}.` : exitSummary(cmd, code ?? 1, stderr, output)),

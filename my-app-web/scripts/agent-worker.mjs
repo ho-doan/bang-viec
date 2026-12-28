@@ -539,7 +539,7 @@ async function runCli(task, factory, model, root, matched) {
     }
     const execute = async (cliTask) => {
       const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research, toolchain?.notes);
-      const command = factory(prompt, model, readOnly, noShell, toolchain?.args);
+      const command = factory(prompt, model, readOnly, noShell, toolchain?.args, preparing);
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
         throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
