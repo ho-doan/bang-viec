@@ -441,7 +441,7 @@ async function runCli(task, factory, model, root, matched) {
       onOutput: live.push,
       onSpawn: (processId) => {
         pid = processId;
-        processStart = lifecycle('started', {}, 'Tiến trình CLI đã khởi chạy.');
+        processStart = lifecycle('started', {}, `Tiến trình CLI đã khởi chạy. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`);
       },
       ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs, poll,
       heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
