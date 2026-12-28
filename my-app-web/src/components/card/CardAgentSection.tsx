@@ -46,6 +46,7 @@ interface CardAgentSectionProps {
   onAskDecision: (question: string) => Promise<boolean>;
   onAnswerDecision: (answer: string, resumeToReady: boolean) => Promise<boolean>;
   onApproveCard: () => void;
+  onResolveApproach: (action: 'approve' | 'skip', answers?: string) => Promise<boolean>;
   onRequestRevision: (feedback: string) => Promise<boolean>;
   onCompleteCard: (outcome: 'done' | 'failed', summary?: string) => void;
   onCopyNotice: (msg: string) => void;
@@ -62,6 +63,7 @@ export function CardAgentSection({
   onAskDecision,
   onAnswerDecision,
   onApproveCard,
+  onResolveApproach,
   onRequestRevision,
   onCompleteCard,
   onCopyNotice,
@@ -73,12 +75,19 @@ export function CardAgentSection({
   const [showAskInput, setShowAskInput] = useState(false);
   const [revisionDraft, setRevisionDraft] = useState('');
   const [showRevisionInput, setShowRevisionInput] = useState(false);
+  const [approachAnswers, setApproachAnswers] = useState('');
+  const [resolvingApproach, setResolvingApproach] = useState(false);
 
   const currentCol = board.columns.find((c) => c.id === card.columnId);
   const confirmed = useAppSelector((state) => selectRunningTasks(state).includes(card));
-  const requestedAgentId = useAppSelector((state) => state.agents.bridgeTasks?.find(
-    (task) => task.cardId === card.id && task.status === 'ready'
-  )?.requestedAgentId);
+  const bridgeTask = useAppSelector((state) => state.agents.bridgeTasks?.find((task) => task.cardId === card.id));
+  const requestedAgentId = bridgeTask?.status === 'ready' ? bridgeTask.requestedAgentId : null;
+  const approach = bridgeTask?.approach;
+  const preparing = bridgeTask?.preparingApproach === true;
+  const awaitingApproach = preparing && bridgeTask.status === 'review' && approach && !approach.approvedAt;
+  const canSkipApproach = !card.completed && !bridgeTask?.skipApproach && !approach?.approvedAt && (
+    bridgeTask?.status === 'ready' || preparing && ['review', 'failed', 'stopped'].includes(bridgeTask.status)
+  );
   const statusMeta = cardAgentStatusMeta(card, confirmed);
   const manual = isManualAssignment(card);
   const assignedAgent = card.assignedAgentId
@@ -134,6 +143,15 @@ export function CardAgentSection({
     onPatchCard({ evidence: { ...evidence, ...patch }, evidenceEdits: { ...card.evidenceEdits, ...patch } });
   };
 
+  const resolveApproach = async (action: 'approve' | 'skip') => {
+    setResolvingApproach(true);
+    try {
+      if (await onResolveApproach(action, approachAnswers.trim())) setApproachAnswers('');
+    } finally {
+      setResolvingApproach(false);
+    }
+  };
+
   return (
     <section className="space-y-3 p-4 rounded-lg bg-slate-50/80 dark:bg-[#0F1523]/70 border border-slate-200/80 dark:border-slate-800">
       <div className="flex flex-wrap items-center justify-between gap-2">
@@ -150,7 +168,8 @@ export function CardAgentSection({
             ·
           </span>
           <span className={`font-medium ${statusMeta.colorClass}`}>
-            {statusMeta.label}
+            {awaitingApproach ? 'Chờ duyệt approach' : preparing && bridgeTask.status === 'running'
+              ? 'Đang soạn approach' : statusMeta.label}
           </span>
           {assignedAgent && (
             <>
@@ -273,6 +292,7 @@ export function CardAgentSection({
 
         {currentCol?.role === 'running' && (
           <>
+            {!preparing && (
             <button
               type="button"
               onClick={() => onCompleteCard('done')}
@@ -281,6 +301,7 @@ export function CardAgentSection({
               <Play className="w-3 h-3" />
               <span>Nộp duyệt</span>
             </button>
+            )}
             <button
               type="button"
               onClick={() => onStopCard(manual ? 'Đã hủy giao thủ công.' : 'Đã dừng agent giữa chừng từ chi tiết thẻ.')}
@@ -289,18 +310,18 @@ export function CardAgentSection({
               <Square className="w-3 h-3 fill-current" />
               <span>{manual ? 'Hủy giao thủ công' : 'Dừng giữa chừng'}</span>
             </button>
-            <button
+            {!preparing && <button
               type="button"
               onClick={() => setShowAskInput((v) => !v)}
               className="inline-flex items-center gap-1.5 px-2.5 py-1.5 rounded-md text-[12px] font-medium border border-orange-200 dark:border-orange-900 text-orange-700 dark:text-orange-400 hover:bg-orange-50 dark:hover:bg-orange-950/30"
             >
               <HelpCircle className="w-3.5 h-3.5" />
               <span>Hỏi quyết định</span>
-            </button>
+            </button>}
           </>
         )}
 
-        {(currentCol?.role === 'review' || card.agentStatus === 'review') && !card.completed && (
+        {(currentCol?.role === 'review' || card.agentStatus === 'review') && !card.completed && !preparing && (
           <>
             <button
               type="button"
@@ -345,6 +366,69 @@ export function CardAgentSection({
           </button>
         )}
       </div>
+
+      {approach && (awaitingApproach || approach.approvedAt) && (
+        <div className="rounded-md border border-slate-200 p-3 text-sm dark:border-slate-700 space-y-3">
+          <h3 className="font-semibold">{approach.approvedAt ? 'Approach đã duyệt' : 'Approach đề xuất'}</h3>
+          <dl className="space-y-2">
+            {[
+              ['Phạm vi', approach.scope],
+              ['Thiết kế và các bước triển khai', approach.design],
+              ['Cách kiểm chứng', approach.verification],
+              ['Quyết định khi duyệt', approach.answers],
+            ].map(([label, value]) => value && (
+              <div key={label}>
+                <dt className="font-medium">{label}</dt>
+                <dd className="whitespace-pre-wrap break-words">{value}</dd>
+              </div>
+            ))}
+          </dl>
+          {awaitingApproach && approach.questions.length > 0 && (
+            <label className="block space-y-2">
+              <span className="font-medium">Câu hỏi cần chốt</span>
+              <ul className="list-disc pl-5">{approach.questions.map((question, index) => <li key={index}>{question}</li>)}</ul>
+              <textarea
+                aria-label="Trả lời câu hỏi về approach"
+                value={approachAnswers}
+                onChange={(event) => setApproachAnswers(event.target.value)}
+                maxLength={8000}
+                className="w-full rounded-md border border-slate-300 bg-white p-2 dark:border-slate-700 dark:bg-slate-900"
+                rows={3}
+              />
+            </label>
+          )}
+          {awaitingApproach && (
+            <button
+              type="button"
+              disabled={resolvingApproach || (approach.questions.length > 0 && !approachAnswers.trim())}
+              onClick={() => void resolveApproach('approve')}
+              className="rounded-md bg-emerald-600 px-3 py-1.5 font-medium text-white disabled:opacity-50"
+            >
+              Duyệt approach và chạy
+            </button>
+          )}
+        </div>
+      )}
+      {canSkipApproach ? (
+        <button
+          type="button"
+          disabled={resolvingApproach}
+          onClick={() => void resolveApproach('skip')}
+          className="rounded-md border border-slate-300 px-3 py-1.5 text-sm font-medium dark:border-slate-700 disabled:opacity-50"
+        >
+          Bỏ qua approach và vào việc
+        </button>
+      ) : !card.completed && (!bridgeTask || bridgeTask.status === 'ready' && bridgeTask.skipApproach) && (
+        <label className="flex items-center gap-2 text-sm">
+          <input
+            type="checkbox"
+            checked={card.skipApproach === true || bridgeTask?.skipApproach === true}
+            disabled={bridgeTask?.skipApproach === true}
+            onChange={(event) => onPatchCard({ skipApproach: event.target.checked })}
+          />
+          Bỏ qua soạn approach khi đưa vào Sẵn sàng
+        </label>
+      )}
 
       {showAskInput && (
         <div className="flex items-center gap-2 pt-1">

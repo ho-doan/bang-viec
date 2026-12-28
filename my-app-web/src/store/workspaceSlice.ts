@@ -125,6 +125,7 @@ export interface CardPatch {
   currentRunId?: string | null;
   runSource?: 'worker' | 'manual';
   runStartedAt?: string | null;
+  skipApproach?: boolean;
   guardrails?: TaskGuardrails;
   permissions?: TaskPermissions;
   decisionQuestion?: string | null;

@@ -153,6 +153,26 @@ pub enum WorkflowReviewBlockerReason {
     MissingSkipReason,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ApproachDraft {
+    pub scope: String,
+    pub design: String,
+    pub verification: String,
+    #[serde(default)]
+    pub questions: Vec<String>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct TaskApproach {
+    pub run_id: String,
+    #[serde(flatten)]
+    pub draft: ApproachDraft,
+    pub approved_at: Option<String>,
+    pub answers: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueTask {
@@ -164,6 +184,12 @@ pub struct QueueTask {
     pub details: TaskDetails,
     pub complexity: Complexity,
     pub status: TaskStatus,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub preparing_approach: bool,
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub skip_approach: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approach: Option<TaskApproach>,
     pub assigned_agent_id: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub preferred_agent_id: Option<String>,

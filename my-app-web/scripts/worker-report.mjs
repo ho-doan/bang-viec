@@ -64,6 +64,20 @@ export function parseReport(output, task) {
     throw new Error('BANGVIEC_REPORT thiếu tóm tắt hoặc có kết quả không hợp lệ.');
   }
   const { outcome } = report;
+  if (task.preparingApproach) {
+    if (!Array.isArray(report.steps) || report.steps.length || outcome === 'needs_decision') {
+      throw new Error('Lượt approach phải để steps rỗng và đưa câu hỏi vào approach.questions.');
+    }
+    const summary = report.summary.trim().slice(0, 1300);
+    if (outcome === 'failed') return { outcome, summary };
+    const approach = select(report.approach, ['scope', 'design', 'verification'], 6000);
+    const questions = report.approach?.questions ?? [];
+    if (!approach.scope || !approach.design || !approach.verification || !Array.isArray(questions) ||
+        questions.length > 12 || questions.some((question) => !text(question))) {
+      throw new Error('Approach cần đủ phạm vi, thiết kế, cách kiểm chứng và danh sách câu hỏi hợp lệ.');
+    }
+    return { outcome, summary, approach: { ...approach, questions: questions.map((question) => question.trim().slice(0, 1000)) } };
+  }
   if (outcome === 'needs_decision' && !text(report.question)) {
     throw new Error('Agent báo cần quyết định nhưng không gửi câu hỏi. Lượt chưa có yêu cầu để người dùng trả lời.');
   }

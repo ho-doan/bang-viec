@@ -14,6 +14,17 @@ export interface BridgeTask {
   currentStepId?: string | null;
   runId?: string | null;
   status: string;
+  preparingApproach?: boolean;
+  skipApproach?: boolean;
+  approach?: {
+    runId: string;
+    scope: string;
+    design: string;
+    verification: string;
+    questions: string[];
+    approvedAt: string | null;
+    answers: string | null;
+  };
   recoveryPending?: boolean;
   startedAt?: string | null;
   finishedAt?: string | null;

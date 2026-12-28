@@ -212,6 +212,20 @@ export function OverviewView({
             ) : (
               <div className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
                 {reviewTasks.map((card) => {
+                  if (bridge.bridgeTasks?.some((task) => task.cardId === card.id && task.preparingApproach)) {
+                    return (
+                      <div key={card.id} className="p-4 space-y-2">
+                        <div className="text-[14px] font-semibold text-slate-900 dark:text-white">{card.title}</div>
+                        <button
+                          type="button"
+                          onClick={() => onOpenCard(card.id)}
+                          className="rounded-md border border-slate-200 px-3 py-1.5 text-sm dark:border-slate-700"
+                        >
+                          Xem approach chờ duyệt
+                        </button>
+                      </div>
+                    );
+                  }
                   const agent = card.assignedAgentId
                     ? agentMap.get(card.assignedAgentId as CliAgent['id'])
                     : null;
@@ -363,6 +377,7 @@ export function OverviewView({
               ) : (
                 <div className="bg-white dark:bg-[#131A29] border border-slate-200 dark:border-slate-800 rounded-xl divide-y divide-slate-100 dark:divide-slate-800">
                   {runningTasks.map((card) => {
+                    const preparing = bridge.bridgeTasks?.some((task) => task.cardId === card.id && task.preparingApproach);
                     const agent = card.assignedAgentId
                       ? agentMap.get(card.assignedAgentId as CliAgent['id'])
                       : null;
@@ -387,6 +402,7 @@ export function OverviewView({
                             </div>
                             <div className="flex flex-wrap items-center gap-x-2 gap-y-0.5 text-[11.5px] text-slate-500 dark:text-slate-400 mt-0.5">
                               {agent && <span>{agent.name}</span>}
+                              {preparing && <span>· Đang soạn approach</span>}
                               {card.currentRunId && (
                                 <span className="font-mono text-[11px]">· {card.currentRunId}</span>
                               )}

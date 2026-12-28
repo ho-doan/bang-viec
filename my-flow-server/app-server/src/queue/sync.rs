@@ -51,6 +51,7 @@ fn workspace_ready_item(board: &Board, card: &Card, task: &QueueTask) -> Value {
         "permissions",
         "decisionAnswer",
         "revisionFeedback",
+        "skipApproach",
     ] {
         if let Some(value) = card.metadata.get(key) {
             item[key] = value.clone();
@@ -85,6 +86,21 @@ fn retry_scope(task: &QueueTask) -> Value {
         task.permissions,
         task.decision_answer,
         task.revision_feedback
+    ])
+}
+
+fn approach_scope(task: &QueueTask) -> Value {
+    let scope = retry_scope(task);
+    json!([
+        task.details.title,
+        task.details.description,
+        task.details.acceptance_criteria,
+        task.details.repo_url,
+        task.details.base_branch,
+        scope[1],
+        scope[2],
+        scope[3],
+        scope[4]
     ])
 }
 
@@ -218,6 +234,28 @@ impl Queue {
         }
     }
 
+    pub(crate) fn refresh_approach_card(&mut self, workspace: &Workspace, card_id: &str) {
+        let Some(task) = self.tasks.get(card_id) else {
+            return;
+        };
+        let Some(board) = workspace
+            .boards
+            .iter()
+            .find(|board| board.id == task.board_id)
+        else {
+            return;
+        };
+        let Some(card) = board.cards.get(card_id).filter(|card| !card.completed) else {
+            return;
+        };
+        let item = workspace_ready_item(board, card, task);
+        self.sync_ready_items(&[item]);
+        // This was a server transition, not a Ready acknowledgment from the board.
+        if let Some(task) = self.tasks.get_mut(card_id) {
+            task.pending_client_ack = Some(true);
+        }
+    }
+
     pub(crate) fn remove_unconfigured_ready(&mut self, workspace: &Workspace) {
         self.tasks.retain(|id, task| {
             if task.status != TaskStatus::Ready {
@@ -325,7 +363,9 @@ impl Queue {
             };
 
             if let Some(task) = self.tasks.get_mut(&card_id) {
-                if matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision) {
+                if matches!(task.status, TaskStatus::Running | TaskStatus::NeedsDecision)
+                    || task.preparing_approach && task.status == TaskStatus::Review
+                {
                     continue;
                 }
                 let board_id = truncate(&text_or_empty(&item["boardId"]), 120);
@@ -340,6 +380,7 @@ impl Queue {
                     None
                 };
                 let previous_scope = checkpoint.as_ref().map(|_| retry_scope(task));
+                let planned_scope = task.approach.as_ref().map(|_| approach_scope(task));
                 if task.status == TaskStatus::Ready {
                     if task.recovery_pending
                         && (!task.board_id.is_empty() && board_id.is_empty()
@@ -386,6 +427,7 @@ impl Queue {
                     task.steps = Some(steps.unwrap_or_default());
                 }
                 task.preferred_agent_id = preferred_agent_id;
+                task.skip_approach |= item["skipApproach"] == true;
                 task.pending_client_ack = Some(false);
                 task.details.title = title;
                 task.details.description = description;
@@ -422,6 +464,12 @@ impl Queue {
                 }
                 task.resume_checkpoint =
                     checkpoint.filter(|_| previous_scope.as_ref() == Some(&retry_scope(task)));
+                if planned_scope.is_some_and(|scope| scope != approach_scope(task)) {
+                    task.approach = None;
+                    task.resume_checkpoint = None;
+                    self.revision += 1;
+                    info!(event = "task.approach_invalidated", taskId = %task.task_id);
+                }
             } else {
                 let task = QueueTask {
                     task_id: card_id.clone(),
@@ -439,6 +487,7 @@ impl Queue {
                         priority,
                     },
                     complexity: complexity.unwrap_or_default(),
+                    skip_approach: item["skipApproach"] == true,
                     preferred_agent_id,
                     workflow_id: Some(workflow_id),
                     steps: Some(steps.unwrap_or_default()),

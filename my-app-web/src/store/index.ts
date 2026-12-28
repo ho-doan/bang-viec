@@ -54,6 +54,10 @@ const persistenceMiddleware = createListenerMiddleware();
 const workspaceSyncRequested = isAnyOf(startWorkspaceSync, saveWorkspaceDraft, retryWorkspaceSync, useServerWorkspace);
 let workspaceSync = Promise.resolve();
 
+export function pendingWorkspaceWrites() {
+  return workspaceSync;
+}
+
 persistenceMiddleware.startListening({
   predicate: (action, current, previous) => workspaceSyncRequested(action) || (
     (previous as RootState).workspace.hydrated

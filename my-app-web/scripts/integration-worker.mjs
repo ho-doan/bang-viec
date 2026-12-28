@@ -96,6 +96,7 @@ async function fixture(t, { preflight } = {}) {
   const add = (overrides = {}) => api('queue/sync', { tasks: [{
     cardId: 'local', boardId: 'test', title: 'Test worker', baseBranch: 'main', taskBranch: 'work/review',
     workflowId: 'wf_code_review', steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
+    skipApproach: true,
     ...overrides,
   }] });
   const worker = (endpoint = url) => start(process.execPath, [workerScript, '--agent', 'codex', '--url', endpoint, '--interval', '120']);
@@ -112,10 +113,22 @@ if (info.title === 'preflight test' && (!prompt.includes('Ghi rõ cách để x�
     info.steps.some(step => step.stepId === 'perplexity_preflight'))) process.exit(2);
 const marker = path.join(__dirname, 'launched');
 const model = process.argv[process.argv.indexOf('--model') + 1];
+if (info.approach && !process.argv.includes('read-only')) process.exit(2);
+if (info.title === 'approved workflow' && !info.approach &&
+    (!prompt.includes('Keep the published contract') || !prompt.includes('Use the existing column') ||
+     !prompt.includes('Run the focused test') || !prompt.includes('Use the current board only'))) process.exit(2);
 fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid, model, steps: info.steps.map(step => step.stepId)}) + '\\n');
 const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
+  if (info.approach) {
+    const text = 'BANGVIEC_REPORT ' + JSON.stringify({ ...info, summary: 'Đã soạn approach', approach: {
+      scope: 'Keep the published contract', design: 'Use the existing column', verification: 'Run the focused test',
+      questions: info.title === 'approved workflow' ? ['Which board?'] : [],
+    } });
+    console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text } }));
+    return;
+  }
   if (info.title === 'changed') fs.writeFileSync('tracked.txt', 'change');
   if (['dirty done', 'blocked commit'].includes(info.title)) fs.writeFileSync('tracked.txt', 'draft by CLI\\n');
   if (info.title === 'merge') {
@@ -574,6 +587,68 @@ test('two workers, one checkout, authenticated restart, receipt and no work on a
   assert.equal((await f.snapshot()).status, 'review');
 });
 
+test('managed execution waits for approval and uses the approved approach on a new run', { timeout: 30_000 }, async (t) => {
+  const f = await fixture(t);
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['codex'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add({ title: 'approved workflow', skipApproach: false });
+  await f.finish();
+  const draft = await until(async () => {
+    const task = await f.snapshot();
+    return task?.status === 'review' && task;
+  }, 'Planning run did not submit an approach');
+  assert.equal(draft.preparingApproach, true);
+  assert.equal(draft.approach.approvedAt, null);
+  assert.equal(draft.steps[0].status, 'pending');
+  assert.equal(draft.evidence?.commit, undefined);
+  const first = JSON.parse((await readFile(f.launched, 'utf8')).trim());
+  assert.deepEqual(first.steps, []);
+  assert.equal(git(first.cwd, 'status', '--porcelain'), '');
+  const approval = { cardId: draft.cardId, runId: draft.runId, action: 'approve' };
+  await f.api('queue/approach', { ...approval, runId: 'obsolete', answers: 'Use the current board only' }, 409);
+  await f.api('queue/approach', approval, 409);
+  await f.boot(true);
+  assert.equal((await f.snapshot()).runId, draft.runId);
+  const { task: approved } = await f.api('queue/approach', { ...approval, answers: 'Use the current board only' });
+  assert.equal(approved.status, 'ready');
+  assert.ok(approved.approach.approvedAt);
+  const result = await until(async () => {
+    const task = await f.snapshot();
+    return task?.status === 'review' && task.runId !== draft.runId && task;
+  }, 'Execution did not use the approved approach');
+  const launches = (await readFile(f.launched, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(launches.map((record) => record.steps), [[], ['check']]);
+  assert.equal(result.steps[0].status, 'done');
+  assert.equal(result.approach.runId, draft.runId);
+  assert.equal(result.approach.answers, 'Use the current board only');
+});
+
+test('skipping an approach waiting for approval starts execution directly', { timeout: 25_000 }, async (t) => {
+  const f = await fixture(t);
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['codex'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add({ skipApproach: false });
+  await f.finish();
+  const draft = await until(async () => {
+    const task = await f.snapshot();
+    return task?.status === 'review' && task;
+  }, 'Planning run was not submitted');
+  await f.api('queue/approach', { cardId: draft.cardId, runId: draft.runId, action: 'skip' });
+  const result = await until(async () => {
+    const task = await f.snapshot();
+    return task?.status === 'review' && task.runId !== draft.runId && task;
+  }, 'Skipping the draft did not start execution');
+  assert.equal(result.skipApproach, true);
+  assert.equal(result.approach, undefined);
+  assert.equal(result.steps[0].status, 'done');
+});
+
 test('production starts workers on demand and recovers saved Ready cards without a browser', { timeout: 25_000 }, async (t) => {
   const f = await fixture(t);
   const setAuto = async (autoDispatch) => {
@@ -601,6 +676,7 @@ test('production starts workers on demand and recovers saved Ready cards without
   await f.boot();
   const savedTask = {
     cardId: 'saved', boardId: 'test', title: 'Ready after restart', baseBranch: 'main',
+    skipApproach: true,
     workflowId: 'wf_code_review', steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
   };
   await f.api('queue/sync', { tasks: [savedTask, { ...savedTask, cardId: 'stale' }] });
@@ -639,6 +715,7 @@ test('production dispatches the chosen card to the requested worker even with au
   await f.boot(true);
   const task = {
     cardId: 'chosen', boardId: 'test', title: 'Chosen work', workflowId: 'wf_code_review',
+    skipApproach: true,
     steps: [{ id: 'check', title: 'Review', doneGate: 'Show proof' }],
   };
   const tasks = [{ ...task, cardId: 'other', title: 'Unassigned work' }, task];

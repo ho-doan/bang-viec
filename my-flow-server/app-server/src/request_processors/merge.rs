@@ -50,7 +50,9 @@ fn merge_reviewed_run(
         .task(&request.card_id)
         .cloned()
         .filter(|task| {
-            task.run_id.as_deref() == Some(&request.run_id) && task.status == TaskStatus::Review
+            task.run_id.as_deref() == Some(&request.run_id)
+                && task.status == TaskStatus::Review
+                && !task.preparing_approach
         })
         .ok_or_else(|| ApiError::conflict("Lượt hiện tại chưa ở Chờ duyệt."))?;
     let workspace = state.workspace().read().map_err(storage_error)?;

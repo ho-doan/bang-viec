@@ -222,6 +222,40 @@ fn reconcile_run_state(workspace: &mut Workspace, queue: Option<&Queue>) -> bool
             let Some(queue) = queue else {
                 continue;
             };
+            if let Some(task) = queue.task(&card.id).filter(|task| {
+                task.board_id == board.id
+                    && task.status
+                        == bangviec_app_server_protocol::protocol::queue::TaskStatus::Ready
+                    && task.pending_client_ack == Some(true)
+                    && (task.preparing_approach || task.skip_approach)
+                    && (task.run_id.as_deref()
+                        == metadata.get("currentRunId").and_then(Value::as_str)
+                        || ready.is_some_and(|index| card.column_id == board.columns[index].id))
+            }) && let Some(ready) = ready
+            {
+                let needs_update = card.column_id != board.columns[ready].id
+                    || status != Some("queued")
+                    || task.skip_approach
+                        && metadata.get("skipApproach") != Some(&Value::Bool(true));
+                if needs_update {
+                    metadata.insert("agentStatus".into(), "queued".into());
+                    metadata.insert("assignedAgentId".into(), Value::Null);
+                    metadata.insert("currentRunId".into(), serde_json::json!(task.run_id));
+                    metadata.insert("runStartedAt".into(), Value::Null);
+                    metadata.insert("agentSummary".into(), Value::Null);
+                    if task.skip_approach {
+                        metadata.insert("skipApproach".into(), true.into());
+                    }
+                    card.updated_at.clone_from(&updated_at);
+                    board.updated_at.clone_from(&updated_at);
+                    changed = true;
+                    if card.column_id != board.columns[ready].id {
+                        card.column_id.clone_from(&board.columns[ready].id);
+                        moved.push(card.id.clone());
+                    }
+                }
+                continue;
+            }
             if source != Some("worker")
                 || !matches!(status, Some("running" | "needs_decision"))
                 || metadata

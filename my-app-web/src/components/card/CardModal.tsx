@@ -39,6 +39,7 @@ interface CardModalProps {
   onAskDecision: (question: string) => Promise<boolean>;
   onAnswerDecision: (answer: string, resumeToReady: boolean) => Promise<boolean>;
   onApproveCard: () => void;
+  onResolveApproach: (action: 'approve' | 'skip', answers?: string) => Promise<boolean>;
   onRequestRevision: (feedback: string) => Promise<boolean>;
   onCompleteCard: (outcome: 'done' | 'failed', summary?: string) => void;
   onSaveMemory: (memory: TaskMemory, expectedUpdatedAt: string) => Promise<TaskMemory | null>;
@@ -86,6 +87,7 @@ export function CardModal({
   onAskDecision,
   onAnswerDecision,
   onApproveCard,
+  onResolveApproach,
   onRequestRevision,
   onCompleteCard,
   onSaveMemory,
@@ -339,6 +341,7 @@ export function CardModal({
             onAskDecision={onAskDecision}
             onAnswerDecision={onAnswerDecision}
             onApproveCard={onApproveCard}
+            onResolveApproach={onResolveApproach}
             onRequestRevision={onRequestRevision}
             onCompleteCard={onCompleteCard}
             onCopyNotice={onCopyNotice}

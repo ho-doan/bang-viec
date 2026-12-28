@@ -183,6 +183,28 @@ function buildPrompt(task, memories, checkout, readOnly, research = '', toolchai
     parts.push(promptData('Bộ nhớ tham khảo', memLines.join('\n\n')));
   }
 
+  if (task.preparingApproach) {
+    parts.push('Lượt này chỉ soạn approach để người dùng duyệt. Đọc quy ước project, source và các phép kiểm đang có. Không sửa tệp, không commit, không chạy các bước triển khai.');
+    parts.push(promptData('Checkout chỉ đọc', `Nhánh ${checkout.branch} · SHA gốc ${checkout.base}`));
+    parts.push(promptData('Quy trình sẽ thực hiện sau khi duyệt', (task.steps ?? []).map(
+      (step) => `${step.title} (${step.id}) · ${step.doneGate || 'đối chiếu yêu cầu'}`,
+    ).join('\n')));
+    parts.push(...toolchainNotes);
+    parts.push('Viết phạm vi, thiết kế chi tiết theo thứ tự triển khai và cách kiểm chứng từng tiêu chí. Nêu vị trí mã liên quan và các giả định có căn cứ. Với bug, ghi cách tái hiện, giả thuyết nguyên nhân và phép thử hồi quy. Đặt câu hỏi cần người dùng chốt trong questions, để mảng trống khi đã rõ. Nếu thiếu điều kiện kỹ thuật để soạn, dùng outcome failed và ghi lý do đã kiểm tra.');
+    parts.push('Chỉ trả một dòng BANGVIEC_REPORT theo sau bởi JSON có đúng mã thẻ, agent và lượt dưới đây. Giữ steps rỗng.');
+    parts.push(JSON.stringify({ taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', steps: [],
+      approach: { scope: '', design: '', verification: '', questions: [] } })
+      .replace(/[\u0085\u2028\u2029]/g, (character) => `\\u${character.charCodeAt(0).toString(16).padStart(4, '0')}`));
+    return parts.filter(Boolean).join('\n\n');
+  }
+  if (task.approach?.approvedAt) {
+    const plan = task.approach;
+    parts.push('Thực hiện quy trình theo approach đã duyệt và các quyết định đi kèm. Giữ các giới hạn của lượt và ghi điều kiện kỹ thuật nếu có bước bị chặn.');
+    parts.push(promptData('Phạm vi đã duyệt', plan.scope));
+    parts.push(promptData('Thiết kế đã duyệt', plan.design));
+    parts.push(promptData('Cách kiểm chứng đã duyệt', plan.verification));
+    parts.push(promptData('Câu hỏi và quyết định khi duyệt', [...plan.questions, plan.answers].filter(Boolean).join('\n')));
+  }
   parts.push(workflowGuidance(task));
   parts.push(...toolchainNotes);
   parts.push('Dùng công cụ đọc code đã cấu hình cho lượt chạy. Tự tìm dữ kiện trong source, kiểm thử, cấu hình và bằng chứng được giao. Thực hiện các phần độc lập và các lựa chọn có thể đảo ngược trong phạm vi được phép. Khi chỉ thiếu môi trường tích hợp, dùng source và fixture để thực hiện và kiểm thử phần cục bộ, rồi ghi rõ phần xác minh thực tế còn lại. Giữ các điều kiện chất lượng đã cấu hình và báo kết quả thật của từng phép kiểm.');
@@ -426,6 +448,8 @@ async function runCli(task, factory, model, root, matched) {
   let readOnly;
   let toolchain;
   let research = '';
+  const preparing = task.preparingApproach === true;
+  const workflowSteps = task.steps ?? [];
   const evidenceFromCheckout = (actual = checkout && inspectCheckout(checkout, readOnly)) => {
     if (!actual) return {};
     const evidence = {};
@@ -444,24 +468,24 @@ async function runCli(task, factory, model, root, matched) {
   const poll = () => closing || checkShouldStop(task.cardId, task.runId);
   try {
     if (!matched) throw new Error('Máy chủ chưa xác nhận thư mục project. Cần cập nhật máy chủ và worker đồng bộ.');
-    if (!task.workflowId || !Array.isArray(task.steps) || !task.steps.length || task.steps.some((s) => !s?.id) ||
-        new Set(task.steps.map((s) => s.id)).size !== task.steps.length) {
+    if (!preparing && (!task.workflowId || !Array.isArray(workflowSteps) || !workflowSteps.length || workflowSteps.some((s) => !s?.id) ||
+        new Set(workflowSteps.map((s) => s.id)).size !== workflowSteps.length)) {
       throw new Error('Thiếu quy trình hoặc mã bước không hợp lệ. Gắn quy trình trước khi giao việc.');
     }
     if (closing || await poll() !== false) throw new Error('Không xác nhận được quyền tiếp tục lượt này.');
     const minutes = Number(task.guardrails?.timeoutMinutes ?? 30);
     if (!Number.isFinite(minutes) || minutes <= 0 || minutes > 1440) throw new Error('Giới hạn thời gian không hợp lệ.');
     const deadline = Date.now() + Math.round(minutes * 60_000);
-    const preflightIndex = task.steps.findIndex((step) => step.id === preflightStepId);
-    const memoryReviewIndex = task.steps.findIndex((step) => step.id === memoryReviewStepId);
+    const preflightIndex = preparing ? -1 : workflowSteps.findIndex((step) => step.id === preflightStepId);
+    const memoryReviewIndex = preparing ? -1 : workflowSteps.findIndex((step) => step.id === memoryReviewStepId);
     const cliSteps = (steps) => steps.filter((step) => ![preflightStepId, memoryReviewStepId].includes(step.id));
-    if (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== task.steps.length - 1) || !cliSteps(task.steps).length) {
+    if (!preparing && (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== workflowSteps.length - 1) || !cliSteps(workflowSteps).length)) {
       throw new Error('Đặt bước Perplexity ở đầu, Gemini ở cuối và giữ các bước thực hiện cho CLI.');
     }
     const target = resolveCheckoutTarget(root, task);
     const noShell = task.permissions?.autoRunTest === false;
-    readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
-    let checkpoint = await loadCheckpoint(root, task, target);
+    readOnly = preparing || reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
+    let checkpoint = preparing ? null : await loadCheckpoint(root, task, target);
     if (checkpoint) {
       try {
         checkout = prepareCheckout(root, task, undefined, target, checkpoint);
@@ -471,7 +495,7 @@ async function runCli(task, factory, model, root, matched) {
       }
     }
     const resumedSteps = checkpoint?.steps ?? [];
-    const cliTask = { ...task, resumedSteps, steps: cliSteps(task.steps.slice(resumedSteps.length)) };
+    const cliTask = preparing ? task : { ...task, resumedSteps, steps: cliSteps(workflowSteps.slice(resumedSteps.length)) };
     checkout ??= prepareCheckout(root, task, undefined, target);
     handoff = `Bản sao ${checkout.cwd}\nNhánh ${checkout.branch} · Gốc ${checkout.base} · Bắt đầu ${checkout.start}`;
     if (checkout.missingSubmodules.length) {
@@ -497,7 +521,7 @@ async function runCli(task, factory, model, root, matched) {
       research = await reviewBeforeCoding(task, poll, deadline);
     }
     const memories = await fetchRelevantMemories(task);
-    if (!cliTask.steps.length) {
+    if (!preparing && !cliTask.steps.length) {
       const prior = memories.find((memory) => memory.runId === checkpoint.runId);
       const readingReview = await reviewMemory(task, prior ?? {}, poll, deadline);
       return {
@@ -522,7 +546,7 @@ async function runCli(task, factory, model, root, matched) {
       if (await poll() !== false || closing) throw new Error('Không xác nhận được quyền khởi chạy CLI.');
       const timeoutMs = deadline - Date.now();
       if (timeoutMs <= 0) throw new Error('Hết thời gian thực thi trước khi CLI bắt đầu.');
-      const live = agentId === 'kiro'
+      const live = preparing ? null : agentId === 'kiro'
         ? liveSteps(cliTask, ({ stepId }) => {
             const index = task.steps.findIndex((step) => step.id === stepId);
             return progress(task, `Đang làm bước ${index + 1} · ${task.steps[index].title}`, stepId);
@@ -536,7 +560,7 @@ async function runCli(task, factory, model, root, matched) {
         logWorker('warn', 'cli.trace_failed', { ...identity(task), cliEvent, status: error.status });
       });
       const cli = await runProcess({
-        onOutput: live.push,
+        onOutput: live?.push,
         onSpawn: (processId) => {
           pid = processId;
           processStart = lifecycle('started', {}, `Tiến trình CLI đã khởi chạy. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`);
@@ -546,11 +570,11 @@ async function runCli(task, factory, model, root, matched) {
       });
       await processStart;
       if (pid) await lifecycle('exited', { exitCode: cli.exitCode }, `Tiến trình CLI đã thoát với mã ${cli.exitCode}.`);
-      await live.finish();
+      await live?.finish();
       if (cli.exitCode) return { error: failure(cli.summary, cli.exitCode) };
       const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
       if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
-      return { report, steps: live.remaining(report) };
+      return { report, steps: live?.remaining(report) ?? [] };
     };
 
     await progress(task, `Đã kiểm tra ${readOnly ? 'quyền chỉ đọc' : 'bản sao riêng'}. ${handoff}`);
@@ -564,6 +588,10 @@ async function runCli(task, factory, model, root, matched) {
     let attempt = await execute(cliTask);
     if (attempt.error) return attempt.error;
     const initial = attempt.report;
+    if (preparing) {
+      inspectCheckout(checkout, true);
+      return { summary: initial.summary, exitCode: initial.outcome === 'done' ? 0 : 1, approach: initial.approach };
+    }
     const alreadyPermitted = initial.outcome === 'needs_decision' && alreadyAllowed.has(initial.decisionAction);
     const unclassified = initial.outcome === 'needs_decision' && !initial.decisionAction;
     const remaining = cliTask.steps.slice(initial.steps.length);
@@ -679,6 +707,7 @@ async function loop() {
           runId: task.runId,
           branch: task.taskBranch || task.branch,
           model,
+          phase: task.preparingApproach ? 'approach' : 'execution',
         });
         const { verifiedSteps = [], ...result } = await runCli(task, factory, model, root, projectMatched === true);
         const doneTraceId = createTraceId();
@@ -699,7 +728,7 @@ async function loop() {
               throw new Error('Server chưa xác nhận đúng lượt chạy.');
             }
             const receipt = completion.task.status === 'needs_decision' ? completion.pendingMemory : completion.memory;
-            if (['review', 'failed', 'needs_decision'].includes(completion.task.status) &&
+            if (!task.preparingApproach && ['review', 'failed', 'needs_decision'].includes(completion.task.status) &&
                 (receipt?.taskId !== (task.taskId || task.cardId) || receipt?.runId !== task.runId)) {
               // A repeated completion may return the original task without replaying its write.
               const query = new URLSearchParams({ taskId: task.taskId || task.cardId, runId: task.runId });

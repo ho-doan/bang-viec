@@ -69,6 +69,13 @@ pub(crate) struct CompleteTask<'a> {
     pub(crate) evidence: Option<&'a Value>,
 }
 
+#[derive(Default)]
+pub(crate) struct ClaimPolicy {
+    pub(crate) requested_only: bool,
+    pub(crate) read_only: bool,
+    pub(crate) prepare_approach: bool,
+}
+
 pub(crate) struct StepUpdate<'a> {
     pub(crate) card_id: &'a str,
     pub(crate) agent_id: &'a str,
@@ -204,8 +211,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
         request_id: Option<&str>,
-        requested_only: bool,
-        read_only: bool,
+        policy: ClaimPolicy,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(active) = self
@@ -230,8 +236,7 @@ impl Queue {
         {
             return None;
         }
-        let claimed =
-            self.claim_matching(&agent_id, labels, complexities, requested_only, read_only)?;
+        let claimed = self.claim_matching(&agent_id, labels, complexities, policy)?;
         if let Some(id) = request_id {
             self.recent_claims.push_front((agent_id, id.to_owned()));
             self.recent_claims.truncate(RECENT_CLAIMS);
@@ -247,7 +252,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
     ) -> Option<QueueTask> {
-        self.claim_matching(agent_id, labels, complexities, false, false)
+        self.claim_matching(agent_id, labels, complexities, ClaimPolicy::default())
     }
 
     fn claim_matching(
@@ -255,8 +260,7 @@ impl Queue {
         agent_id: &str,
         labels: &[String],
         complexities: &[String],
-        requested_only: bool,
-        read_only: bool,
+        policy: ClaimPolicy,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(task) = self
@@ -286,10 +290,10 @@ impl Queue {
             .filter(|task| {
                 task.status == TaskStatus::Ready
                     && !task.recovery_pending
-                    && (!read_only || Self::read_only_task(task))
+                    && (!policy.read_only || Self::read_only_task(task))
                     && match task.requested_agent_id.as_deref() {
                         Some(requested) => requested == agent_id,
-                        None => !requested_only,
+                        None => !policy.requested_only,
                     }
             })
             .min_by_key(|task| {
@@ -323,6 +327,16 @@ impl Queue {
             step.insert("status".into(), "pending".into());
         }
         task.status = TaskStatus::Running;
+        task.preparing_approach = policy.prepare_approach
+            && !task.skip_approach
+            && !task
+                .approach
+                .as_ref()
+                .is_some_and(|plan| plan.approved_at.is_some());
+        if task.preparing_approach {
+            task.approach = None;
+            task.resume_checkpoint = None;
+        }
         task.current_step_id = None;
         task.recovery_pending = false;
         task.claim_request_id = None;
@@ -335,8 +349,13 @@ impl Queue {
         task.summary = None;
         task.evidence = None;
         task.branch = task.details.task_branch.clone();
+        let phase = if task.preparing_approach {
+            "soạn approach"
+        } else {
+            "thực hiện quy trình"
+        };
         task.last_log = Some(format!(
-            "Agent {agent_id} đã nhận việc ({run_id}) và bắt đầu xử lý."
+            "Agent {agent_id} đã nhận việc ({run_id}) để {phase}."
         ));
         let task = task.clone();
         self.agent_status
@@ -358,7 +377,7 @@ impl Queue {
                     .or_else(|| task.branch.clone()),
             },
         ));
-        info!(event = "task.claimed", taskId = %task.task_id, agentId = %agent_id, runId = %run_id);
+        info!(event = "task.claimed", taskId = %task.task_id, agentId = %agent_id, runId = %run_id, phase);
         Some(task)
     }
 
@@ -575,6 +594,60 @@ impl Queue {
         task
     }
 
+    pub(crate) fn resolve_approach(
+        &mut self,
+        card_id: &str,
+        run_id: Option<&str>,
+        skip: bool,
+        answers: Option<&str>,
+    ) -> Option<QueueTask> {
+        let task = self.tasks.get_mut(card_id)?;
+        if task.run_id.as_deref() != run_id {
+            return None;
+        }
+        if skip
+            && (task.status == TaskStatus::Ready
+                || task.preparing_approach
+                    && matches!(
+                        task.status,
+                        TaskStatus::Review | TaskStatus::Stopped | TaskStatus::Failed
+                    ))
+        {
+            task.skip_approach = true;
+            task.approach = None;
+        } else if !skip && task.preparing_approach && task.status == TaskStatus::Review {
+            let plan = task
+                .approach
+                .as_mut()
+                .filter(|plan| Some(plan.run_id.as_str()) == run_id)?;
+            if !plan.draft.questions.is_empty() && answers.and_then(nonempty).is_none() {
+                return None;
+            }
+            plan.approved_at = Some(now());
+            plan.answers = answers
+                .and_then(nonempty)
+                .map(|answer| truncate(answer, 8000));
+        } else {
+            return None;
+        }
+        task.status = TaskStatus::Ready;
+        task.assigned_agent_id = None;
+        task.resume_checkpoint = None;
+        task.stop_requested = Some(false);
+        task.pending_client_ack = Some(true);
+        task.last_log = Some(
+            if skip {
+                "Đã bỏ qua bước soạn approach."
+            } else {
+                "Đã duyệt approach. Chờ worker thực hiện quy trình."
+            }
+            .into(),
+        );
+        self.revision += 1;
+        info!(event = "task.approach_resolved", taskId = %task.task_id, runId = ?task.run_id, skip);
+        Some(task.clone())
+    }
+
     pub(crate) fn stop_requested(&self, card_id: &str, run_id: Option<&str>) -> bool {
         let task = self.tasks.get(&truncate(card_id, 120));
         if let Some(run_id) = run_id {
@@ -598,7 +671,10 @@ impl Queue {
         let agent_id = truncate(agent_id.trim(), 64);
         let question = truncate(question.trim(), 1200);
         let task = self.tasks.get_mut(&card_id)?;
-        if run_id.and_then(nonempty).is_none() || !active_run_matches(task, &agent_id, run_id) {
+        if task.preparing_approach
+            || run_id.and_then(nonempty).is_none()
+            || !active_run_matches(task, &agent_id, run_id)
+        {
             return None;
         }
         task.recovery_pending = false;
@@ -668,7 +744,7 @@ impl Queue {
     fn prepare_step(task: &mut QueueTask, input: StepUpdate<'_>) -> Option<(QueueEvent, usize)> {
         let card_id = truncate(input.card_id.trim(), 120);
         let agent_id = truncate(input.agent_id.trim(), 64);
-        if !active_run_matches(task, &agent_id, input.run_id) {
+        if task.preparing_approach || !active_run_matches(task, &agent_id, input.run_id) {
             return None;
         }
 

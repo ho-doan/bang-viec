@@ -6,11 +6,11 @@ use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use serde_json::json;
 
-use bangviec_app_server_protocol::protocol::queue::QueueTask;
 use bangviec_app_server_protocol::protocol::queue::StepStatus;
 use bangviec_app_server_protocol::protocol::queue::TargetRole;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
 use bangviec_app_server_protocol::protocol::queue::WorkflowReviewBlocker;
+use bangviec_app_server_protocol::protocol::queue::{ApproachDraft, QueueTask, TaskApproach};
 
 use super::ApiError;
 use super::ApiResult;
@@ -22,9 +22,9 @@ use super::memory::memory_store_error;
 use super::memory::memory_write_failed;
 use super::memory::step_memory;
 use super::memory::validate_evidence;
-use crate::queue::CompleteTask;
 use crate::queue::Queue;
 use crate::queue::StepUpdate;
+use crate::queue::{ClaimPolicy, CompleteTask};
 use crate::transport::AppState;
 use crate::wire::js_string;
 use crate::wire::nonempty;
@@ -293,8 +293,11 @@ pub(crate) async fn claim(
                 &labels,
                 &complexities,
                 text(&body["requestId"]),
-                requested_only,
-                matched && !crate::agent_settings::can_edit_checkout(agent_id),
+                ClaimPolicy {
+                    requested_only,
+                    read_only: matched && !crate::agent_settings::can_edit_checkout(agent_id),
+                    prepare_approach: matched,
+                },
             )
         } else {
             queue.claim(agent_id, &labels, &complexities)
@@ -411,12 +414,46 @@ pub(crate) async fn complete(
             || exit_code.as_ref().is_some_and(|n| n.as_i64() != Some(0));
         validate_evidence(&body["evidence"])?;
         let context = memory_context(&body["memory"])?;
-        if !failed
-            && let Some(task) = queue.task(card_id).filter(|task| {
-                task.assigned_agent_id.as_deref() == Some(agent_id)
-                    && task.run_id.as_deref() == body["runId"].as_str()
-            })
+        let active = queue.task(card_id).filter(|task| {
+            task.assigned_agent_id.as_deref() == Some(agent_id)
+                && task.run_id.as_deref() == body["runId"].as_str()
+        });
+        let preparing = active.is_some_and(|task| task.preparing_approach);
+        let approach = if active
+            .is_some_and(|task| task.preparing_approach && task.status == TaskStatus::Running)
+            && !failed
+            && body["runId"].is_string()
         {
+            let mut draft: ApproachDraft = serde_json::from_value(body["approach"].clone())
+                .map_err(|_| ApiError::bad_request("Báo cáo thiếu approach hợp lệ."))?;
+            for value in [&mut draft.scope, &mut draft.design, &mut draft.verification] {
+                *value = value.trim().to_owned();
+                if value.is_empty() || value.chars().count() > 6000 {
+                    return Err(ApiError::bad_request(
+                        "Approach cần đủ phạm vi, thiết kế và cách kiểm chứng.",
+                    ));
+                }
+            }
+            if draft.questions.len() > 12
+                || draft
+                    .questions
+                    .iter()
+                    .any(|question| question.trim().is_empty() || question.chars().count() > 1000)
+            {
+                return Err(ApiError::bad_request(
+                    "Danh sách câu hỏi trong approach không hợp lệ.",
+                ));
+            }
+            Some(TaskApproach {
+                run_id: body["runId"].as_str().unwrap_or_default().to_owned(),
+                draft,
+                approved_at: None,
+                answers: None,
+            })
+        } else {
+            None
+        };
+        if !failed && let Some(task) = active.filter(|task| !task.preparing_approach) {
             let blockers = Queue::review_blockers(task);
             if !blockers.is_empty() {
                 return Ok(CompletionReply::Blocked {
@@ -435,9 +472,13 @@ pub(crate) async fn complete(
                     summary: body["summary"].as_str(),
                     branch: body["branch"].as_str(),
                     exit_code,
-                    evidence: container(&body["evidence"]),
+                    evidence: (!preparing).then(|| container(&body["evidence"])).flatten(),
                 },
                 |task| {
+                    if task.preparing_approach {
+                        task.approach = approach;
+                        return Ok(None);
+                    }
                     let mut snapshot = completion_memory(task, context);
                     if task.status == TaskStatus::NeedsDecision {
                         snapshot.fallback_summary = Some(decision_summary(task, None));
@@ -526,6 +567,7 @@ pub(crate) async fn complete(
         card_id = task["cardId"].as_str().unwrap_or_default(),
         agent_id = task["assignedAgentId"].as_str().unwrap_or_default(),
         status = task["status"].as_str().unwrap_or_default(),
+        preparing_approach = task["preparingApproach"] == true,
         commit = task["evidence"]["commit"].as_str().unwrap_or_default(),
         %commit_blocker,
         expected_steps = steps.len(),
@@ -533,6 +575,49 @@ pub(crate) async fn complete(
         resolved_steps = resolved
     );
     Ok(result.into_response())
+}
+
+pub(crate) async fn approach(
+    State(state): State<AppState>,
+    BridgeJson(body): BridgeJson,
+) -> ApiResult {
+    let task = update_queue(state.clone(), move |state, queue| {
+        let card_id = text(&body["cardId"]).ok_or_else(|| ApiError::bad_request("Thiếu cardId"))?;
+        let skip = match body["action"].as_str() {
+            Some("approve") => false,
+            Some("skip") => true,
+            _ => return Err(ApiError::bad_request("Chọn duyệt hoặc bỏ qua approach.")),
+        };
+        let workspace = state
+            .workspace()
+            .read()
+            .map_err(super::workspace::storage_error)?
+            .workspace;
+        queue
+            .resolve_approach(card_id, text(&body["runId"]), skip, text(&body["answers"]))
+            .ok_or_else(|| {
+                ApiError::conflict("Approach đã đổi lượt, hoặc còn câu hỏi chưa trả lời.")
+            })?;
+        if let Some(workspace) = workspace.as_ref() {
+            queue.refresh_approach_card(workspace, card_id);
+        }
+        Ok(queue.task(card_id).cloned())
+    })
+    .await?;
+    let changed = tokio::task::spawn_blocking(move || {
+        let queue = state.queue();
+        state.workspace().reconcile_run_state(queue.read().ok())?;
+        state
+            .realtime()
+            .publish(bangviec_app_server_protocol::protocol::realtime::Resource::Workspace);
+        Ok::<_, std::io::Error>(())
+    })
+    .await
+    .map_err(super::workspace::storage_error)?;
+    if let Err(error) = changed {
+        tracing::warn!(event = "task.approach_workspace_sync_failed", %error);
+    }
+    Ok(Json(json!({ "task": task })))
 }
 
 pub(crate) async fn stop_poll(

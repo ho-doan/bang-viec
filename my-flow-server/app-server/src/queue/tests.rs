@@ -173,13 +173,24 @@ fn managed_claim_respects_declared_checkout_capability() {
             &["preferred".into()],
             &[],
             None,
-            false,
-            !can_edit("kiro"),
+            ClaimPolicy {
+                read_only: !can_edit("kiro"),
+                ..Default::default()
+            },
         )
         .unwrap();
     assert_eq!(review.card_id, "review");
     let edit = queue
-        .claim_new("codex", &[], &[], None, false, !can_edit("codex"))
+        .claim_new(
+            "codex",
+            &[],
+            &[],
+            None,
+            ClaimPolicy {
+                read_only: !can_edit("codex"),
+                ..Default::default()
+            },
+        )
         .unwrap();
     assert_eq!(edit.card_id, "edit");
 }

@@ -25,7 +25,7 @@ import {
   loadTheme,
   validateImportedWorkspace,
 } from '@/lib/storage';
-import { store } from '@/store';
+import { pendingWorkspaceWrites, store } from '@/store';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { retryAgentSettings } from '@/store/agentSettingsSync';
 import { fetchProjectMemories } from '@/store/memorySlice';
@@ -431,6 +431,7 @@ function KanbanWorkspaceInner() {
           priority: c.priority,
           complexity: c.complexity ?? 'medium',
           workflowId: c.workflowId ?? null,
+          skipApproach: c.skipApproach,
           guardrails: c.guardrails,
           permissions: c.permissions,
           decisionAnswer: c.decisionAnswer ?? null,
@@ -685,7 +686,7 @@ function KanbanWorkspaceInner() {
                   })
                 );
                 if (validAgentId) {
-                  dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: true }));
+                  dispatch(releaseAgentAndRequeue({ agentId: validAgentId, completed: !task?.preparingApproach }));
                 }
                 pushCardNotification(card, 'review', ev.summary || 'Đã nộp bằng chứng, chờ duyệt.');
                 appliedIds.push(ev.id);
@@ -858,6 +859,11 @@ function KanbanWorkspaceInner() {
     const destCol = board?.columns.find((c) => c.id === toColumnId);
     const prevCard = board?.cards[cardId];
     if (!board || !destCol || !prevCard) return;
+    const liveTask = store.getState().agents.bridgeTasks?.find((task) => task.cardId === cardId);
+    if (fromColumnId !== toColumnId && liveTask?.preparingApproach && ['running', 'review'].includes(liveTask.status)) {
+      showToast('Mở thẻ để xử lý lượt soạn approach.');
+      return;
+    }
     if (destCol.role === 'ready' && !checkReadyCheckout(prevCard)) return;
 
     const prevAgentId =
@@ -1372,11 +1378,43 @@ function KanbanWorkspaceInner() {
     return memory;
   };
 
+  const handleResolveApproach = async (cardId: string, action: 'approve' | 'skip', answers?: string) => {
+    try {
+      await pendingWorkspaceWrites();
+      const { agents, workspaceSync } = store.getState();
+      if (workspaceSync.dirty || workspaceSync.status === 'conflict') {
+        throw new Error('Hãy đồng bộ các thay đổi của thẻ trước khi xử lý approach.');
+      }
+      const task = agents.bridgeTasks?.find((task) => task.cardId === cardId);
+      const card = getCurrentBoard()?.cards[cardId];
+      if (!task || !card || !checkReadyCheckout(card)) return false;
+      const response = await fetch('/api/queue/approach', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ cardId, runId: task.runId ?? null, action, answers }),
+      });
+      const result = await response.json();
+      if (!response.ok) throw new Error(result.error || `Approach lỗi HTTP ${response.status}.`);
+      await dispatch(refreshWorkspace());
+      await syncWithBridge(false);
+      showToast(action === 'skip' ? 'Đã bỏ qua approach. Worker sẽ nhận việc.' : result.task?.approach?.approvedAt
+        ? 'Đã duyệt approach. Worker sẽ nhận việc.' : 'Phạm vi đã thay đổi. Worker sẽ soạn lại approach.');
+      return true;
+    } catch (error) {
+      showToast(error instanceof Error ? error.message : 'Chưa cập nhật được approach.');
+      return false;
+    }
+  };
+
   const handleApproveCard = async (cardId: string) => {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     const doneCol = board?.columns.find((c) => c.role === 'done');
     if (!board || !card) return;
+    if (store.getState().agents.bridgeTasks?.some((task) => task.cardId === cardId && task.preparingApproach)) {
+      dispatch(setActiveCardId(cardId));
+      return;
+    }
     const memory = await persistMemoryToServer(card, 'approve');
     if (!memory) return;
     if (card.currentRunId && shouldMergeOnApproval(card, memory.evidence?.commit)) {
@@ -1804,6 +1842,7 @@ function KanbanWorkspaceInner() {
             handleAnswerDecision(activeCard.id, answer, resume)
           }
           onApproveCard={() => handleApproveCard(activeCard.id)}
+          onResolveApproach={(action, answers) => handleResolveApproach(activeCard.id, action, answers)}
           onRequestRevision={(feedback) => handleRequestRevision(activeCard.id, feedback)}
           onCompleteCard={(outcome, summary) => {
             const assigned =
