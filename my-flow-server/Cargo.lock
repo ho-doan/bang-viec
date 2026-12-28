@@ -109,13 +109,14 @@ dependencies = [
 
 [[package]]
 name = "bangviec-app-server"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "bangviec-app-server-protocol",
  "chrono",
  "dotenvy",
  "indexmap",
+ "jsonc-parser",
  "serde",
  "serde_json",
  "tempfile",
@@ -130,7 +131,7 @@ dependencies = [
 
 [[package]]
 name = "bangviec-app-server-protocol"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "serde",
  "serde_json",
@@ -138,7 +139,7 @@ dependencies = [
 
 [[package]]
 name = "bangviec-mcp"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "axum",
  "bangviec-app-server",
@@ -884,6 +885,15 @@ dependencies = [
  "futures-util",
  "tokio",
  "wasm-bindgen",
+]
+
+[[package]]
+name = "jsonc-parser"
+version = "0.34.2"
+source = "registry+https://github.com/rust-lang/crates.io-index"
+checksum = "37d02357f104f0cb7ef2b2d8c18b814af0350311618e8741ffb201d834fcc3f7"
+dependencies = [
+ "serde",
 ]
 
 [[package]]

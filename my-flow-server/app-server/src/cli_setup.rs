@@ -76,8 +76,23 @@ pub(crate) fn install(agent: &str, port: u16) -> io::Result<()> {
 
 fn register_json(path: &Path, executable: &Path, url: &str) -> io::Result<()> {
     let _lock = crate::project_document::lock(path)?;
-    let mut config = match fs::read(path) {
-        Ok(bytes) => serde_json::from_slice::<Value>(&bytes)?,
+    let mut config: Value = match fs::read_to_string(path) {
+        Ok(text) => jsonc_parser::parse_to_serde_value(
+            &text,
+            &jsonc_parser::ParseOptions {
+                allow_comments: false,
+                allow_loose_object_property_names: false,
+                allow_missing_commas: false,
+                allow_single_quoted_strings: false,
+                allow_hexadecimal_numbers: false,
+                allow_unary_plus_numbers: false,
+                allow_bare_decimal_point_numbers: false,
+                allow_non_finite_numbers: false,
+                allow_extended_string_escapes: false,
+                allow_trailing_commas: true,
+            },
+        )
+        .map_err(|error| io::Error::new(io::ErrorKind::InvalidData, error))?,
         Err(error) if error.kind() == io::ErrorKind::NotFound => json!({}),
         Err(error) => return Err(error),
     };
@@ -105,7 +120,7 @@ mod tests {
         let config = dir.path().join("mcp.json");
         fs::write(
             &config,
-            r#"{"mcpServers":{"existing":{"command":"example"}},"custom":true}"#,
+            r#"{"mcpServers":{"existing":{"command":"example","args":["a,}",],},},"custom":true,}"#,
         )
         .unwrap();
         for _ in 0..2 {
@@ -117,6 +132,7 @@ mod tests {
             "http://127.0.0.1:48173"
         );
         assert_eq!(data["mcpServers"]["existing"]["command"], "example");
+        assert_eq!(data["mcpServers"]["existing"]["args"], json!(["a,}"]));
         assert_eq!(data["custom"], true);
     }
 }
