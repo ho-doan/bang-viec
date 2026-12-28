@@ -72,7 +72,13 @@ export function parseReport(output, task) {
       (outcome === 'done' && (!template.length || report.steps.length !== template.length))) {
     throw new Error('Báo cáo chưa đủ các bước trong quy trình.');
   }
-  const steps = report.steps.map((step, index) => checkedStep(step, index, template[index], outcome, report.steps.length));
+  // The step that needs a decision remains open, even if the CLI calls it failed.
+  const lastStep = report.steps.at(-1);
+  const waitingAtLastStep = outcome === 'needs_decision' && lastStep?.status === 'failed';
+  const checkedSteps = report.steps.map((step, index) =>
+    checkedStep(step, index, template[index], waitingAtLastStep ? 'failed' : outcome, report.steps.length)
+  );
+  const steps = waitingAtLastStep ? checkedSteps.slice(0, -1) : checkedSteps;
   return {
     outcome, summary: report.summary.trim().slice(0, 1300), steps, memory: memoryFields(report.memory),
     question: outcome === 'needs_decision' ? report.question.trim().slice(0, 1200) : undefined,

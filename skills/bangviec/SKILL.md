@@ -23,7 +23,7 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 ## Nạp task có đủ ngữ cảnh
 
 1. Xác định phạm vi nạp và bảng đích. Với Jira, dùng skill hoặc connector của project để tìm theo mã hay bộ lọc được yêu cầu. Đọc chi tiết từng ticket trước khi tạo thẻ. Khi ticket thiếu mô tả, phạm vi hoặc tiêu chí, đọc ticket cha và các bình luận, đặc tả hoặc PR liên quan trực tiếp. Ghi rõ thông tin lấy từ ticket cha và chỉ dùng phần áp dụng cho thẻ đang nạp.
-2. Giữ mã ticket, tiêu đề, link nguồn và mức ưu tiên theo dữ liệu đọc được. Ghi trạng thái và người phụ trách ở nguồn trong mô tả nếu có. Chỉ điền hạn, repo và nhánh khi đã xác minh. Chọn mẫu quy trình theo việc thực tế, chẳng hạn spike cần kiểm chứng giả thuyết hoặc PR review cần xác định mốc so sánh.
+2. Giữ mã ticket, tiêu đề, link nguồn và mức ưu tiên theo dữ liệu đọc được. Ghi trạng thái và người phụ trách ở nguồn trong mô tả nếu có. Với việc cần checkout, xác định repo và nhánh gốc từ ticket, đặc tả hoặc PR rồi lưu vào trường `repoUrl` và `baseBranch`. Nếu chưa xác minh được hoặc đường nạp chưa lưu hai trường này, giữ thẻ ở Backlog và ghi điều còn thiếu. Chọn mẫu quy trình theo việc thực tế, chẳng hạn spike cần kiểm chứng giả thuyết hoặc PR review cần xác định mốc so sánh.
 3. Viết mô tả để người thực hiện biết bắt đầu từ đâu. Dùng các mục sau cho thẻ có nguồn bên ngoài:
 
    - **Phạm vi và bối cảnh** — nêu mục tiêu, hành vi hiện tại và mong muốn, phần việc cụ thể, điều kiện hoặc phụ thuộc đã biết. Với lỗi, giữ điều kiện và bước tái hiện từ nguồn.
@@ -33,6 +33,10 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 
 4. Đối chiếu mã ticket với workspace để tránh tạo trùng. Nếu người dùng yêu cầu bổ sung thẻ đã có, sửa chính thẻ đó, giữ nội dung người dùng đã ghi và cập nhật phần tóm tắt hiện có. Mặc định nạp vào Backlog. Chỉ đưa sang Ready khi được yêu cầu giao việc vì worker có thể tự nhận. Nếu ghi qua workspace API, dùng `projectId` và `revision` mới nhất. Nếu nhận `409` hoặc mất phản hồi, đọc lại trước khi thử lại.
 5. Đọc lại bảng sau khi nạp. Đối chiếu số thẻ, mã ticket, cột, mô tả và mẫu quy trình đã gắn với dữ liệu gửi. Báo số thẻ thêm, cập nhật hoặc bỏ qua vì đã có, cùng các thẻ còn thiếu nguồn để hoàn thiện.
+
+## Kiểm tra trước khi đưa sang Ready
+
+Với thẻ cần checkout, đọc lại `repoUrl` và `baseBranch` trên chính thẻ. Đối chiếu `repoUrl` với `origin` hoặc đường dẫn Git thực tế của worker. Kiểm tra `baseBranch` tồn tại dưới `refs/heads/` ở checkout đó và đối chiếu SHA với mốc yêu cầu. Bảng hoặc ticket có tên đúng vẫn có thể nằm trong workspace của repo khác. Nếu không khớp, giữ thẻ ở Backlog và dùng workspace phục vụ checkout đúng khi giao việc. Kiểm tra lại cả repo và nhánh trước khi đưa một lượt lỗi về Ready.
 
 ## Bắt đầu và tiếp tục công việc
 
@@ -46,6 +50,7 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 - Điều phối viên đọc lại `get_queue` khi nhận việc, sau các bước quan trọng, định kỳ trong lúc chờ và trước khi bàn giao. So sánh thẻ, agent, mã lượt, nhánh, tiêu chí, thứ tự, `doneGate` và bằng chứng. Dòng log gần nhất chỉ cho thấy điều agent đã báo. Đối chiếu trực tiếp với diff hoặc phép thử. Nếu có lệch, kiểm tra lại bản mới nhất rồi ghi nhận xét và hành động xử lý.
 - Worker gửi `report_progress` và `update_task_step` với đúng ba ID của lượt hiện tại. Lấy `stepId` từ thẻ. Gửi `running` lúc bắt đầu, `done` kèm bằng chứng khi đã kiểm, `failed` khi gặp lỗi. Dùng `skipped` kèm lý do nếu không áp dụng. Không đánh dấu bước hộ agent dựa vào suy đoán. Khi đối chiếu lại sau bàn giao, ghi rõ người đối chiếu, thời điểm và nguồn.
 - Khi cần quyết định, gọi `update_decision` kèm `question` rồi dừng phần phụ thuộc. Kiểm tra `get_stop_request` với cả `cardId` và `runId`. Người điều phối chỉ trả lời hoặc dừng lượt đã xác nhận. Đọc `pendingMemory` khi nhận báo cáo trong lúc chờ. Nếu `stopped: true` và một trong hai cờ `queueSaved`, `memorySaved` là `false`, lệnh dừng đã có hiệu lực. Gửi lại đúng lượt sau khi khôi phục kho để lưu bù. Sau khi trở lại Ready, nhận `runId` mới và kiểm tra lại các mục còn mở.
+- Với agent con trả `BANGVIEC_REPORT`, dùng `outcome: "needs_decision"` và `question` cụ thể khi gặp sai checkout hoặc thiếu quyết định. `steps` chỉ chứa các bước `done` có bằng chứng hoặc `skipped` có lý do trước điểm dừng, theo đúng thứ tự. Nếu bị chặn từ đầu, trả `steps: []`. Chỉ dùng trạng thái bước `failed` ở bước cuối của báo cáo có `outcome: "failed"`.
 - Lỗi cần phép thử lặp lại được, giả thuyết có thể bác bỏ, sửa tối thiểu và kết quả cùng phép thử trước/sau. Tính năng cần kiểm từng tiêu chí và trường hợp lỗi. Rà soát mã ở một mốc Git rõ ràng, tách đối chiếu yêu cầu và quy ước có nguồn. Thử nghiệm khả thi dùng môi trường tạm, giới hạn thời gian, ca chính và đối chứng, ghi đạt, bác bỏ hoặc chưa đủ dữ kiện. Không sửa sản phẩm khi chỉ được giao review hoặc thử nghiệm.
 
 ## Ghi Bộ nhớ và bàn giao

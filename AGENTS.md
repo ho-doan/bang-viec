@@ -6,6 +6,8 @@ Bám theo chức năng và hợp đồng hiện tại của web, CLI worker và 
 
 Áp dụng mục **Nạp task có đủ ngữ cảnh** trong skill `bangviec`. Với Jira AstroStage, dùng skill `astrostage-rovo` để đọc ticket, ticket cha và trao đổi liên quan khi cần. Nạp vào bảng AstroStage ở cột Backlog mặc định và gắn mẫu FE Spike hoặc PR Review khi đúng loại việc. Mỗi thẻ cần có bối cảnh, phạm vi, cách kiểm tra đề xuất, link nguồn và phần mô tả Jira đã nhập. Khi làm giàu thẻ đã có, cập nhật theo mã Jira và đọc lại thẻ sau khi lưu.
 
+Bảng AstroStage trong workspace của repo này dùng để theo dõi việc đã nạp. Trước khi giao việc cần checkout, lưu `repoUrl` và `baseBranch` đã xác minh trên thẻ, rồi dùng workspace có worker chạy từ checkout tương ứng. Giữ ở Backlog khi repo, nhánh hoặc workspace chưa khớp.
+
 ## Tra cứu code
 
 Trong repo có `.codegraph/`, dùng `codegraph_explore` hoặc `codegraph explore` trước khi tìm hay đọc source. Khi chưa có index, dùng Serena để tìm symbol và `rg` để tìm văn bản. Khi cần tham chiếu kiến trúc Codex, dùng checkout cục bộ `~/Documents/code/rust/openai-codex`.

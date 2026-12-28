@@ -81,6 +81,20 @@ test('reject missing, out-of-order or mismatched reports, ignore approval and pr
   assert.throws(() => parse({ memory: { deviations: [{ id: 'anything', kind: 'invalid' }] } }));
 });
 
+test('a failed step at the decision point stays open and the question is preserved', () => {
+  const question = 'Which repository and branch should this task use?';
+  const firstStep = { stepId: report.steps[0].stepId, status: 'failed' };
+  const secondStep = { stepId: report.steps[1].stepId, status: 'failed' };
+  const waiting = { outcome: 'needs_decision', question };
+  const blockedAtStart = parse({ ...waiting, steps: [firstStep] });
+  assert.equal(blockedAtStart.outcome, 'needs_decision');
+  assert.equal(blockedAtStart.question, question);
+  assert.deepEqual(blockedAtStart.steps, []);
+  assert.deepEqual(parse({ ...waiting, steps: [report.steps[0], secondStep] }).steps, [parse().steps[0]]);
+  assert.throws(() => parse({ ...waiting, steps: [secondStep] }));
+  assert.throws(() => parse({ ...waiting, steps: [firstStep, report.steps[1]] }));
+});
+
 test('streamed steps must match the current run and the final proof without duplicate writes', async () => {
   const sent = [];
   const feed = liveSteps(task, (step) => sent.push(step));
