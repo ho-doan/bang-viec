@@ -5,7 +5,7 @@ use std::sync::Mutex;
 use axum::Json;
 use axum::extract::State;
 use bangviec_app_server_protocol::protocol::queue::{
-    MergeReviewedRunRequest, MergedRun, TaskStatus,
+    MergeReviewedRunRequest, MergedRun, QueueTask, TaskStatus,
 };
 use serde_json::{Value, json};
 
@@ -97,28 +97,11 @@ fn merge_reviewed_run(
         .map(|evidence| evidence.commit.as_str())
         .filter(|commit| full_hash(commit) && note.evidence.commit == *commit)
         .ok_or_else(|| ApiError::conflict("SHA đã duyệt khác SHA worker bàn giao hoặc chưa đủ."))?;
-    let candidates =
-        checkouts::lookup(state, &request.card_id, &request.run_id).map_err(storage_error)?;
-    let [checkout] = candidates.as_slice() else {
-        return Err(ApiError::conflict(
-            "Không xác định được duy nhất một checkout cho lượt đã duyệt.",
-        ));
-    };
-    if task.branch.as_deref() != Some(checkout.branch.as_str())
-        || task
-            .details
-            .task_branch
-            .as_ref()
-            .is_some_and(|branch| *branch != checkout.branch)
-    {
-        return Err(ApiError::conflict(
-            "Nhánh Git trong checkout khác nhánh đã bàn giao.",
-        ));
-    }
+    let checkout = completed_checkout(state, &task, &request.run_id)?;
     let name = &task.details.base_branch;
     let merge_commit = merge_commit(
         root,
-        checkout,
+        &checkout,
         name,
         commit,
         &format!("Merge {}", card.title),
@@ -151,6 +134,92 @@ fn merge_reviewed_run(
     })
 }
 
+fn completed_checkout(
+    state: &AppState,
+    task: &QueueTask,
+    run_id: &str,
+) -> Result<checkouts::RunCheckout, ApiError> {
+    let mut candidates = checkouts::lookup(state, &task.card_id, run_id).map_err(storage_error)?;
+    if candidates.len() != 1 {
+        return Err(ApiError::conflict(
+            "Không xác định được duy nhất một checkout cho lượt đã bàn giao.",
+        ));
+    }
+    let checkout = candidates.remove(0);
+    if task.branch.as_deref() != Some(checkout.branch.as_str())
+        || task
+            .details
+            .task_branch
+            .as_ref()
+            .is_some_and(|branch| *branch != checkout.branch)
+    {
+        return Err(ApiError::conflict(
+            "Nhánh Git trong checkout khác nhánh đã bàn giao.",
+        ));
+    }
+    Ok(checkout)
+}
+
+pub(super) fn publish_pick_branch(
+    state: &AppState,
+    task: &QueueTask,
+    run_id: &str,
+    commit: &str,
+) -> Result<String, ApiError> {
+    let root = state
+        .project_root()
+        .ok_or_else(|| ApiError::conflict("Máy chủ chưa có repo để tạo nhánh pick."))?;
+    let checkout = completed_checkout(state, task, run_id)?;
+    let source_base = verify_checkout(&checkout, commit)?;
+    let base_ref = format!("refs/heads/{}", task.details.base_branch);
+    checked(
+        root,
+        &["merge-base", "--is-ancestor", source_base, &base_ref],
+        "Nhánh gốc trong repo chính không còn chứa mốc checkout của lượt.",
+    )?;
+    fetch_checkout_commit(root, &checkout, commit)?;
+
+    let key = task.details.ticket_key.as_deref().unwrap_or(&task.card_id);
+    let key = pick_ref_component(key, 64);
+    let key = if key.is_empty() { "task" } else { &key };
+    let run = pick_ref_component(run_id, 128);
+    for branch in [format!("pick/{key}"), format!("pick/{key}-{run}")] {
+        let reference = format!("refs/heads/{branch}");
+        // An empty old value requires the ref to be absent. An existing branch
+        // can only be reused when it already points to this exact commit.
+        if git(root, &["update-ref", &reference, commit, ""])
+            .map_err(storage_error)?
+            .status
+            .success()
+        {
+            return Ok(branch);
+        }
+        let current =
+            git(root, &["rev-parse", "--verify", "--quiet", &reference]).map_err(storage_error)?;
+        if current.status.success() && String::from_utf8_lossy(&current.stdout).trim() == commit {
+            return Ok(branch);
+        }
+    }
+    Err(ApiError::conflict(
+        "Không lưu được nhánh pick. Kiểm tra tên nhánh đã có và quyền ghi repo chính.",
+    ))
+}
+
+fn pick_ref_component(value: &str, limit: usize) -> String {
+    value
+        .trim()
+        .chars()
+        .take(limit)
+        .map(|character| {
+            if character.is_ascii_alphanumeric() || matches!(character, '-' | '_') {
+                character
+            } else {
+                '-'
+            }
+        })
+        .collect()
+}
+
 fn full_hash(value: &str) -> bool {
     matches!(value.len(), 40 | 64) && value.bytes().all(|byte| byte.is_ascii_hexdigit())
 }
@@ -173,15 +242,11 @@ fn checked(cwd: &Path, args: &[&str], message: &'static str) -> Result<String, A
     Ok(String::from_utf8_lossy(&result.stdout).trim().to_owned())
 }
 
-fn merge_commit(
-    root: &Path,
-    checkout: &checkouts::RunCheckout,
-    name: &str,
+fn verify_checkout<'a>(
+    checkout: &'a checkouts::RunCheckout,
     commit: &str,
-    message: &str,
-) -> Result<String, ApiError> {
-    const DIRTY: &str = "Mở nhánh đích và lưu các thay đổi trong repo chính trước khi duyệt lại.";
-    const CHECKOUT: &str = "Checkout có thay đổi hoặc SHA Git khác bằng chứng đã duyệt.";
+) -> Result<&'a str, ApiError> {
+    const CHECKOUT: &str = "Checkout có thay đổi hoặc SHA Git khác commit đã bàn giao.";
     const HISTORY: &str = "Lịch sử checkout khác nhánh đích. Cần kiểm tra nhánh gốc của lượt.";
     let path = Path::new(&checkout.path);
     let start = checkout.start_commit.as_str();
@@ -190,7 +255,8 @@ fn merge_commit(
         .as_deref()
         .filter(|hash| full_hash(hash))
         .ok_or_else(|| ApiError::conflict(HISTORY))?;
-    if !full_hash(start)
+    if !full_hash(commit)
+        || !full_hash(start)
         || checked(path, &["rev-parse", "--show-toplevel"], CHECKOUT)? != checkout.path
         || checked(path, &["branch", "--show-current"], CHECKOUT)? != checkout.branch
         || checked(path, &["rev-parse", "HEAD"], CHECKOUT)? != commit
@@ -199,6 +265,46 @@ fn merge_commit(
     {
         return Err(ApiError::conflict(CHECKOUT));
     }
+    checked(path, &["merge-base", source_base, start], HISTORY)?;
+    checked(
+        path,
+        &["merge-base", "--is-ancestor", start, commit],
+        HISTORY,
+    )?;
+    Ok(source_base)
+}
+
+fn fetch_checkout_commit(
+    root: &Path,
+    checkout: &checkouts::RunCheckout,
+    commit: &str,
+) -> Result<(), ApiError> {
+    checked(
+        root,
+        &[
+            "fetch",
+            "--no-tags",
+            "--no-write-fetch-head",
+            "--recurse-submodules=no",
+            "--",
+            &checkout.path,
+            commit,
+        ],
+        "Git không đọc được commit từ checkout của worker.",
+    )?;
+    Ok(())
+}
+
+fn merge_commit(
+    root: &Path,
+    checkout: &checkouts::RunCheckout,
+    name: &str,
+    commit: &str,
+    message: &str,
+) -> Result<String, ApiError> {
+    const DIRTY: &str = "Mở nhánh đích và lưu các thay đổi trong repo chính trước khi duyệt lại.";
+    const HISTORY: &str = "Lịch sử checkout khác nhánh đích. Cần kiểm tra nhánh gốc của lượt.";
+    let source_base = verify_checkout(checkout, commit)?;
     let current_head = || {
         if name.is_empty()
             || checked(root, &["branch", "--show-current"], DIRTY)? != name
@@ -209,29 +315,12 @@ fn merge_commit(
         checked(root, &["rev-parse", "HEAD"], DIRTY)
     };
     let head = current_head()?;
-    checked(path, &["merge-base", source_base, start], HISTORY)?;
-    checked(
-        path,
-        &["merge-base", "--is-ancestor", start, commit],
-        HISTORY,
-    )?;
     checked(
         root,
         &["merge-base", "--is-ancestor", source_base, &head],
         HISTORY,
     )?;
-    checked(
-        root,
-        &[
-            "fetch",
-            "--no-tags",
-            "--no-write-fetch-head",
-            "--",
-            &checkout.path,
-            commit,
-        ],
-        "Git không đọc được commit từ checkout của worker.",
-    )?;
+    fetch_checkout_commit(root, checkout, commit)?;
     if checked(root, &["merge-base", &head, commit], HISTORY)? == commit {
         return Ok(head);
     }

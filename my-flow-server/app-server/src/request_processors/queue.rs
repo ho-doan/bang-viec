@@ -308,7 +308,8 @@ pub(crate) async fn complete(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
 ) -> ApiResult {
-    let result = update_queue(state, move |state, queue| {
+    let requested_run = body["runId"].as_str().map(str::to_owned);
+    let (mut result, task) = update_queue(state.clone(), move |state, queue| {
         let (Some(card_id), Some(agent_id)) = (text(&body["cardId"]), text(&body["agentId"]))
         else {
             return Err(ApiError::bad_request("Thiếu cardId hoặc agentId"));
@@ -357,15 +358,46 @@ pub(crate) async fn complete(
             .map_err(memory_store_error)?
             .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ"))?;
         if task.status == TaskStatus::NeedsDecision {
-            return Ok(Json(
+            return Ok((Json(
                 json!({ "task": task, "memory": null, "pendingMemory": memory, "requeued": false }),
-            ));
+            ), task));
         }
-        Ok(Json(
+        Ok((Json(
             json!({ "task": task, "memory": memory, "requeued": true }),
-        ))
+        ), task))
     })
     .await?;
+    if task.status == TaskStatus::Review
+        && state.project_root().is_some()
+        && let Some(run_id) = requested_run.filter(|id| task.run_id.as_deref() == Some(id.as_str()))
+        && let Some(commit) = task
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.commit.clone())
+        && !commit.is_empty()
+    {
+        let card_id = task.card_id.clone();
+        let pick = tokio::task::spawn_blocking(move || {
+            super::merge::publish_pick_branch(&state, &task, &run_id, &commit)
+        })
+        .await;
+        match pick {
+            Ok(Ok(branch)) => {
+                tracing::info!(target: "bangviec.workflow", event = "workflow.pick.published",
+                    card_id, run_id = result.0["task"]["runId"].as_str().unwrap_or_default(), branch);
+                result.0["pickBranch"] = json!(branch);
+            }
+            error => {
+                let message = match error {
+                    Ok(Err(error)) => error.1,
+                    _ => "Không chạy được thao tác tạo nhánh pick.",
+                };
+                tracing::warn!(target: "bangviec.workflow", event = "workflow.pick.failed",
+                    card_id, run_id = result.0["task"]["runId"].as_str().unwrap_or_default(), message);
+                result.0["pickBranchError"] = json!(message);
+            }
+        }
+    }
     let task = &result.0["task"];
     let id = task["runId"].as_str().unwrap_or_default();
     let steps: &[Value] = task["steps"]

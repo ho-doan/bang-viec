@@ -233,6 +233,11 @@ test('review approval imports only the confirmed worker commit and leaves drafts
   const request = { cardId: reviewed.cardId, runId: reviewed.runId };
   const commit = reviewed.evidence.commit;
   assert.match(commit, /^[a-f0-9]{40}$/);
+  await until(() => {
+    try { return git(f.repo, 'rev-parse', '--verify', 'refs/heads/pick/local') === commit; }
+    catch { return false; }
+  }, 'Missing pick branch in the root repo');
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.sha);
   const updated = await f.api('workspace');
   const board = updated.workspace.boards[0];
   const card = board.cards.local;
@@ -265,6 +270,33 @@ test('review approval imports only the confirmed worker commit and leaves drafts
   assert.equal(completed.columnId, 'done');
   assert.match(completed.activities[0].text, new RegExp(merged.mergeCommit));
   assert.deepEqual(await f.api('queue/merge', request), merged);
+  await stop(worker);
+});
+
+test('an existing pick branch stays intact and retries reuse the branch for the same run', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  const ticketKey = 'AT-2942';
+  const primary = `pick/${ticketKey}`;
+  git(f.repo, 'branch', primary, f.sha);
+  const file = join(f.repo, 'tracked.txt');
+  await writeFile(file, 'local draft\n');
+  await f.add({ title: 'merge', ticketKey, workflowId: 'wf_feature' });
+  const worker = f.worker();
+  await f.finish();
+  const task = await until(async () => {
+    const current = await f.snapshot();
+    if (current.status !== 'review') return;
+    const ref = `refs/heads/${primary}-${current.runId}`;
+    try { if (git(f.repo, 'rev-parse', '--verify', ref) === current.evidence.commit) return current; }
+    catch { return; }
+  }, 'Missing run-specific pick branch for the new commit');
+  const receipt = await f.api('queue/complete', {
+    cardId: task.cardId, agentId: 'codex', runId: task.runId, exitCode: 0,
+  });
+  assert.equal(receipt.pickBranch, `${primary}-${task.runId}`);
+  assert.equal(git(f.repo, 'rev-parse', primary), f.sha);
+  assert.equal(git(f.repo, 'rev-parse', 'HEAD'), f.sha);
+  assert.equal(await readFile(file, 'utf8'), 'local draft\n');
   await stop(worker);
 });
 
