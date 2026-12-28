@@ -22,6 +22,16 @@ for (const [id, binary, expectedFlags, signal] of [
   test(name, { timeout: 12000 }, async () => {
     const { directory, repo, runs, sha } = await repository();
     const argsFile = join(directory, 'arguments.json');
+    const environmentModule = join(directory, 'worker-environment.mjs');
+    await writeFile(environmentModule, `export function prepare({ cwd, setting }) {
+      return {
+        args: [
+          ...setting('mcp_servers.fixture.command', '/bin/true'),
+          ...setting('mcp_servers.fixture.cwd', cwd),
+          ...setting('mcp_servers.fixture.enabled_tools', ['inspect']),
+        ],
+      };
+    }`);
     await writeFile(join(directory, binary), `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
@@ -112,7 +122,7 @@ if (${JSON.stringify(id)} === 'kiro') {
     server.listen(0, '127.0.0.1');
     await once(server, 'listening');
     const worker = spawn(process.execPath, [workerPath, '--agent', id, '--interval', '20', '--url', `http://127.0.0.1:${server.address().port}`], {
-      env: { ...process.env, PATH: directory + delimiter + process.env.PATH, BANGVIEC_RUNS_DIR: runs, BANGVIEC_PROJECT_ROOT: repo, AGENT_BRIDGE_TOKEN: 'local-bridge-secret', TEST_PRIVATE_CREDENTIAL: 'private' },
+      env: { ...process.env, PATH: directory + delimiter + process.env.PATH, BANGVIEC_CODEX_ENV_MODULE: environmentModule, BANGVIEC_RUNS_DIR: runs, BANGVIEC_PROJECT_ROOT: repo, AGENT_BRIDGE_TOKEN: 'local-bridge-secret', TEST_PRIVATE_CREDENTIAL: 'private' },
       stdio: 'ignore',
     });
     const exited = once(worker, 'exit');
@@ -131,7 +141,17 @@ if (${JSON.stringify(id)} === 'kiro') {
       assert(received.cwd.startsWith(runs + '/'));
       assert(progress.some(({ message }) => message.includes(sha)));
       assert(outcome.memory.handoff.includes(received.cwd));
-      assert.deepEqual(args.slice(0, -1), expectedFlags);
+      if (id === 'codex') {
+        assert.deepEqual(args.slice(0, expectedFlags.length - 1), expectedFlags.slice(0, -1));
+        assert.equal(args.at(-2), '--');
+        assert(!args.includes('--add-dir'));
+        const config = args.slice(expectedFlags.length - 1, -2);
+        assert(config.includes('mcp_servers.fixture.command="/bin/true"'));
+        assert(config.includes(`mcp_servers.fixture.cwd=${JSON.stringify(received.cwd)}`));
+        assert(config.includes('mcp_servers.fixture.enabled_tools=["inspect"]'));
+      } else {
+        assert.deepEqual(args.slice(0, -1), expectedFlags);
+      }
       assert(args.at(-1).includes('Kiểm tra adapter CLI'));
       const { taskId, title, runId, agentId } = JSON.parse(args.at(-1).split('\n').at(-1));
       assert.deepEqual({ taskId, title, runId, agentId }, {

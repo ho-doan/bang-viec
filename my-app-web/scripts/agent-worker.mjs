@@ -14,6 +14,7 @@ import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
 import { CheckpointChangedError, CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot, resolveCheckoutTarget, verifiedCheckpoint } from './worker-checkout.mjs';
 import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
+import { prepareCodexToolchain } from './worker-toolchain.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
 const DEFAULT_CODEX_MODEL = 'gpt-6-luna';
@@ -146,7 +147,7 @@ function promptData(label, value) {
   return `## ${label}\n${quoted}`;
 }
 
-function buildPrompt(task, memories, checkout, readOnly, research = '') {
+function buildPrompt(task, memories, checkout, readOnly, research = '', toolchainNotes = []) {
   const header = task.ticketKey ? `[${task.ticketKey}] ${task.title}` : task.title;
   const taskId = task.taskId || task.cardId;
   const parts = [
@@ -181,7 +182,8 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   }
 
   parts.push(workflowGuidance(task));
-  parts.push('Dùng Serena để đọc code khi công cụ có sẵn. Tự tìm dữ kiện trong source, kiểm thử, cấu hình và bằng chứng được giao. Thực hiện các phần độc lập và các lựa chọn có thể đảo ngược trong phạm vi được phép. Khi chỉ thiếu môi trường tích hợp, dùng source và fixture để thực hiện và kiểm thử phần cục bộ, rồi ghi rõ phần xác minh thực tế còn lại. Giữ các điều kiện chất lượng đã cấu hình và báo kết quả thật của từng phép kiểm.');
+  parts.push(...toolchainNotes);
+  parts.push('Dùng công cụ đọc code đã cấu hình cho lượt chạy. Tự tìm dữ kiện trong source, kiểm thử, cấu hình và bằng chứng được giao. Thực hiện các phần độc lập và các lựa chọn có thể đảo ngược trong phạm vi được phép. Khi chỉ thiếu môi trường tích hợp, dùng source và fixture để thực hiện và kiểm thử phần cục bộ, rồi ghi rõ phần xác minh thực tế còn lại. Giữ các điều kiện chất lượng đã cấu hình và báo kết quả thật của từng phép kiểm.');
   parts.push('Chỉ làm trong bản sao Git riêng của lượt. Giữ nguyên nhánh của bản sao và để push, merge vào repo gốc hoặc triển khai cho quy trình duyệt.');
   parts.push(promptData('Checkout đã chuẩn bị', `Nhánh ${checkout.branch} · SHA gốc ${checkout.base} · SHA bắt đầu ${checkout.start}`));
   if (readOnly) parts.push('Chỉ đọc. Không thay đổi tệp, tạo commit hoặc chạy lệnh thay đổi trạng thái.');
@@ -417,6 +419,7 @@ async function runCli(task, factory, model, root, matched) {
   let handoff = 'Chưa chạy CLI. Đối chiếu cấu hình project và hàng đợi.';
   let checkout;
   let readOnly;
+  let toolchain;
   let research = '';
   const evidenceFromCheckout = () => {
     if (!checkout) return {};
@@ -501,9 +504,13 @@ async function runCli(task, factory, model, root, matched) {
         ...evidenceFromCheckout(),
       };
     }
+    if (agentId === 'codex') {
+      await progress(task, 'Đang chuẩn bị công cụ cục bộ của lượt chạy.');
+      toolchain = await prepareCodexToolchain({ cwd: checkout.cwd, env: cliEnv, readOnly, deadline });
+    }
     const execute = async (cliTask) => {
-      const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research);
-      const command = factory(prompt, model, readOnly, noShell);
+      const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research, toolchain?.notes);
+      const command = factory(prompt, model, readOnly, noShell, toolchain?.args);
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
         throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
@@ -530,7 +537,7 @@ async function runCli(task, factory, model, root, matched) {
           pid = processId;
           processStart = lifecycle('started', {}, `Tiến trình CLI đã khởi chạy. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`);
         },
-        ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs, poll,
+        ...command, env: toolchain?.env ?? cliEnv, cwd: checkout.cwd, timeoutMs, poll,
         heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
       });
       await processStart;
@@ -586,6 +593,10 @@ async function runCli(task, factory, model, root, matched) {
   } catch (error) {
     if (error instanceof CheckoutTargetError) return failure(error.question || error.message);
     return failure(error.message || 'Không xác nhận được kết quả CLI.');
+  } finally {
+    await toolchain?.dispose().catch((error) => {
+      logWorker('warn', 'toolchain.cleanup_failed', { ...identity(task), code: error.code });
+    });
   }
 }
 

@@ -12,6 +12,7 @@ export function cliEnvironment(agent) {
   const env = Object.fromEntries([...keys, ...(auth[agent] ?? [])]
     .filter((key) => process.env[key] && process.env[key] !== process.env.AGENT_BRIDGE_TOKEN)
     .map((key) => [key, process.env[key]]));
+  if (agent === 'codex' && isAbsolute(process.env.CODEX_HOME || '')) env.CODEX_HOME = process.env.CODEX_HOME;
   env.PATH = [...new Set([
     ...(process.env.PATH || '').split(delimiter).filter(isAbsolute),
     join(homedir(), '.local', 'bin'), join(homedir(), '.cursor', 'bin'),
@@ -20,9 +21,9 @@ export function cliEnvironment(agent) {
 }
 
 export const commands = {
-  codex: (prompt, model, readOnly, noShell) => ({
+  codex: (prompt, model, readOnly, noShell, toolchainArgs = []) => ({
     cmd: 'codex', stdoutFormat: 'codex-jsonl', args: ['exec', '--json', '--model', model, '--sandbox', readOnly ? 'read-only' : 'workspace-write',
-      '--no-subagents', '--ignore-user-config', ...(noShell ? ['--disable', 'shell_tool'] : []), '--', prompt],
+      '--no-subagents', '--ignore-user-config', ...(noShell ? ['--disable', 'shell_tool'] : []), ...toolchainArgs, '--', prompt],
   }),
   claude: (prompt, _, readOnly, noShell) => ({
     cmd: 'claude', args: ['-p', '--strict-mcp-config', '--setting-sources', 'user',
