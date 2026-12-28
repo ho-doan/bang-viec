@@ -1508,10 +1508,10 @@ function KanbanWorkspaceInner() {
         cardId,
         runId: card.currentRunId ?? null,
         status: 'queued',
-        text: 'Đưa lại hàng đợi Ready để thử chạy lại.',
+        text: 'Đưa lại Ready để worker kiểm tra checkpoint của lượt trước.',
       })
     );
-    showToast('Đã đưa task trở lại hàng đợi Ready.');
+    showToast('Đã đưa vào Ready. Worker sẽ tiếp tục từ checkpoint còn hợp lệ.');
     void syncWithBridge(false);
   };
 

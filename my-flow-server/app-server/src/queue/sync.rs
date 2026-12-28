@@ -3,6 +3,7 @@ use std::collections::HashSet;
 use bangviec_app_server_protocol::protocol::queue::AgentStatus;
 use bangviec_app_server_protocol::protocol::queue::QueueSnapshot;
 use bangviec_app_server_protocol::protocol::queue::QueueTask;
+use bangviec_app_server_protocol::protocol::queue::ResumeCheckpoint;
 use bangviec_app_server_protocol::protocol::queue::TaskDetails;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
 use bangviec_app_server_protocol::protocol::workspace::Workspace;
@@ -11,6 +12,7 @@ use serde_json::Value;
 use serde_json::json;
 use tracing::info;
 
+use super::PROTECTION_MS;
 use super::Queue;
 use super::complexity;
 use super::priority;
@@ -20,6 +22,69 @@ use crate::wire::now;
 use crate::wire::text_or_empty;
 use crate::wire::truncate;
 use crate::wire::truthy;
+
+fn retry_scope(task: &QueueTask) -> Value {
+    let steps: Vec<_> = task
+        .steps
+        .iter()
+        .flatten()
+        .map(|step| {
+            json!([
+                step["id"],
+                step["title"],
+                step["stage"],
+                step["tool"],
+                step["doneGate"]
+            ])
+        })
+        .collect();
+    json!([
+        task.details,
+        task.workflow_id,
+        steps,
+        task.guardrails,
+        task.permissions,
+        task.decision_answer,
+        task.revision_feedback
+    ])
+}
+
+fn checkpoint_for_retry(task: &QueueTask, previous_run: Option<&str>) -> Option<ResumeCheckpoint> {
+    let run_id = task
+        .run_id
+        .as_ref()
+        .filter(|id| Some(id.as_str()) == previous_run)?;
+    let steps = task.steps.as_ref()?;
+    let mut completed = steps
+        .iter()
+        .take_while(|step| {
+            step["runId"].as_str() == Some(run_id.as_str())
+                && match step["status"].as_str() {
+                    Some("done") => {
+                        step["doneGate"].as_str().and_then(nonempty).is_none()
+                            || step["evidence"].as_str().and_then(nonempty).is_some()
+                    }
+                    Some("skipped") => step["note"].as_str().and_then(nonempty).is_some(),
+                    _ => false,
+                }
+        })
+        .cloned()
+        .collect::<Vec<_>>();
+    // If the failure happened during final delivery, re-run the last gate.
+    if completed.len() == steps.len() {
+        completed.pop();
+    }
+    (!completed.is_empty()).then(|| ResumeCheckpoint {
+        run_id: run_id.clone(),
+        steps: completed,
+        commit: task
+            .evidence
+            .as_ref()
+            .map(|evidence| evidence.commit.clone())
+            .filter(|commit| !commit.is_empty()),
+        summary: task.summary.clone(),
+    })
+}
 
 impl Queue {
     pub(crate) fn request_agent(
@@ -226,6 +291,14 @@ impl Queue {
                 if !task.board_id.is_empty() && !board_id.is_empty() && board_id != task.board_id {
                     continue;
                 }
+                let checkpoint = if task.status == TaskStatus::Ready {
+                    task.resume_checkpoint.clone()
+                } else if matches!(task.status, TaskStatus::Failed | TaskStatus::Stopped) {
+                    checkpoint_for_retry(task, item["previousRunId"].as_str())
+                } else {
+                    None
+                };
+                let previous_scope = checkpoint.as_ref().map(|_| retry_scope(task));
                 if task.status == TaskStatus::Ready {
                     if task.recovery_pending
                         && (!task.board_id.is_empty() && board_id.is_empty()
@@ -239,7 +312,9 @@ impl Queue {
                         task.recovery_pending = false;
                         self.revision += 1;
                     }
-                    task.protected_until = None;
+                    if checkpoint.is_none() {
+                        task.protected_until = None;
+                    }
                 } else {
                     // The workspace may still show Ready while a newer run is ending.
                     if (task.claim_request_id.is_some() && item.get("previousRunId").is_none())
@@ -254,6 +329,9 @@ impl Queue {
                     task.stop_requested = Some(false);
                     task.assigned_agent_id = None;
                     task.queued_at = queued_at();
+                    if checkpoint.is_some() {
+                        task.protected_until = Some(Utc::now().timestamp_millis() + PROTECTION_MS);
+                    }
                     self.revision += 1;
                     info!(event = "task.requeued", taskId = %task.task_id, runId = ?task.run_id);
                 }
@@ -301,6 +379,8 @@ impl Queue {
                 if let Some(feedback) = feedback {
                     task.revision_feedback = Some(Some(feedback));
                 }
+                task.resume_checkpoint =
+                    checkpoint.filter(|_| previous_scope.as_ref() == Some(&retry_scope(task)));
             } else {
                 let task = QueueTask {
                     task_id: card_id.clone(),

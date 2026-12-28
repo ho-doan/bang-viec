@@ -1,5 +1,5 @@
 import { spawnSync } from 'node:child_process';
-import { existsSync, mkdirSync, mkdtempSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, writeFileSync } from 'node:fs';
 import { homedir } from 'node:os';
 import { delimiter, dirname, isAbsolute, join, relative, resolve, sep } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -112,6 +112,8 @@ export class CheckoutTargetError extends Error {
   }
 }
 
+export class CheckpointChangedError extends Error {}
+
 export function resolveCheckoutTarget(projectRoot, task) {
   const repo = task.repoUrl;
   if (matchesProject(projectRoot, repo)) return { root: projectRoot, ...checkCheckoutTarget(projectRoot, task) };
@@ -154,15 +156,47 @@ export function checkCheckoutTarget(root, task, preferOrigin = false) {
   return { baseBranch, base };
 }
 
+export function verifiedCheckpoint(projectRoot, task, target, candidates,
+  runsDir = process.env.BANGVIEC_RUNS_DIR || join(homedir(), '.bangviec', 'runs')) {
+  const checkpoint = task.resumeCheckpoint;
+  if (!checkpoint?.steps?.length || !Array.isArray(candidates) || candidates.length !== 1 ||
+      checkpoint.steps.length >= task.steps.length ||
+      checkpoint.steps.some((step, index) => step.id !== task.steps[index].id || !['done', 'skipped'].includes(step.status))) return null;
+
+  try {
+    const { path, runId } = candidates[0];
+    const source = realpathSync(path);
+    const parts = relative(realpathSync(runsDir), source).split(sep);
+    if (path !== source || runId !== checkpoint.runId || parts.length !== 2 ||
+        !parts[0].startsWith('run-') || parts[1] !== 'repo') return null;
+    const receiptPath = join(dirname(source), 'run.json');
+    const info = lstatSync(receiptPath);
+    if (!info.isFile() || info.size > 16384) return null;
+    const receipt = JSON.parse(readFileSync(receiptPath, 'utf8'));
+    if (receipt.cardId !== task.cardId || receipt.runId !== checkpoint.runId ||
+        receipt.projectRoot !== projectRoot || (receipt.checkoutRoot ?? receipt.projectRoot) !== target.root ||
+        receipt.baseBranch !== target.baseBranch || receipt.base !== target.base ||
+        repositoryRoot(source) !== source || git(source, ['remote']) || git(source, ['status', '--porcelain']) ||
+        git(source, ['branch', '--show-current']) !== receipt.branch) return null;
+    const commit = git(source, ['rev-parse', 'HEAD']);
+    if (commit !== (checkpoint.commit || receipt.start) ||
+        git(source, ['merge-base', target.base, commit], true) !== target.base) return null;
+    return { source, commit, steps: checkpoint.steps, runId: checkpoint.runId, missingSubmodules: receipt.missingSubmodules ?? [] };
+  } catch {
+    return null;
+  }
+}
+
 export function prepareCheckout(
   projectRoot, task, runsDir = process.env.BANGVIEC_RUNS_DIR || join(homedir(), '.bangviec', 'runs'),
   target = { root: projectRoot, ...checkCheckoutTarget(projectRoot, task) },
+  resume,
 ) {
   const { root, baseBranch, base } = target;
   const branch = task.taskBranch || 'bangviec/' + task.runId;
   const previous = branchCommit(root, branch);
   const canResume = previous && (root === projectRoot || git(root, ['merge-base', base, previous], true) === base);
-  const start = canResume ? previous : base;
+  const start = resume?.commit ?? (canResume ? previous : base);
   const runs = resolve(runsDir);
   let ancestor = runs;
   while (!existsSync(ancestor)) ancestor = dirname(ancestor);
@@ -174,9 +208,12 @@ export function prepareCheckout(
   const cwd = join(directory, 'repo');
   const checkout = { cwd, base, start, branch };
   // Copy only from the configured checkout. The isolated repositories have no remotes.
-  cloneAtCommit(root, cwd, start);
+  cloneAtCommit(resume?.source ?? root, cwd, start);
   git(cwd, ['checkout', '--no-track', '-B', branch, start, '--']);
   checkout.missingSubmodules = populateSubmodules(root, cwd);
+  if (resume && JSON.stringify(checkout.missingSubmodules) !== JSON.stringify(resume.missingSubmodules)) {
+    throw new CheckpointChangedError('Các submodule hiện có khác lượt đã lưu.');
+  }
   if (git(cwd, ['rev-parse', 'HEAD']) !== start || git(cwd, ['branch', '--show-current']) !== branch ||
       git(cwd, ['remote']) || git(cwd, ['status', '--porcelain'])) {
     throw new Error('Không xác nhận được SHA, nhánh và trạng thái sạch của bản sao.');

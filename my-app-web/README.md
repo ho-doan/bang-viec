@@ -177,6 +177,8 @@ Các mẫu Tính năng, Sửa lỗi và Chuyển kho Bộ nhớ có bước cu�
 
 Log JSON của Axum có `workflow.cli.started`, `workflow.cli.exited`, `workflow.step.accepted` và `workflow.run.completed` cùng `run_id`. `source` trên mục bước phân biệt báo trực tiếp khi CLI chạy, báo cáo cuối, Perplexity, Gemini và cập nhật API. Kết quả lượt đếm số bước theo quy trình, đã báo và đã xử lý. Thông tin này cho biết server đã nhận sự kiện nào khi nào; người duyệt vẫn đối chiếu nội dung bằng chứng với Git và kết quả kiểm thử.
 
+**Thử lại** tạo lượt mới và tiếp tục sau các bước liên tiếp đã có bằng chứng của lượt trước, nếu thẻ, quy trình, repo, SHA gốc và bản sao Git vẫn khớp. Worker dùng lại commit cục bộ của lượt trước khi commit đó đã được ghi nhận. Mỗi bước khôi phục ghi mã lượt nguồn. Khi đầu vào đã thay đổi, bản sao đã mất hoặc có thay đổi chưa commit, worker chạy lại để lấy bằng chứng mới và giữ bản sao cũ để đối chiếu.
+
 Kiểm thử server từ thư mục `my-app-web`:
 
 ```bash

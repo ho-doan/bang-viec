@@ -110,7 +110,7 @@ const info = JSON.parse(prompt.split('\\n').at(-1));
 if (info.title === 'preflight test' && (!prompt.includes('Ghi rõ cách để xác minh từ nguồn') ||
     info.steps.some(step => step.stepId === 'perplexity_preflight'))) process.exit(2);
 const marker = path.join(__dirname, 'launched');
-fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid}) + '\\n');
+fs.appendFileSync(marker, JSON.stringify({cwd: process.cwd(), id: info.runId, pid: process.pid, steps: info.steps.map(step => step.stepId)}) + '\\n');
 const gate = setInterval(() => {
   if (!fs.existsSync(path.join(__dirname, 'finish'))) return;
   clearInterval(gate);
@@ -121,6 +121,24 @@ const gate = setInterval(() => {
     execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'worker change']);
   }
   if (info.title === 'empty') return;
+  if (info.title === 'resume test') {
+    const firstAttempt = !fs.existsSync(path.join(__dirname, 'attempted'));
+    if (firstAttempt) {
+      fs.writeFileSync(path.join(__dirname, 'attempted'), 'first');
+      const { execFileSync } = require('node:child_process');
+      fs.writeFileSync('tracked.txt', 'checkpoint work\\n');
+      execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'checkpoint work']);
+    }
+    const steps = info.steps.map(({stepId}) => firstAttempt && stepId === 'check'
+      ? {stepId, status:'failed', note:'Retry this verification'}
+      : {stepId, status:'done', evidence:'Checked this step'});
+    const text = 'BANGVIEC_REPORT ' + JSON.stringify({
+      taskId:info.taskId, agentId:info.agentId, runId:info.runId, summary:'Checkpoint fixture',
+      outcome:firstAttempt ? 'failed' : 'done', steps,
+    });
+    console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text } }));
+    return;
+  }
   const text = 'BANGVIEC_REPORT ' + JSON.stringify({
     taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: 'done',
     steps: [{stepId:'check',status:'done',evidence:'reviewed the code'}],
@@ -209,6 +227,56 @@ test('a mismatched checkout waits for a decision before Perplexity or the CLI', 
   assert.equal(git(f.repo, 'status', '--porcelain'), '');
   assert.equal(await readFile(join(f.repo, 'tracked.txt'), 'utf8'), 'base\n');
 });
+
+for (const change of ['none', 'base', 'criteria']) {
+  test(`retry ${change === 'none' ? 'resumes at the failed step' : `reruns after ${change} changes`}`, { timeout: 22000 }, async (t) => {
+    const f = await fixture(t, { preflight: 'succeeded' });
+    const original = {
+      title: 'resume test', workflowId: 'wf_feature', acceptanceCriteria: 'Keep the verified work',
+      steps: [
+        { id: 'perplexity_preflight', title: 'Research' },
+        { id: 'design', title: 'Design', doneGate: 'Show the design' },
+        { id: 'check', title: 'Verify', doneGate: 'Show the test' },
+      ],
+    };
+    await f.add(original);
+    await f.finish();
+    const worker = f.worker();
+    const failed = await until(async () => {
+      const task = await f.snapshot();
+      if (task.status === 'failed') return task;
+    }, 'First attempt did not record its failure');
+    assert.deepEqual(failed.steps.map((step) => step.status), ['done', 'done', 'failed']);
+    assert.ok(failed.evidence.commit);
+    if (change === 'base') {
+      await writeFile(join(f.repo, 'new-base.txt'), 'new base\n');
+      git(f.repo, 'add', 'new-base.txt');
+      git(f.repo, 'commit', '-m', 'The base changed');
+    }
+    const accepted = await f.add({
+      ...original, previousRunId: failed.runId,
+      acceptanceCriteria: change === 'criteria' ? 'Use a different contract' : original.acceptanceCriteria,
+    });
+    assert.equal(Boolean(accepted.tasks[0].resumeCheckpoint), change !== 'criteria');
+    const completed = await until(async () => {
+      const task = await f.snapshot();
+      if (task.status === 'review') return task;
+    }, 'Second attempt did not reach review');
+    assert.notEqual(completed.runId, failed.runId);
+    assert.ok(completed.steps.every((step) => step.status === 'done' && step.runId === completed.runId));
+    const launches = (await readFile(f.launched, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(launches.map(({ steps }) => steps), [['design', 'check'], change === 'none' ? ['check'] : ['design', 'check']]);
+    const reviews = (await readFile(f.reviews, 'utf8')).trim().split('\n');
+    assert.equal(reviews.length, change === 'none' ? 1 : 2);
+    if (change === 'none') {
+      assert.match(completed.steps[1].note, new RegExp(failed.runId));
+      assert.equal(git(launches[1].cwd, 'rev-parse', 'HEAD'), failed.evidence.commit);
+    } else {
+      assert.equal(git(launches[1].cwd, 'rev-parse', 'HEAD'), git(f.repo, 'rev-parse', 'HEAD'));
+    }
+    await stop(worker);
+  });
+}
 
 test('one managed server runs a card in its configured repo and picks the commit there', { timeout: 20000 }, async (t) => {
   const f = await fixture(t);

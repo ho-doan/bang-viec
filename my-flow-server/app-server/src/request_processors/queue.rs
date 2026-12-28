@@ -610,6 +610,7 @@ pub(crate) async fn step(State(state): State<AppState>, BridgeJson(body): Bridge
         Some("final") => "final",
         Some("preflight") => "preflight",
         Some("memory_review") => "memory_review",
+        Some("checkpoint") => "checkpoint",
         _ => "api",
     };
     let result = update_queue(state, move |state, queue| {

@@ -42,6 +42,8 @@ Worker kiểm tra repo và nhánh trước khi chạy các bước đã cấu h�
 
 Yêu cầu worker tự đối chiếu source, test và bằng chứng đã nạp, rồi làm tiếp các phần độc lập trong phạm vi được giao. Ghi rõ điều kiện bàn giao cục bộ và điều kiện kiểm thử tích hợp trước phát hành trong tiêu chí thẻ. Nếu thay đổi tiêu chí khi thẻ đang `needs_decision`, dừng đúng lượt rồi đồng bộ lại nội dung thẻ vào hàng đợi trước khi giao lại. Đọc payload lượt mới để xác nhận worker thực sự nhận tiêu chí cập nhật.
 
+Khi thử lại một lượt lỗi hoặc đã dừng, gửi đúng `previousRunId`. Worker kiểm tra đầu vào và checkout trước khi dùng lại các bước đã có bằng chứng, rồi tiếp tục từ bước chưa hoàn thành. Kiểm tra log có mã lượt nguồn và bước bắt đầu mới. Chạy lại từ đầu khi thay đổi phạm vi, quy trình, repo, SHA gốc hoặc khi bản sao cũ thiếu mốc Git có thể khôi phục.
+
 ## Bắt đầu và tiếp tục công việc
 
 1. Đọc `get_overview`, `get_queue`, `get_workflows` và `get_agent_settings` khi cần. Đọc để trả lời câu hỏi thì giữ nguyên dữ liệu. `claim_task` có thể nhận một thẻ khác đang Ready. Chỉ gọi khi được giao làm worker và đã kiểm tra các thẻ đủ điều kiện.

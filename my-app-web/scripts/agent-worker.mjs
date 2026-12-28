@@ -12,7 +12,7 @@
 import { spawnSync } from 'node:child_process';
 import { randomUUID } from 'node:crypto';
 import { readFileSync } from 'node:fs';
-import { CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot, resolveCheckoutTarget } from './worker-checkout.mjs';
+import { CheckpointChangedError, CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot, resolveCheckoutTarget, verifiedCheckpoint } from './worker-checkout.mjs';
 import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
@@ -165,6 +165,14 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   if (task.decisionAnswer) {
     parts.push(`Câu trả lời quyết định từ người điều phối:\n${task.decisionAnswer}`);
   }
+  if (task.resumedSteps?.length) {
+    const previous = task.resumedSteps.map((step) => `${step.title}: ${step.evidence || step.note || step.status}`).join('\n');
+    parts.push([
+      `Bằng chứng đã xác minh từ lượt ${task.resumeCheckpoint.runId}:\n${previous}`,
+      task.resumeCheckpoint.summary && `Lý do lượt trước kết thúc: ${task.resumeCheckpoint.summary}`,
+      'Tiếp tục theo danh sách bước còn lại ở dưới. Báo cáo chỉ gồm các bước còn lại.',
+    ].filter(Boolean).join('\n'));
+  }
   if (task.revisionFeedback) {
     parts.push(`Yêu cầu chỉnh sửa từ vòng duyệt trước:\n${task.revisionFeedback}`);
   }
@@ -173,6 +181,8 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   }
 
   const perm = task.permissions ?? {};
+  if (!readOnly) parts.push('Tự sửa mã trong bản sao riêng theo phạm vi của thẻ, kể cả bản sao submodule cần cho công việc. Khi thay đổi liên quan nhiều repo, ghi kết quả và mốc Git riêng của từng repo trong bàn giao.');
+  if (perm.autoRunTest !== false) parts.push('Tự chạy lint, test và build cục bộ khi cần để kiểm chứng công việc.');
   const ask = [];
   if (perm.autoEdit === false) ask.push('sửa code');
   if (perm.autoRunTest === false) ask.push('chạy lint/test/build');
@@ -365,6 +375,20 @@ function failedRun(summary, handoff, code = 1) {
   return { exitCode: code, summary: safe.slice(0, 1300), memory: { handoff } };
 }
 
+async function loadCheckpoint(root, task, target) {
+  if (!task.resumeCheckpoint) return null;
+  try {
+    const query = new URLSearchParams({ cardId: task.cardId, runId: task.resumeCheckpoint.runId });
+    const response = await fetch(`${baseUrl}/api/queue/checkouts?${query}`, {
+      headers: baseHeaders, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (!response.ok) return null;
+    return verifiedCheckpoint(root, task, target, (await response.json()).checkouts);
+  } catch {
+    return null;
+  }
+}
+
 async function runCli(task, factory, model, root, matched) {
   let handoff = 'Chưa chạy CLI. Đối chiếu cấu hình project và hàng đợi.';
   let checkout;
@@ -399,12 +423,34 @@ async function runCli(task, factory, model, root, matched) {
     const deadline = Date.now() + Math.round(minutes * 60_000);
     const preflightIndex = task.steps.findIndex((step) => step.id === preflightStepId);
     const memoryReviewIndex = task.steps.findIndex((step) => step.id === memoryReviewStepId);
-    const cliTask = { ...task, steps: task.steps.filter((step) => ![preflightStepId, memoryReviewStepId].includes(step.id)) };
-    if (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== task.steps.length - 1) || !cliTask.steps.length) {
+    const cliSteps = (steps) => steps.filter((step) => ![preflightStepId, memoryReviewStepId].includes(step.id));
+    if (preflightIndex > 0 || (memoryReviewIndex >= 0 && memoryReviewIndex !== task.steps.length - 1) || !cliSteps(task.steps).length) {
       throw new Error('Đặt bước Perplexity ở đầu, Gemini ở cuối và giữ các bước thực hiện cho CLI.');
     }
     const target = resolveCheckoutTarget(root, task);
-    if (preflightIndex === 0) {
+    const noShell = task.permissions?.autoRunTest === false;
+    readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
+    let checkpoint = await loadCheckpoint(root, task, target);
+    if (checkpoint) {
+      try {
+        checkout = prepareCheckout(root, task, undefined, target, checkpoint);
+      } catch (error) {
+        if (!(error instanceof CheckpointChangedError)) throw error;
+        checkpoint = null;
+      }
+    }
+    const resumedSteps = checkpoint?.steps ?? [];
+    const cliTask = { ...task, resumedSteps, steps: cliSteps(task.steps.slice(resumedSteps.length)) };
+    if (checkpoint) {
+      await publishReport(task, { source: 'checkpoint', steps: resumedSteps.map((step) => ({
+        stepId: step.id, status: step.status, evidence: step.evidence,
+        note: [`Tiếp tục từ lượt ${checkpoint.runId}.`, step.note].filter(Boolean).join(' '),
+      })) });
+      await progress(task, `Đã khôi phục ${resumedSteps.length} bước đã kiểm chứng. Tiếp tục từ ${task.steps[resumedSteps.length].title}.`);
+    } else if (task.resumeCheckpoint) {
+      await progress(task, 'Checkpoint cũ không còn khớp với checkout hiện tại. Chạy lại các bước để lấy bằng chứng mới.');
+    }
+    if (preflightIndex === 0 && !resumedSteps.length) {
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
         throw new Error('Agent đã tạm dừng trước khi rà soát Perplexity.');
@@ -412,14 +458,23 @@ async function runCli(task, factory, model, root, matched) {
       research = await reviewBeforeCoding(task, poll, deadline);
     }
     const memories = await fetchRelevantMemories(task);
-    const noShell = task.permissions?.autoRunTest === false;
-    readOnly = reviewWorkflows.has(task.workflowId) || task.permissions?.autoEdit === false || noShell;
-    checkout = prepareCheckout(root, task, undefined, target);
+    checkout ??= prepareCheckout(root, task, undefined, target);
     handoff = `Bản sao ${checkout.cwd}\nNhánh ${checkout.branch} · Gốc ${checkout.base} · Bắt đầu ${checkout.start}`;
     if (checkout.missingSubmodules.length) {
       handoff += `\nSubmodule chưa có commit được ghim trong checkout nguồn: ${checkout.missingSubmodules.join(', ')}`;
     }
     logWorker('info', 'checkout.prepared', { ...identity(task), ...checkout, checkoutRoot: target.root, readOnly });
+    if (!cliTask.steps.length) {
+      const prior = memories.find((memory) => memory.runId === checkpoint.runId);
+      const readingReview = await reviewMemory(task, prior ?? {}, poll, deadline);
+      return {
+        summary: 'Đã khôi phục công việc từ checkpoint và xử lý bước rà soát bàn giao.',
+        exitCode: 0,
+        branch: checkout.branch,
+        memory: { handoff: [handoff, prior?.handoff, readingReview].filter(Boolean).join('\n\n').slice(0, 16_000) },
+        ...evidenceFromCheckout(),
+      };
+    }
     const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research);
     const command = factory(prompt, model, readOnly, noShell);
     const profile = await loadAgentProfile();

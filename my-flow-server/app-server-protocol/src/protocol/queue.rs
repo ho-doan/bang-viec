@@ -127,6 +127,15 @@ pub struct IngestedItem {
     pub task: IngestedTask,
 }
 
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ResumeCheckpoint {
+    pub run_id: String,
+    pub steps: Vec<Value>,
+    pub commit: Option<String>,
+    pub summary: Option<String>,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueTask {
@@ -147,6 +156,8 @@ pub struct QueueTask {
     pub claim_request_id: Option<String>,
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub recovery_pending: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub resume_checkpoint: Option<ResumeCheckpoint>,
     // Missing on legacy ingest tasks, explicit null if no workflow was selected.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub workflow_id: Option<Option<String>>,

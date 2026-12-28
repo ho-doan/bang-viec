@@ -556,6 +556,7 @@ impl Queue {
         task.decision_answer = Some(Some(truncate(answer.trim(), 1200)));
         task.decision_question = Some(None);
         if resume {
+            task.resume_checkpoint = None;
             task.status = TaskStatus::Ready;
             task.stop_requested = Some(false);
             task.protected_until = Some(Utc::now().timestamp_millis() + PROTECTION_MS);
