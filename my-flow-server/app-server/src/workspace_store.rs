@@ -5,6 +5,7 @@ use std::path::Path;
 use std::path::PathBuf;
 
 use bangviec_app_server_protocol::protocol::workspace::Board;
+use bangviec_app_server_protocol::protocol::workspace::Card;
 use bangviec_app_server_protocol::protocol::workspace::CardEntry;
 use bangviec_app_server_protocol::protocol::workspace::Workspace;
 use bangviec_app_server_protocol::protocol::workspace::WorkspaceDocument;
@@ -223,10 +224,10 @@ fn reconcile_run_state(workspace: &mut Workspace, queue: Option<&Queue>) -> bool
             };
             if source != Some("worker")
                 || !matches!(status, Some("running" | "needs_decision"))
-                || !metadata
+                || metadata
                     .get("currentRunId")
                     .and_then(Value::as_str)
-                    .is_some_and(|run| !run.is_empty())
+                    .is_none_or(|run| run.is_empty())
                 || queue
                     .task(&card.id)
                     .is_some_and(|task| task.board_id.is_empty() || task.board_id == board.id)
@@ -265,6 +266,22 @@ fn reconcile_run_state(workspace: &mut Workspace, queue: Option<&Queue>) -> bool
     changed
 }
 
+pub(crate) fn checkout_configuration_missing(card: &Card) -> bool {
+    let field = |key| card.metadata.get(key).and_then(Value::as_str);
+    checkout_fields_missing(field("source"), field("repoUrl"), field("baseBranch"))
+}
+
+pub(crate) fn checkout_fields_missing(
+    source: Option<&str>,
+    repo: Option<&str>,
+    branch: Option<&str>,
+) -> bool {
+    let has_repo = repo.is_some_and(|value| !value.trim().is_empty());
+    let has_branch = branch.is_some_and(|value| !value.trim().is_empty());
+    let jira = source.is_some_and(|value| value.eq_ignore_ascii_case("jira"));
+    (jira || has_repo) && !(has_repo && has_branch)
+}
+
 fn move_blocked_cards_out_of_ready(board: &mut Board, updated_at: &str) -> bool {
     let Some(ready) = board
         .columns
@@ -285,10 +302,12 @@ fn move_blocked_cards_out_of_ready(board: &mut Board, updated_at: &str) -> bool 
     let cards = &mut board.cards;
     board.columns[ready].card_ids.retain(|id| {
         let card = cards.get_mut(id).expect("validated workspace card");
-        if !matches!(
-            card.metadata.get("agentStatus").and_then(Value::as_str),
-            Some("failed" | "stopped" | "needs_decision")
-        ) {
+        if !checkout_configuration_missing(card)
+            && !matches!(
+                card.metadata.get("agentStatus").and_then(Value::as_str),
+                Some("failed" | "stopped" | "needs_decision")
+            )
+        {
             return true;
         }
         card.column_id.clone_from(&destination);

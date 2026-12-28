@@ -268,7 +268,7 @@
     "path": "/api/queue/ingest",
     "definition": {
       "name": "ingest_tasks",
-      "description": "Add task specifications to Backlog or Ready. Each entry needs a title; retain labels, repository and acceptance criteria when supplied.",
+      "description": "Add task specifications to Backlog or Ready. Each entry needs a title. Jira tasks and tasks with a declared repository stay in Backlog until repoUrl and baseBranch are both supplied. Retain labels and acceptance criteria when supplied.",
       "inputSchema": {
         "type": "object",
         "properties": {

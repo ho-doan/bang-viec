@@ -67,18 +67,39 @@ impl Queue {
             let Some(title) = nonempty(title.trim()) else {
                 continue;
             };
+            let ticket_key = trimmed(item["ticketKey"].as_str(), 64)
+                .or_else(|| trimmed(item["key"].as_str(), 64));
+            let source = if truthy(&item["source"]) {
+                trimmed(Some(&js_string(&item["source"])), 64)
+                    .unwrap_or_else(|| source_agent.clone())
+            } else {
+                source_agent.clone()
+            };
+            let repo_url = trimmed(item["repoUrl"].as_str(), 300);
+            let base_branch = trimmed(item["baseBranch"].as_str(), 120);
+            let jira = ticket_key.is_some() || source.eq_ignore_ascii_case("jira");
+            let requires_target = jira || repo_url.is_some();
+            let missing_target = crate::workspace_store::checkout_fields_missing(
+                jira.then_some("jira"),
+                repo_url.as_deref(),
+                base_branch.as_deref(),
+            );
             let card_id = new_id("ing");
             let mut task = IngestedTask {
                 workflow_id: None,
                 steps: None,
                 details: TaskDetails {
-                    ticket_key: trimmed(item["ticketKey"].as_str(), 64)
-                        .or_else(|| trimmed(item["key"].as_str(), 64)),
+                    ticket_key,
                     title: truncate(title, 300),
                     description: truncate(text_or_empty(&item["description"]).trim(), 8000),
-                    repo_url: trimmed(item["repoUrl"].as_str(), 300),
-                    base_branch: trimmed(item["baseBranch"].as_str(), 120)
-                        .unwrap_or_else(|| "main".into()),
+                    repo_url,
+                    base_branch: base_branch.unwrap_or_else(|| {
+                        if requires_target {
+                            String::new()
+                        } else {
+                            "main".into()
+                        }
+                    }),
                     task_branch: trimmed(item["taskBranch"].as_str(), 160),
                     acceptance_criteria: trimmed(item["acceptanceCriteria"].as_str(), 4000)
                         .unwrap_or_default(),
@@ -92,14 +113,11 @@ impl Queue {
                     priority: ingest_priority(&text_or_empty(&item["priority"]).to_lowercase()),
                 },
                 complexity: complexity(&text_or_empty(&item["complexity"]).to_lowercase()),
-                source: if truthy(&item["source"]) {
-                    trimmed(Some(&js_string(&item["source"])), 64)
-                        .unwrap_or_else(|| source_agent.clone())
-                } else {
-                    source_agent.clone()
-                },
+                source,
                 external_url: external_url(first_truthy(&item["externalUrl"], &item["url"])),
-                target_role: if item["targetRole"] == "ready" || item["status"] == "ready" {
+                target_role: if missing_target {
+                    TargetRole::Backlog
+                } else if item["targetRole"] == "ready" || item["status"] == "ready" {
                     TargetRole::Ready
                 } else {
                     default_role

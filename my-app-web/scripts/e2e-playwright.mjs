@@ -343,7 +343,7 @@ async function run() {
     await repoInput.fill('github.com/bangviec/core-api');
     await repoInput.blur();
 
-    const baseInput = dialog.getByPlaceholder('main');
+    const baseInput = dialog.getByLabel('Nhánh gốc');
     await baseInput.fill('develop');
     await baseInput.blur();
 
@@ -385,7 +385,7 @@ async function run() {
     await dialog.waitFor();
 
     assert((await dialog.getByPlaceholder('github.com/org/repo').inputValue()) === 'github.com/bangviec/core-api', 'Repo did not persist');
-    assert((await dialog.getByPlaceholder('main').inputValue()) === 'develop', 'Base branch did not persist');
+    assert((await dialog.getByLabel('Nhánh gốc').inputValue()) === 'develop', 'Base branch did not persist');
     assert((await dialog.getByPlaceholder('task/bv-104-...').inputValue()) === uniqueBranch, 'Task branch did not persist');
     assert((await dialog.getByPlaceholder(/Link PR/).inputValue()) === 'https://github.com/bangviec/core-api/pull/77', 'PR URL did not persist');
     assert((await dialog.getByPlaceholder(/Tóm tắt diff/).inputValue()) === '2 files +65/-8', 'Diff summary did not persist');

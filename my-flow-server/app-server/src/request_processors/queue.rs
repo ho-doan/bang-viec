@@ -62,11 +62,47 @@ pub(crate) async fn snapshot(
 pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): BridgeJson) -> ApiResult {
     update_queue(state, move |state, queue| {
         let since = revision(&js_string(&body["sinceRevision"]));
-        let tasks = array(&body["tasks"]);
+        let submitted_tasks = array(&body["tasks"]);
+        let workspace = state
+            .workspace()
+            .read()
+            .map_err(super::workspace::storage_error)?
+            .workspace;
+        let checkout_blocked = |task: &Value| {
+            let board_id = task["boardId"]
+                .as_str()
+                .or_else(|| body["boardId"].as_str());
+            let card_id = task["cardId"].as_str();
+            let submitted_fields_missing = |source| {
+                crate::workspace_store::checkout_fields_missing(
+                    source,
+                    task["repoUrl"].as_str(),
+                    task["baseBranch"].as_str(),
+                )
+            };
+            submitted_fields_missing(task["source"].as_str())
+                || workspace
+                    .as_ref()
+                    .into_iter()
+                    .flat_map(|workspace| &workspace.boards)
+                    .filter(|board| board_id.is_none_or(|id| board.id == id))
+                    .filter_map(|board| card_id.and_then(|id| board.cards.get(id)))
+                    .any(|card| {
+                        crate::workspace_store::checkout_configuration_missing(card)
+                            || submitted_fields_missing(
+                                card.metadata.get("source").and_then(Value::as_str),
+                            )
+                    })
+        };
+        let tasks = submitted_tasks
+            .iter()
+            .filter(|task| !checkout_blocked(task))
+            .cloned()
+            .collect::<Vec<_>>();
         let agents = array(&body["agentIds"]);
         let mut result = json!(match text(&body["boardId"]) {
-            Some(board) => queue.sync_for_board(tasks, agents, since, Some(board)),
-            None => queue.sync(tasks, agents, since),
+            Some(board) => queue.sync_for_board(&tasks, agents, since, Some(board)),
+            None => queue.sync(&tasks, agents, since),
         });
         if let Some(dispatch) = body.get("dispatch") {
             let (Some(card), Some(board), Some(agent)) = (
@@ -78,6 +114,13 @@ pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): Bridge
                     "Thiếu thẻ, bảng hoặc agent nhận việc.",
                 ));
             };
+            if submitted_tasks.iter().any(|task| {
+                task["cardId"] == card && task["boardId"] == board && checkout_blocked(task)
+            }) {
+                return Err(ApiError::conflict(
+                    "Thiếu repository hoặc nhánh gốc. Điền trên thẻ trước khi giao Agent CLI.",
+                ));
+            }
             let agent_id = serde_json::from_str::<
                 bangviec_app_server_protocol::protocol::agents::AgentId,
             >(&json!(agent).to_string())
@@ -210,6 +253,14 @@ pub(crate) async fn claim(
             .iter()
             .map(js_string)
             .collect::<Vec<_>>();
+        if let Some(workspace) = state
+            .workspace()
+            .read()
+            .map_err(super::workspace::storage_error)?
+            .workspace
+        {
+            queue.remove_unconfigured_ready(&workspace);
+        }
         let task = if body["newOnly"] == true {
             if body.get("requestId").is_some()
                 && text(&body["requestId"]).is_none_or(|id| id.len() > 128)

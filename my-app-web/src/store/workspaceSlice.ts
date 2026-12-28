@@ -28,6 +28,8 @@ import {
 import { inferComplexityFromCard } from '@/lib/complexity';
 import {
   buildTaskBranch,
+  checkoutReadinessIssue,
+  requiresCheckoutTarget,
   createEmptyEvidence,
   DEFAULT_TASK_GUARDRAILS,
   DEFAULT_TASK_PERMISSIONS,
@@ -435,8 +437,9 @@ export const workspaceSlice = createSlice({
       }>
     ) {
       const board = getActiveBoard(state);
-      const col = board?.columns.find((c) => c.id === action.payload.targetColumnId);
-      if (!board || !col || action.payload.tickets.length === 0) return;
+      const target = board?.columns.find((c) => c.id === action.payload.targetColumnId);
+      if (!board || !target || action.payload.tickets.length === 0) return;
+      const backlog = board.columns.find((c) => c.role === 'backlog');
       const addedAny = action.payload.tickets.some((t) => !t.cardId || !board.cards[t.cardId]);
       if (!addedAny) return;
       pushHistory(state);
@@ -445,6 +448,10 @@ export const workspaceSlice = createSlice({
 
       for (const t of action.payload.tickets) {
         if (t.cardId && board.cards[t.cardId]) continue;
+        const source: Card['source'] = t.source ?? (t.ticketKey ? 'jira' : sourceLabel ? 'agent' : 'manual');
+        const checkout = { source, repoUrl: t.repoUrl, baseBranch: t.baseBranch };
+        const col = target.role === 'ready' && checkoutReadinessIssue(checkout) ? backlog : target;
+        if (!col) continue;
 
         const labelIds: string[] = [];
         for (const rawName of t.labels) {
@@ -476,11 +483,11 @@ export const workspaceSlice = createSlice({
           id: cardId,
           columnId: col.id,
           ticketKey: t.ticketKey,
-          source: t.source ?? (sourceLabel ? 'agent' : 'jira'),
+          source,
           title: t.title,
           description: t.description,
           repoUrl: t.repoUrl ?? null,
-          baseBranch: t.baseBranch ?? 'main',
+          baseBranch: t.baseBranch ?? (requiresCheckoutTarget(checkout) ? null : 'main'),
           taskBranch:
             t.taskBranch || buildTaskBranch(t.ticketKey, t.title, cardId),
           acceptanceCriteria: t.acceptanceCriteria ?? '',
@@ -624,6 +631,7 @@ export const workspaceSlice = createSlice({
       const fromCol = board.columns.find((c) => c.id === fromColumnId);
       const toCol = board.columns.find((c) => c.id === toColumnId);
       if (!card || !fromCol || !toCol) return;
+      if (toCol.role === 'ready' && checkoutReadinessIssue(card)) return;
 
       if (!skipHistory) pushHistory(state);
       if (fromColumnId === toColumnId) {

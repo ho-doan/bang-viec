@@ -2,6 +2,7 @@ import React, { useMemo, useRef, useState } from 'react';
 import { Check, Copy, FileUp, RefreshCw, X } from 'lucide-react';
 import type { Board } from '@/types/kanban';
 import { parseJiraInput, type ParsedJiraTicket } from '@/lib/jiraParser';
+import { checkoutReadinessIssue } from '@/lib/taskMeta';
 import { Modal, PriorityIndicator } from '@/components/shared';
 
 interface JiraImportModalProps {
@@ -53,6 +54,9 @@ export function JiraImportModal({
   }'`;
 
   const parsedPaste = useMemo(() => parseJiraInput(rawInput), [rawInput]);
+  const missingCheckoutCount = parsedPaste.filter((ticket) => checkoutReadinessIssue({
+    ...ticket, source: ticket.ticketKey ? 'jira' : 'agent',
+  })).length;
 
   const copyText = async (id: string, text: string, notice: string) => {
     try {
@@ -200,6 +204,7 @@ export function JiraImportModal({
                 muốn thẻ vào thẳng hàng đợi <strong>Ready</strong>; mặc định task mới sẽ nằm ở{' '}
                 <strong>Backlog</strong> để bạn duyệt trước khi điều phối.
               </p>
+              <p>Thẻ Jira cần có <code>repoUrl</code> và <code>baseBranch</code> để vào Ready.</p>
               <p>
                 Từ CLI cục bộ cũng có thể đẩy tệp JSON nhanh bằng:{' '}
                 <code className="font-mono text-slate-700 dark:text-slate-300">
@@ -252,6 +257,11 @@ export function JiraImportModal({
                 <div className="text-[12px] font-medium text-slate-600 dark:text-slate-300 tabular-nums">
                   Xem trước · {parsedPaste.length} task sẽ được nạp
                 </div>
+                {missingCheckoutCount > 0 && (
+                  <p role="status" className="text-[12px] text-amber-800 dark:text-amber-300">
+                    {missingCheckoutCount} thẻ thiếu repository hoặc nhánh gốc. Điền trong chi tiết thẻ trước khi giao Agent CLI.
+                  </p>
+                )}
                 <div className="max-h-44 overflow-y-auto board-scroll divide-y divide-slate-100 dark:divide-slate-800 border border-slate-200 dark:border-slate-800 rounded-lg">
                   {parsedPaste.map((t, idx) => (
                     <div

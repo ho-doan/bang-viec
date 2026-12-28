@@ -12,7 +12,7 @@ import type {
   WorkflowStepStatus,
   WorkflowTemplate,
 } from '@/types/kanban';
-import { buildTaskBranch, findBranchCollisions } from '@/lib/taskMeta';
+import { buildTaskBranch, checkoutReadinessIssue, findBranchCollisions, requiresCheckoutTarget } from '@/lib/taskMeta';
 import type { CardPatch } from '@/store/workspaceSlice';
 import { Modal } from '@/components/shared';
 import { ChecklistSection } from './ChecklistSection';
@@ -106,7 +106,9 @@ export function CardModal({
   const [titleDraft, setTitleDraft] = useState(card.title);
   const [descDraft, setDescDraft] = useState(card.description);
   const [repoDraft, setRepoDraft] = useState(card.repoUrl || '');
-  const [baseBranchDraft, setBaseBranchDraft] = useState(card.baseBranch || 'main');
+  const baseBranchValue = card.baseBranch ?? (requiresCheckoutTarget(card) ? '' : 'main');
+  const checkoutIssue = checkoutReadinessIssue(card);
+  const [baseBranchDraft, setBaseBranchDraft] = useState(baseBranchValue);
   const [taskBranchDraft, setTaskBranchDraft] = useState(card.taskBranch || '');
   const [criteriaDraft, setCriteriaDraft] = useState(card.acceptanceCriteria || '');
 
@@ -114,7 +116,7 @@ export function CardModal({
     setTitleDraft(card.title);
     setDescDraft(card.description);
     setRepoDraft(card.repoUrl || '');
-    setBaseBranchDraft(card.baseBranch || 'main');
+    setBaseBranchDraft(baseBranchValue);
     setTaskBranchDraft(card.taskBranch || '');
     setCriteriaDraft(card.acceptanceCriteria || '');
   }, [
@@ -122,7 +124,7 @@ export function CardModal({
     card.title,
     card.description,
     card.repoUrl,
-    card.baseBranch,
+    baseBranchValue,
     card.taskBranch,
     card.acceptanceCriteria,
   ]);
@@ -246,6 +248,11 @@ export function CardModal({
               </button>
             </div>
 
+            {checkoutIssue && (
+              <p role="status" className="mb-2 rounded-md bg-amber-50 px-2.5 py-1.5 text-[12px] text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+                {checkoutIssue}
+              </p>
+            )}
             <div className="grid grid-cols-1 sm:grid-cols-3 gap-2 text-[12px]">
               <label className="space-y-1">
                 <span className="text-[11px] text-slate-500 block">Repository</span>
@@ -269,11 +276,11 @@ export function CardModal({
                   value={baseBranchDraft}
                   onChange={(e) => setBaseBranchDraft(e.target.value)}
                   onBlur={() => {
-                    if (baseBranchDraft.trim() !== (card.baseBranch || 'main')) {
-                      onPatchCard({ baseBranch: baseBranchDraft.trim() || 'main' });
+                    if (baseBranchDraft.trim() !== baseBranchValue) {
+                      onPatchCard({ baseBranch: baseBranchDraft.trim() || null });
                     }
                   }}
-                  placeholder="main"
+                  placeholder={requiresCheckoutTarget(card) ? 'Nhập nhánh đã xác nhận' : 'main'}
                   className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50/70 dark:bg-slate-900/50 font-mono text-[11.5px] focus:outline-none focus:border-[#2557D6]"
                 />
               </label>

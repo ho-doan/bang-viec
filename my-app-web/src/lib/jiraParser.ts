@@ -6,6 +6,8 @@ export interface ParsedJiraTicket {
   description: string;
   priority: Priority;
   labels: string[];
+  repoUrl?: string | null;
+  baseBranch?: string | null;
 }
 
 function normalizePriority(raw?: string): Priority {
@@ -91,12 +93,16 @@ export function parseJiraInput(raw: string): ParsedJiraTicket[] {
         const labels = Array.isArray(fields.labels)
           ? fields.labels.map(String).filter(Boolean).slice(0, 5)
           : [];
+        const repoUrl = fields.repoUrl ?? item.repoUrl;
+        const baseBranch = fields.baseBranch ?? item.baseBranch;
         parsed.push({
           ticketKey: key ? String(key).trim() : null,
           title,
           description: desc,
           priority: normalizePriority(prioRaw),
           labels,
+          ...(typeof repoUrl === 'string' ? { repoUrl: repoUrl.trim() || null } : {}),
+          ...(typeof baseBranch === 'string' ? { baseBranch: baseBranch.trim() || null } : {}),
         });
       }
       if (parsed.length > 0) return parsed;

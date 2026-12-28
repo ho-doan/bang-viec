@@ -5,6 +5,18 @@ import type {
   TaskPermissions,
 } from '@/types/kanban';
 
+type CheckoutFields = Pick<Card, 'source' | 'repoUrl' | 'baseBranch'>;
+
+export function requiresCheckoutTarget({ source, repoUrl }: CheckoutFields): boolean {
+  return source === 'jira' || Boolean(repoUrl?.trim());
+}
+
+export function checkoutReadinessIssue(card: CheckoutFields): string | null {
+  if (!requiresCheckoutTarget(card)) return null;
+  const missing = [!card.repoUrl?.trim() && 'repository', !card.baseBranch?.trim() && 'nhánh gốc'].filter(Boolean);
+  return missing.length ? `Thiếu ${missing.join(' và ')}. Điền trong chi tiết thẻ trước khi giao Agent CLI.` : null;
+}
+
 export const DEFAULT_TASK_GUARDRAILS: TaskGuardrails = {
   timeoutMinutes: 30,
   maxCostUsd: 2,

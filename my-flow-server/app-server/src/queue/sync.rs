@@ -67,6 +67,7 @@ impl Queue {
                     || (task.claim_request_id.is_some()
                         && task.run_id.as_deref() != previous_run_id)
                     || card.completed
+                    || crate::workspace_store::checkout_configuration_missing(card)
                     || !matches!(status, None | Some("idle" | "queued"))
                 {
                     continue;
@@ -109,6 +110,23 @@ impl Queue {
         }
         self.sync_ready_items(&incoming);
         self.revision != revision
+    }
+
+    pub(crate) fn remove_unconfigured_ready(&mut self, workspace: &Workspace) {
+        self.tasks.retain(|id, task| {
+            if task.status != TaskStatus::Ready {
+                return true;
+            }
+            let blocked = workspace.boards.iter()
+                .filter(|board| task.board_id.is_empty() || task.board_id == board.id)
+                .filter_map(|board| board.cards.get(id))
+                .any(crate::workspace_store::checkout_configuration_missing);
+            if blocked {
+                self.revision += 1;
+                info!(event = "task.evicted", taskId = %task.task_id, reason = "missing_checkout_configuration");
+            }
+            !blocked
+        });
     }
 
     pub(crate) fn sync(

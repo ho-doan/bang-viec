@@ -96,6 +96,72 @@ async fn workspace_keeps_blocked_cards_out_of_ready_without_losing_details() {
 }
 
 #[tokio::test]
+async fn jira_card_requires_repository_and_branch_before_dispatch() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let (_, mut draft) = get(&app).await;
+    let (_, seeded) = post(&app, "/api/queue/sync", json!({
+        "boardId":"board", "tasks":[{"cardId":"task","boardId":"board","title":"Previously queued"}]
+    })).await;
+    assert_eq!(seeded["tasks"].as_array().unwrap().len(), 1);
+    draft["workspace"] = board_data();
+    let dispatch = json!({"cardId":"task","boardId":"board","agentId":"codex"});
+    for (repo, branch) in [
+        (None, None),
+        (Some("https://example.com/repo"), None),
+        (Some("https://example.com/repo"), Some("release/test")),
+    ] {
+        let board = &mut draft["workspace"]["boards"][0];
+        board["columns"][0]["cardIds"] = json!([]);
+        board["columns"][1]["cardIds"] = json!(["task"]);
+        let card = &mut board["cards"]["task"];
+        card["columnId"] = json!("ready");
+        card["source"] = json!("jira");
+        card["agentStatus"] = json!("queued");
+        card["repoUrl"] = json!(repo);
+        card["baseBranch"] = json!(branch);
+        let (status, saved) = put(&app, &draft).await;
+        assert_eq!(status, StatusCode::OK);
+        draft = saved;
+        let task = json!({"cardId":"task","boardId":"board","title":"Jira task",
+            "repoUrl":repo,"baseBranch":branch});
+        if repo.is_none() {
+            let (_, claimed) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+            assert!(claimed["task"].is_null());
+        }
+        let (status, snapshot) = post(
+            &app,
+            "/api/queue/sync",
+            json!({
+                "boardId":"board", "tasks":[task]
+            }),
+        )
+        .await;
+        assert_eq!(status, StatusCode::OK);
+        let ready = repo.is_some() && branch.is_some();
+        assert_eq!(
+            snapshot["tasks"].as_array().unwrap().len(),
+            usize::from(ready)
+        );
+        assert_eq!(
+            draft["workspace"]["boards"][0]["cards"]["task"]["columnId"],
+            if ready { "ready" } else { "backlog" }
+        );
+        if !ready {
+            let (status, _) = post(
+                &app,
+                "/api/queue/sync",
+                json!({
+                    "boardId":"board", "tasks":[task], "dispatch":dispatch
+                }),
+            )
+            .await;
+            assert_eq!(status, StatusCode::CONFLICT);
+        }
+    }
+}
+
+#[tokio::test]
 async fn workspace_reports_a_worker_run_missing_from_the_queue_as_failed() {
     let project = tempfile::tempdir().unwrap();
     let path = memory_file(project.path());

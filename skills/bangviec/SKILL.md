@@ -32,13 +32,13 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
    - **Nội dung đã nhập từ Jira** — giữ phần mô tả gốc có thể lưu vào thẻ và dữ kiện nguồn cần tra lại. Bỏ bí mật và dữ liệu cá nhân không cần thiết. Nếu phải rút gọn vì giới hạn của đường nạp, giữ link tới nguồn đầy đủ và nêu phần đã rút gọn.
 
 4. Đối chiếu mã ticket với workspace để tránh tạo trùng. Nếu người dùng yêu cầu bổ sung thẻ đã có, sửa chính thẻ đó, giữ nội dung người dùng đã ghi và cập nhật phần tóm tắt hiện có. Mặc định nạp vào Backlog. Chỉ đưa sang Ready khi được yêu cầu giao việc vì worker có thể tự nhận. Nếu ghi qua workspace API, dùng `projectId` và `revision` mới nhất. Nếu nhận `409` hoặc mất phản hồi, đọc lại trước khi thử lại.
-5. Đọc lại bảng sau khi nạp. Đối chiếu số thẻ, mã ticket, cột, mô tả và mẫu quy trình đã gắn với dữ liệu gửi. Báo số thẻ thêm, cập nhật hoặc bỏ qua vì đã có, cùng các thẻ còn thiếu nguồn để hoàn thiện.
+5. Đọc lại bảng sau khi nạp. Đối chiếu số thẻ, mã ticket, cột, mô tả và mẫu quy trình đã gắn với dữ liệu gửi. Kiểm tra `repoUrl` và `baseBranch` trên từng thẻ Jira. BảngViệc cảnh báo và giữ thẻ thiếu một trong hai trường ở Backlog. Báo số thẻ thêm, cập nhật hoặc bỏ qua vì đã có, cùng mã thẻ và trường cụ thể còn thiếu.
 
 ## Kiểm tra trước khi đưa sang Ready
 
 Với thẻ cần checkout, đọc lại `repoUrl` và `baseBranch` trên chính thẻ. Đối chiếu `repoUrl` với `origin` hoặc đường dẫn Git thực tế của worker. Kiểm tra `baseBranch` tồn tại dưới `refs/heads/` ở checkout đó và đối chiếu SHA với mốc yêu cầu. Bảng hoặc ticket có tên đúng vẫn có thể nằm trong workspace của repo khác. Nếu không khớp, giữ thẻ ở Backlog và dùng workspace phục vụ checkout đúng khi giao việc. Kiểm tra lại cả repo và nhánh trước khi đưa một lượt lỗi về Ready.
 
-Worker kiểm tra repo và nhánh trước khi chạy các bước đã cấu hình trên thẻ. Đọc thứ tự và công cụ từ workflow của lượt. Khi thẻ không khớp checkout hoặc thiếu nhánh gốc trên máy, đọc câu hỏi ở **Cần quyết định** và sửa nơi giao việc trước khi chạy lại. Khi xem trace, phân biệt bước cuối đã `done` với lỗi phát sinh sau đó bằng `lastLog` và các sự kiện của cùng `runId`.
+Worker kiểm tra repo và nhánh trước khi chạy các bước đã cấu hình trên thẻ. Đọc thứ tự và công cụ từ workflow của lượt. Nếu cần quyết định về checkout, nêu mã thẻ, repo và nhánh được yêu cầu, checkout thực tế và thông tin cụ thể cần xác nhận. Khi xem trace, phân biệt bước cuối đã `done` với lỗi phát sinh sau đó bằng `lastLog` và các sự kiện của cùng `runId`.
 
 ## Bắt đầu và tiếp tục công việc
 

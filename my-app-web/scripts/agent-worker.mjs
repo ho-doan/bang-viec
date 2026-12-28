@@ -179,7 +179,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   if (perm.askBeforePush !== false) ask.push('git push');
   if (perm.askBeforeDeploy !== false) ask.push('deploy');
   if (ask.length) parts.push(`Cần quyết định trước khi ${ask.join(', ')}. Chỉ thực hiện phần đã được cho phép trong phạm vi công việc.`);
-  parts.push('Khi sai phạm vi, thiếu quyền hoặc cần quyết định, dừng công việc và trả outcome=needs_decision kèm question cụ thể. Không dùng API của bảng, không tự duyệt. Chỉ worker được phép ghi bước và bộ nhớ.');
+  parts.push('Khi cần quyết định, trả outcome=needs_decision. Trong question, ghi điều đã xác minh, đúng một thông tin hoặc quyết định còn thiếu, vì sao thiếu nó thì không thể tiếp tục, và câu trả lời cần cung cấp. Nếu lỗi nằm ở cấu hình, ghi tên trường trên thẻ và giá trị cần sửa. Chỉ worker được quyền cập nhật bảng và Bộ nhớ.');
   const stepLines = task.steps.map((s, i) =>
     `  ${i + 1}. [${s.stage || 'task'}] ${s.title} (id: ${s.id}, tool: ${s.tool || 'auto'}, gate: ${s.doneGate || 'pass'})`
   );
@@ -468,7 +468,7 @@ async function runCli(task, factory, model, root, matched) {
       try {
         if (await poll() === false) {
           const summary = error.message;
-          const question = `${summary} Hãy xác nhận workspace chạy từ đúng checkout và nhánh gốc của thẻ trước khi giao lại.`;
+          const question = error.question;
           await publishReport(task, { steps: [], question });
           return { summary, exitCode: 0, memory: { workSummary: summary, handoff: question } };
         }

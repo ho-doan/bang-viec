@@ -18,6 +18,7 @@ import { eventsForBoard } from '@/lib/bridgeEvents';
 import { type BridgeTask, assignmentDrift, freshSteps, resolvedStep, shouldMergeOnApproval } from '@/lib/workflowReview';
 import { createClientTraceId, traceClient } from '@/lib/debugLog';
 import type { ParsedJiraTicket } from '@/lib/jiraParser';
+import { checkoutReadinessIssue } from '@/lib/taskMeta';
 import {
   createId,
   exportWorkspaceJSON,
@@ -417,6 +418,7 @@ function KanbanWorkspaceInner() {
             ? pickBestAgentByComplexity(c, board, state.agents.agents, state.agents.queueOrder)?.id
             : null,
           ticketKey: c.ticketKey ?? null,
+          source: c.source,
           title: c.title,
           description: c.description,
           repoUrl: c.repoUrl ?? null,
@@ -529,13 +531,13 @@ function KanbanWorkspaceInner() {
                             ? `${ev.task.description}\n\nNguồn: ${ev.task.externalUrl}`.trim()
                             : ev.task.description,
                           repoUrl: ev.task.repoUrl ?? null,
-                          baseBranch: ev.task.baseBranch ?? 'main',
+                          baseBranch: ev.task.baseBranch?.trim() || null,
                           taskBranch: ev.task.taskBranch ?? null,
                           acceptanceCriteria: ev.task.acceptanceCriteria ?? '',
                           labels: ev.task.labels,
                           priority: ev.task.priority,
                           complexity: ev.task.complexity,
-                          source: 'agent',
+                          source: ev.task.ticketKey || ev.task.source?.toLowerCase() === 'jira' ? 'jira' : 'agent',
                         },
                       ],
                     })
@@ -840,6 +842,12 @@ function KanbanWorkspaceInner() {
     dispatch(setActiveCardId(id));
   };
 
+  const checkReadyCheckout = (card: Card) => {
+    const issue = checkoutReadinessIssue(card);
+    if (issue) showToast(issue);
+    return !issue;
+  };
+
   const handleMoveCard = (
     cardId: string,
     fromColumnId: string,
@@ -850,6 +858,7 @@ function KanbanWorkspaceInner() {
     const destCol = board?.columns.find((c) => c.id === toColumnId);
     const prevCard = board?.cards[cardId];
     if (!board || !destCol || !prevCard) return;
+    if (destCol.role === 'ready' && !checkReadyCheckout(prevCard)) return;
 
     const prevAgentId =
       prevCard.assignedAgentId && isKnownAgentId(prevCard.assignedAgentId, store.getState().agents.agents)
@@ -901,7 +910,7 @@ function KanbanWorkspaceInner() {
     const card = activeBoard.cards[cardId];
     if (!card) return;
     if (card.columnId === readyCol.id) {
-      void syncWithBridge(true);
+      if (checkReadyCheckout(card)) void syncWithBridge(true);
       return;
     }
     handleMoveCard(cardId, card.columnId, readyCol.id, readyCol.cardIds.length);
@@ -1034,8 +1043,17 @@ function KanbanWorkspaceInner() {
   const handleImportJiraTickets = (tickets: ParsedJiraTicket[], targetColumnId: string) => {
     const board = getCurrentBoard();
     const col = board?.columns.find((c) => c.id === targetColumnId);
+    const held = col?.role === 'ready' ? tickets.filter((ticket) => checkoutReadinessIssue({
+      ...ticket, source: ticket.ticketKey ? 'jira' : 'agent',
+    })).length : 0;
+    if (held && !board?.columns.some((column) => column.role === 'backlog')) {
+      showToast('Thiếu repository hoặc nhánh gốc. Hãy nạp vào cột Backlog trước.');
+      return;
+    }
     dispatch(importJiraTickets({ tickets, targetColumnId, workflows, sourceAgent: 'danh sách dán vào' }));
-    showToast(`Đã nạp ${tickets.length} task vào ${col?.title || 'bảng'}.`);
+    showToast(held
+      ? `Đã nạp ${tickets.length} task. Giữ ${held} thẻ ở Backlog vì thiếu repository hoặc nhánh gốc.`
+      : `Đã nạp ${tickets.length} task vào ${col?.title || 'bảng'}.`);
 
     if (col?.role === 'ready') {
       void syncWithBridge(false);
@@ -1235,6 +1253,7 @@ function KanbanWorkspaceInner() {
     const board = getCurrentBoard();
     const card = board?.cards[cardId];
     if (!board || !card || card.agentStatus !== 'needs_decision') return false;
+    if (resumeToReady && !checkReadyCheckout(card)) return false;
     if (!await sendCoordinatorAction(card, 'decision', { answer, resumeToReady })) return false;
     const readyCol = board.columns.find((c) => c.role === 'ready');
     if (resumeToReady && readyCol && card.columnId !== readyCol.id) {
@@ -1411,6 +1430,7 @@ function KanbanWorkspaceInner() {
     const card = board?.cards[cardId];
     const readyCol = board?.columns.find((c) => c.role === 'ready');
     if (!board || !card) return false;
+    if (!checkReadyCheckout(card)) return false;
     const memory = await persistMemoryToServer(card, 'revision', { feedback });
     if (!memory) return false;
     if (readyCol && card.columnId !== readyCol.id) {
@@ -1459,6 +1479,7 @@ function KanbanWorkspaceInner() {
     const card = board?.cards[cardId];
     const readyCol = board?.columns.find((c) => c.role === 'ready');
     if (!board || !card) return;
+    if (!checkReadyCheckout(card)) return;
     const memory = await persistMemoryToServer(card, 'retry');
     if (!memory) return;
     if (readyCol && card.columnId !== readyCol.id) {

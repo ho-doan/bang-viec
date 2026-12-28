@@ -1,5 +1,6 @@
 import { createSelector } from '@reduxjs/toolkit';
 import { getDueStatus, isDueWithinDays } from '@/lib/date';
+import { checkoutReadinessIssue } from '@/lib/taskMeta';
 import { isConfirmedWorkerRun, isManualAssignment } from '@/lib/workflowReview';
 import type { Board, TaskMemory } from '@/types/kanban';
 import type { RootState } from './index';
@@ -115,6 +116,7 @@ export const selectReadyTasks = createSelector([selectActiveBoard], (board) => {
         Boolean(
           c &&
             !c.completed &&
+            !checkoutReadinessIssue(c) &&
             c.agentStatus !== 'assigned' &&
             c.agentStatus !== 'running' &&
             c.agentStatus !== 'needs_decision' &&

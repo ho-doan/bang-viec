@@ -197,13 +197,17 @@ test('a mismatched checkout waits for a decision before Perplexity or the CLI', 
   await until(async () => {
     const task = await f.snapshot();
     if (task.status !== 'needs_decision') return;
-    assert.match(task.decisionQuestion, /repo trên thẻ không khớp.*workspace/);
+    assert.match(task.decisionQuestion, /example\.com\/another\/project/);
+    assert.ok(task.decisionQuestion.includes(f.repo));
+    assert.match(task.decisionQuestion, /trường Repository/);
     assert.ok(task.steps.every((step) => (step.status ?? 'pending') === 'pending'));
     assert.ok(!existsSync(f.reviews));
     assert.ok(!existsSync(f.launched));
     return task;
   }, 'Mismatched checkout did not preserve the decision request');
   await stop(worker);
+  assert.equal(git(f.repo, 'status', '--porcelain'), '');
+  assert.equal(await readFile(join(f.repo, 'tracked.txt'), 'utf8'), 'base\n');
 });
 
 test('review approval imports only the confirmed worker commit and leaves drafts alone', { timeout: 20000 }, async (t) => {
@@ -498,7 +502,6 @@ process.exit(1);
 });
 
 for (const [title, overrides, expected, invoked] of [
-  ['mismatched repo', { repoUrl: 'https://example.test/other' }, /repo/, false],
   ['missing workflow', { steps: [] }, /quy trình/, false],
   ['empty', {}, /BANGVIEC_REPORT/, true],
   ['changed', {}, /chỉ đọc/, true],

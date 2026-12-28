@@ -3,6 +3,7 @@ import { ArrowRight, CheckSquare, MessageSquare, Workflow } from 'lucide-react';
 import type { Card, CliAgent, ColumnRole, Label, Member } from '@/types/kanban';
 import { COMPLEXITY_META } from '@/types/kanban';
 import { cardAgentStatusMeta } from '@/lib/workflowReview';
+import { checkoutReadinessIssue } from '@/lib/taskMeta';
 import { useAppSelector } from '@/store/hooks';
 import { selectRunningTasks } from '@/store/selectors';
 import {
@@ -56,6 +57,9 @@ export function KanbanCard({
     ? cardAgentStatusMeta(card, confirmed)
     : null;
   const showSendToReady = columnRole === 'backlog' && Boolean(onSendToReady);
+  const checkoutIssue = !card.completed && (columnRole === 'backlog' || columnRole === 'ready')
+    ? checkoutReadinessIssue(card)
+    : null;
 
   return (
     <article
@@ -96,7 +100,7 @@ export function KanbanCard({
               ))}
             </div>
 
-            {showSendToReady && (
+            {showSendToReady && !checkoutIssue && (
               <button
                 type="button"
                 onClick={(e) => {
@@ -111,6 +115,11 @@ export function KanbanCard({
               </button>
             )}
           </div>
+        )}
+        {checkoutIssue && (
+          <p className="rounded bg-amber-50 px-2 py-1 text-[11px] text-amber-900 dark:bg-amber-950 dark:text-amber-200">
+            {checkoutIssue}
+          </p>
         )}
 
         <div className="flex items-start gap-2">

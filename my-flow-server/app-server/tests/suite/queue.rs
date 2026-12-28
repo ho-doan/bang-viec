@@ -8,6 +8,26 @@ use crate::common::memory_file;
 use crate::common::post;
 use crate::common::test_router;
 
+#[tokio::test]
+async fn jira_ingest_holds_incomplete_checkout_in_backlog_without_a_browser() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let (status, result) = post(&app, "/api/queue/ingest", json!({
+        "targetRole":"ready", "tasks":[
+            {"title":"Missing repo", "ticketKey":"AT-1", "baseBranch":"release/test"},
+            {"title":"Missing branch", "ticketKey":"AT-2", "repoUrl":"https://example.com/repo"},
+            {"title":"Ready", "ticketKey":"AT-3", "repoUrl":"https://example.com/repo", "baseBranch":"release/test"}
+        ]
+    })).await;
+    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(result["ingested"][0]["task"]["targetRole"], "backlog");
+    assert_eq!(result["ingested"][1]["task"]["targetRole"], "backlog");
+    assert_eq!(result["ingested"][1]["task"]["baseBranch"], "");
+    assert_eq!(result["ingested"][2]["task"]["targetRole"], "ready");
+    let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
+    assert_eq!(claim["task"]["ticketKey"], "AT-3");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn two_concurrent_agents_cannot_claim_the_same_task() {
     let directory = tempfile::tempdir().unwrap();

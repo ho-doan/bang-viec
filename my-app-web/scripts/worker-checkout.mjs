@@ -67,15 +67,29 @@ function ensureOutside(root, runs) {
   }
 }
 
-export class CheckoutTargetError extends Error {}
+export class CheckoutTargetError extends Error {
+  constructor(message, question) {
+    super(message);
+    this.question = question;
+  }
+}
 
 export function checkCheckoutTarget(root, task) {
   if (!matchesProject(root, task.repoUrl)) {
-    throw new CheckoutTargetError('Địa chỉ repo trên thẻ không khớp với project của worker.');
+    const repo = typeof task.repoUrl === 'string' ? task.repoUrl : '';
+    const requested = isAbsolute(repo) ? repo : remoteName(repo);
+    const target = requested ?? 'repository khai báo trên thẻ';
+    const branch = task.baseBranch || 'chưa khai báo';
+    throw new CheckoutTargetError('Địa chỉ repo trên thẻ không khớp với project của worker.',
+      `Thẻ ${task.ticketKey ?? task.cardId} yêu cầu ${target}, nhánh ${branch}. ` +
+      `Worker đang mở ${root}. Hãy giao thẻ từ workspace chạy checkout của ${target}. ` +
+      'Nếu repo trên thẻ sai, sửa trường Repository trước khi giao lại.');
   }
   const baseBranch = task.baseBranch || 'main';
   const base = branchCommit(root, baseBranch);
-  if (!base) throw new CheckoutTargetError('Không tìm thấy nhánh gốc của thẻ trong repo trên máy.');
+  if (!base) throw new CheckoutTargetError('Không tìm thấy nhánh gốc của thẻ trong repo trên máy.',
+    `Thẻ ${task.ticketKey ?? task.cardId} yêu cầu nhánh ${baseBranch}, nhưng checkout ${root} không có nhánh local này. ` +
+    `Cần nạp nhánh ${baseBranch} vào checkout này, hoặc xác nhận và cập nhật đúng trường Nhánh gốc trên thẻ.`);
   return { baseBranch, base };
 }
 
