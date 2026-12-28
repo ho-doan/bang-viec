@@ -6,10 +6,34 @@ import { eventsForBoard } from '../src/lib/bridgeEvents.ts';
 import { createAssignmentMonitor } from '../src/lib/assignmentMonitor.ts';
 import { validateImportedWorkspace } from '../src/lib/storage.ts';
 import { freshSteps, inspectWorkflow, resolvedStep } from '../src/lib/workflowReview.ts';
+import { buildRunBrief } from '../src/lib/runBrief.ts';
 import { createMemoryFromCard, formatMemoryMarkdown } from '../src/lib/memory.ts';
 import reducer, { addCard, updateCardWorkflowStep } from '../src/store/workspaceSlice.ts';
 
 const sample = () => createSeedWorkspace().boards[0].cards.t_108;
+
+test('run brief for Ready hides the prior run, agent, and branch after retry', () => {
+  const card = sample();
+  const brief = buildRunBrief(card, 'board', {
+    cardId: card.id, title: card.title, boardId: 'board', status: 'ready',
+    runId: 'run_previous', assignedAgentId: 'codex', branch: 'prior/branch',
+  });
+  assert.match(brief, /đang chờ worker/);
+  assert.doesNotMatch(brief, /run_previous|codex|prior\/branch|bang-viec-cli trace/);
+});
+
+test('run brief uses the confirmed run, current step, and branch from the queue', () => {
+  const card = sample();
+  const brief = buildRunBrief(card, 'board', {
+    cardId: card.id, title: card.title, boardId: 'board', status: 'running',
+    runId: 'run_current', assignedAgentId: 'codex', currentStepId: 'verify', branch: 'work/current',
+    steps: [{ id: 'verify', title: 'Kiểm chứng', status: 'running', stage: 'check', tool: 'auto', doneGate: '' }],
+  }, 'Codex Luna');
+  assert.match(brief, /Agent: Codex Luna/);
+  assert.match(brief, /Bước hiện tại: Kiểm chứng/);
+  assert.match(brief, /Nhánh: work\/current/);
+  assert.match(brief, /bang-viec-cli trace run_current/);
+});
 
 test('switching runs keeps prevention attributed to its author without copying proof or decisions', () => {
   const card = sample();

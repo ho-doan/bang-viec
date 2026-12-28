@@ -331,6 +331,7 @@ export function CardModal({
           </section>
 
           <CardAgentSection
+            key={card.id}
             board={board}
             card={card}
             agents={agents}

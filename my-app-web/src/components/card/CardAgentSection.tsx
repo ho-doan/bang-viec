@@ -21,6 +21,7 @@ import type {
   TaskPermissions,
 } from '@/types/kanban';
 import { cardAgentStatusMeta, isManualAssignment, shouldMergeOnApproval } from '@/lib/workflowReview';
+import { buildRunBrief } from '@/lib/runBrief';
 import { checkoutFromHandoff, RunCheckouts } from '@/components/shared/RunCheckouts';
 import { getAgentMatchScore, getRecommendedAgents } from '@/lib/complexity';
 import {
@@ -69,6 +70,7 @@ export function CardAgentSection({
   onCopyNotice,
 }: CardAgentSectionProps) {
   const [copied, setCopied] = useState(false);
+  const [briefResult, setBriefResult] = useState<'copied' | 'failed' | null>(null);
   const [showPolicy, setShowPolicy] = useState(false);
   const [decisionDraft, setDecisionDraft] = useState('');
   const [questionDraft, setQuestionDraft] = useState('');
@@ -128,6 +130,16 @@ export function CardAgentSection({
       window.setTimeout(() => setCopied(false), 1800);
     } catch {
       onCopyNotice('Không thể sao chép lệnh.');
+    }
+  };
+
+  const copyRunBrief = async () => {
+    try {
+      const name = agents.find((agent) => agent.id === bridgeTask?.assignedAgentId)?.name;
+      await navigator.clipboard.writeText(buildRunBrief(card, board.id, bridgeTask, name));
+      setBriefResult('copied');
+    } catch {
+      setBriefResult('failed');
     }
   };
 
@@ -351,6 +363,14 @@ export function CardAgentSection({
           <span>Giới hạn & Quyền</span>
         </button>
 
+        <button
+          type="button"
+          onClick={copyRunBrief}
+          className="inline-flex items-center gap-1.5 rounded-md border border-slate-200 px-2.5 py-1.5 text-[12px] font-medium dark:border-slate-700"
+        >
+          <Copy className="h-3.5 w-3.5" />
+          Chép tóm tắt lượt chạy
+        </button>
         {cliCommand && (
           <button
             type="button"
@@ -366,6 +386,8 @@ export function CardAgentSection({
           </button>
         )}
       </div>
+      {briefResult === 'copied' && <p role="status" className="text-xs text-emerald-700 dark:text-emerald-400">Đã chép tóm tắt lượt chạy.</p>}
+      {briefResult === 'failed' && <p role="alert" className="text-xs text-red-700 dark:text-red-400">Không chép được tóm tắt. Kiểm tra quyền clipboard của trình duyệt.</p>}
 
       {approach && (awaitingApproach || approach.approvedAt) && (
         <div className="rounded-md border border-slate-200 p-3 text-sm dark:border-slate-700 space-y-3">
