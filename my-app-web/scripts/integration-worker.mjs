@@ -857,7 +857,7 @@ if (args[0] === 'status') {
 if (args[args.indexOf('--mode') + 1] !== 'ask' || args[args.indexOf('--output-format') + 1] !== 'json' ||
     args[args.indexOf('--sandbox') + 1] !== 'enabled') process.exit(2);
 const template = JSON.parse(args.at(-1).split('\\n').at(-1));
-const result = 'BANGVIEC_REPORT ' + JSON.stringify({ ...template, summary: 'Approach ready', approach: {
+const result = 'Đang đọc tracked.txt.BANGVIEC_REPORT ' + JSON.stringify({ ...template, summary: 'Approach ready', approach: {
   scope: 'List breakpoints', design: 'Reuse list actions', verification: 'Check mobile and desktop', questions: [],
 } });
 console.log(JSON.stringify({ type: 'result', subtype: 'success', result }));

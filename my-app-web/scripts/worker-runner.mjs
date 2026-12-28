@@ -173,7 +173,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
         try {
           const response = JSON.parse(stripVTControlCharacters(output));
           if (response.type === 'result' && response.subtype === 'success' && typeof response.result === 'string') {
-            return resolve({ exitCode: 0, output: response.result, summary: '' });
+            return resolve({ exitCode: 0, output: cursorApproachReport(response.result), summary: '' });
           }
         } catch { /* Only a successful final result is accepted. */ }
         return resolve({ exitCode: 1, output: '', summary: 'Cursor CLI không trả kết quả JSON thành công cho lượt soạn approach.' });
@@ -184,4 +184,17 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       });
     });
   });
+}
+
+function cursorApproachReport(result) {
+  // Cursor can concatenate an update and the final answer without a newline.
+  // Accept only a complete trailing JSON report. The worker validates its run identity and fields.
+  for (const marker of result.matchAll(/BANGVIEC_REPORT[ \t]+(?=\{)/g)) {
+    const json = result.slice(marker.index + marker[0].length);
+    try {
+      JSON.parse(json);
+      return `BANGVIEC_REPORT ${json}`;
+    } catch { /* Keep looking for the terminal report. */ }
+  }
+  return result;
 }
