@@ -127,6 +127,8 @@ Production mặc định dùng cổng 3000. Khi **Tự động nhận việc khi
 
 Worker ghi lỗi checkout hoặc thiếu điều kiện thực thi trong báo cáo lỗi. Nếu CLI hỏi về một quyền cục bộ đã được cấp, chẳng hạn chạy test hay sửa bản sao submodule trong phạm vi, worker tự tiếp tục một lần trong cùng bản sao và cùng lượt. Các bước đã xong được giữ nguyên. Bảng mở **Cần quyết định** khi báo cáo xác định được quyết định cần người dùng, chẳng hạn chọn phạm vi hoặc cấp quyền đang bị khóa.
 
+Prompt giao việc trình bày quyền thực thi và cách bàn giao riêng khỏi các dòng trích dữ liệu từ thẻ Jira, Bộ nhớ, phản hồi duyệt hoặc Perplexity. Lượt tiếp tục nhận bước còn lại, bằng chứng của checkpoint và lý do lượt trước kết thúc. CLI chạy với stdin đóng; worker xử lý kết quả và câu hỏi qua báo cáo có cấu trúc.
+
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Truyền `--manage-workers` để chạy giống `npm start`. Axum lưu hàng đợi theo project vào `queue.json` cạnh dữ liệu Bộ nhớ. Mỗi kho chỉ có một tiến trình server giữ khóa. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
 ### API Tổng quan
