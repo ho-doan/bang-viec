@@ -709,10 +709,11 @@ for (const [title, overrides, expected, invoked] of [
 }
 
 // Simulate a proxy outage without modifying a live project or contacting a provider.
-for (const fault of ['missing stop confirmation', 'invalid completion payload']) {
+for (const fault of ['missing stop confirmation', 'invalid completion payload', 'dropped workflow step', 'unrecorded workflow step']) {
   test('worker does not strand an active claim on ' + fault, { timeout: 15_000 }, async (t) => {
     const f = await fixture(t);
     let deliveries = 0;
+    let stepWrites = 0;
     const proxy = createServer(async (request, response) => {
       const chunks = [];
       for await (const chunk of request) chunks.push(chunk);
@@ -724,6 +725,14 @@ for (const fault of ['missing stop confirmation', 'invalid completion payload'])
       if (request.url === '/api/queue/complete' && ++deliveries === 1 && fault === 'invalid completion payload') {
         response.writeHead(400);
         response.end('{"error":"invalid report"}');
+        return;
+      }
+      if (request.url === '/api/queue/step' && (
+        fault === 'unrecorded workflow step' || (fault === 'dropped workflow step' && ++stepWrites === 1)
+      )) {
+        const step = JSON.parse(Buffer.concat(chunks).toString('utf8'));
+        response.writeHead(200, { 'Content-Type': 'application/json' });
+        response.end(JSON.stringify({ event: { ...step, stepStatus: step.status } }));
         return;
       }
       try {
@@ -743,16 +752,24 @@ for (const fault of ['missing stop confirmation', 'invalid completion payload'])
     await f.add();
     await f.finish();
     const worker = f.worker('http://127.0.0.1:' + proxy.address().port);
-    await until(async () => (await f.snapshot()).status === 'failed', 'Worker stranded a running claim after ' + fault);
+    const status = fault === 'dropped workflow step' ? 'review' : 'failed';
+    await until(async () => (await f.snapshot()).status === status, 'Worker stranded a running claim after ' + fault);
     await stop(worker);
     if (fault === 'missing stop confirmation') {
       assert(!existsSync(f.launched));
     } else {
-      assert.equal(deliveries, 2);
+      assert.equal(deliveries, fault === 'unrecorded workflow step' ? 3 : 2);
       assert.equal((await readFile(f.launched, 'utf8')).trim().split('\n').length, 1);
     }
     const note = (await f.api('memory?taskId=local')).memories[0];
-    assert.equal(note.runStatus, 'failed');
+    assert.equal(note.runStatus, status);
     assert(!note.approvedAt && !note.evidence.testLog);
+    if (fault === 'unrecorded workflow step') {
+      assert.match((await f.snapshot()).summary, /Chưa đủ điều kiện Chờ duyệt.*Review/);
+    }
+    if (fault === 'dropped workflow step') {
+      assert.equal(stepWrites, 2);
+      assert.equal((await f.snapshot()).steps[0].evidence, 'reviewed the code');
+    }
   });
 }

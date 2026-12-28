@@ -181,6 +181,8 @@ Log JSON của Axum có `workflow.cli.started`, `workflow.cli.exited`, `workflow
 
 **Thử lại** và **Trả lời & tiếp tục** tạo lượt mới và tiếp tục sau các bước liên tiếp đã có bằng chứng của lượt trước, nếu thẻ, quy trình, repo, SHA gốc và bản sao Git vẫn khớp. Worker dùng lại commit cục bộ của lượt trước khi commit đó đã được ghi nhận. Mỗi bước khôi phục ghi mã lượt nguồn. Khi đầu vào đã thay đổi, bản sao đã mất hoặc có thay đổi chưa commit, worker chạy lại để lấy bằng chứng mới và giữ bản sao cũ để đối chiếu.
 
+Khi nhận báo cáo thành công của lượt worker có quy trình khai báo `doneGate`, Axum chỉ chuyển sang **Chờ duyệt** sau khi tất cả bước thuộc đúng lượt đã hoàn thành hoặc bỏ qua có lý do. Bước có `doneGate` cần bằng chứng. API trả `422 workflow_evidence_required` kèm các bước còn thiếu và điều kiện của từng bước. Nếu CLI đã báo bằng chứng hợp lệ, worker gửi lại đúng các bước bị thiếu và thử nộp lại trong cùng lượt.
+
 Kiểm thử server từ thư mục `my-app-web`:
 
 ```bash

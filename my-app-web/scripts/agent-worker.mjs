@@ -91,7 +91,20 @@ async function postJson(path, body, traceId = createTraceId()) {
     taskId: body?.cardId,
     runId: body?.runId,
   });
-  if (!res.ok) throw Object.assign(new Error(`${path} HTTP ${res.status}`), { status: res.status });
+  if (!res.ok) {
+    const error = Object.assign(new Error(`${path} HTTP ${res.status}`), { status: res.status });
+    if (path === '/api/queue/complete' && res.status === 422) {
+      const details = await res.json().catch(() => null);
+      if (details?.code === 'workflow_evidence_required' && Array.isArray(details.blockers)) {
+        error.reviewBlockers = details.blockers;
+        const reasons = { incomplete: 'chưa xong trong lượt này', missing_evidence: 'thiếu bằng chứng', missing_skip_reason: 'thiếu lý do bỏ qua' };
+        const steps = details.blockers.slice(0, 4).map((step) => `${step.title || step.stepId}: ${reasons[step.reason] || 'chưa đạt điều kiện'}`);
+        const remaining = details.blockers.length - steps.length;
+        error.reviewGateSummary = `Chưa đủ điều kiện Chờ duyệt. ${steps.join('; ')}${remaining ? ` và ${remaining} bước khác` : ''}.`.slice(0, 1200);
+      }
+    }
+    throw error;
+  }
   return res.json();
 }
 
@@ -560,6 +573,7 @@ async function runCli(task, factory, model, root, matched) {
       : operational ? `CLI chưa xác định được quyết định cần người dùng. ${report.summary}` : report.summary;
     return {
       summary, exitCode: operational || report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
+      verifiedSteps: report.outcome === 'done' ? report.steps : [],
       memory: { ...report.memory, handoff: [handoff, research, readingReview, report.memory.handoff, operational && report.question].filter(Boolean).join('\n\n').slice(0, 16_000) },
       ...observed,
     };
@@ -637,7 +651,7 @@ async function loop() {
           branch: task.taskBranch || task.branch,
           model,
         });
-        const result = await runCli(task, factory, model, root, projectMatched === true);
+        const { verifiedSteps = [], ...result } = await runCli(task, factory, model, root, projectMatched === true);
         const doneTraceId = createTraceId();
         let body = {
           ...identity(task),
@@ -646,6 +660,7 @@ async function loop() {
         };
         let completion;
         let fallback = false;
+        let replayedProof = false;
         // Never start the CLI again to retry delivery of a result.
         for (let attempt = 1; ; attempt += 1) {
           try {
@@ -669,13 +684,26 @@ async function loop() {
             }
             break;
           } catch (error) {
+            if (!replayedProof && error.reviewBlockers?.length) {
+              replayedProof = true;
+              const steps = error.reviewBlockers.map(({ stepId }) => verifiedSteps.find((step) => step.stepId === stepId));
+              if (steps.every(Boolean) && !closing && await checkShouldStop(task.cardId, task.runId) === false) {
+                try {
+                  await publishReport(task, { source: 'final', steps });
+                  logWorker('info', 'task.proof_replayed', { ...identity(task), count: steps.length });
+                  continue;
+                } catch (replayError) {
+                  logWorker('warn', 'task.proof_replay_failed', { ...identity(task), status: replayError.status });
+                }
+              }
+            }
             if (!fallback && [400, 413, 422].includes(error.status)) {
               // A permanent validation error must not leave a claim running forever.
               // Only send a minimal failure for the same run, never replay the CLI.
               fallback = true;
               body = {
                 ...identity(task), outcome: 'failed', exitCode: 1,
-                summary: 'Máy chủ từ chối báo cáo của CLI (HTTP ' + error.status + '). Kiểm tra lại bản sao và dữ liệu bàn giao.',
+                summary: error.reviewGateSummary || ('Máy chủ từ chối báo cáo của CLI (HTTP ' + error.status + '). Kiểm tra lại bản sao và dữ liệu bàn giao.'),
                 memory: { handoff: result.memory?.handoff?.split('\n').slice(0, 2).join('\n').slice(0, 1200) },
               };
               continue;

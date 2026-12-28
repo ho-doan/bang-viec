@@ -136,6 +136,23 @@ pub struct ResumeCheckpoint {
     pub summary: Option<String>,
 }
 
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowReviewBlocker {
+    pub step_id: String,
+    pub title: String,
+    pub reason: WorkflowReviewBlockerReason,
+    pub requirement: Option<String>,
+}
+
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum WorkflowReviewBlockerReason {
+    Incomplete,
+    MissingEvidence,
+    MissingSkipReason,
+}
+
 #[derive(Clone, Debug, Default, Deserialize, Serialize)]
 #[serde(rename_all = "camelCase")]
 pub struct QueueTask {

@@ -2,6 +2,7 @@ use axum::Json;
 use axum::extract::RawQuery;
 use axum::extract::State;
 use axum::http::StatusCode;
+use axum::response::{IntoResponse, Response};
 use serde_json::Value;
 use serde_json::json;
 
@@ -9,6 +10,7 @@ use bangviec_app_server_protocol::protocol::queue::QueueTask;
 use bangviec_app_server_protocol::protocol::queue::StepStatus;
 use bangviec_app_server_protocol::protocol::queue::TargetRole;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
+use bangviec_app_server_protocol::protocol::queue::WorkflowReviewBlocker;
 
 use super::ApiError;
 use super::ApiResult;
@@ -355,12 +357,23 @@ pub(crate) async fn progress(
     Ok(result)
 }
 
+enum CompletionReply {
+    Blocked {
+        run_id: Option<String>,
+        blockers: Vec<WorkflowReviewBlocker>,
+    },
+    Saved {
+        payload: Value,
+        task: Box<QueueTask>,
+    },
+}
+
 pub(crate) async fn complete(
     State(state): State<AppState>,
     BridgeJson(body): BridgeJson,
-) -> ApiResult {
+) -> Result<Response, ApiError> {
     let requested_run = body["runId"].as_str().map(str::to_owned);
-    let (mut result, task) = update_queue(state.clone(), move |state, queue| {
+    let reply = update_queue(state.clone(), move |state, queue| {
         let (Some(card_id), Some(agent_id)) = (text(&body["cardId"]), text(&body["agentId"]))
         else {
             return Err(ApiError::bad_request("Thiếu cardId hoặc agentId"));
@@ -382,6 +395,20 @@ pub(crate) async fn complete(
             || exit_code.as_ref().is_some_and(|n| n.as_i64() != Some(0));
         validate_evidence(&body["evidence"])?;
         let context = memory_context(&body["memory"])?;
+        if !failed
+            && let Some(task) = queue.task(card_id).filter(|task| {
+                task.assigned_agent_id.as_deref() == Some(agent_id)
+                    && task.run_id.as_deref() == body["runId"].as_str()
+            })
+        {
+            let blockers = Queue::review_blockers(task);
+            if !blockers.is_empty() {
+                return Ok(CompletionReply::Blocked {
+                    run_id: task.run_id.clone(),
+                    blockers,
+                });
+            }
+        }
         let (task, memory) = queue
             .complete(
                 CompleteTask {
@@ -408,16 +435,27 @@ pub(crate) async fn complete(
             )
             .map_err(memory_store_error)?
             .ok_or_else(|| ApiError::not_found("Không tìm thấy tác vụ"))?;
-        if task.status == TaskStatus::NeedsDecision {
-            return Ok((Json(
-                json!({ "task": task, "memory": null, "pendingMemory": memory, "requeued": false }),
-            ), task));
-        }
-        Ok((Json(
-            json!({ "task": task, "memory": memory, "requeued": true }),
-        ), task))
+        let payload = if task.status == TaskStatus::NeedsDecision {
+            json!({ "task": task, "memory": null, "pendingMemory": memory, "requeued": false })
+        } else {
+            json!({ "task": task, "memory": memory, "requeued": true })
+        };
+        Ok(CompletionReply::Saved {
+            payload,
+            task: Box::new(task),
+        })
     })
     .await?;
+    let (mut result, task) = match reply {
+        CompletionReply::Saved { payload, task } => (Json(payload), task),
+        CompletionReply::Blocked { run_id, blockers } => {
+            tracing::warn!(target: "bangviec.workflow", event = "workflow.review.blocked", run_id = ?run_id, count = blockers.len());
+            return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
+                "error": "Chưa đủ bằng chứng để đưa lượt này sang Chờ duyệt. Cập nhật các bước còn thiếu cho đúng lượt rồi gửi lại.",
+                "code": "workflow_evidence_required", "runId": run_id, "blockers": blockers,
+            }))).into_response());
+        }
+    };
     if task.status == TaskStatus::Review
         && state.project_root().is_some()
         && let Some(run_id) = requested_run.filter(|id| task.run_id.as_deref() == Some(id.as_str()))
@@ -476,7 +514,7 @@ pub(crate) async fn complete(
         reported_steps = reported,
         resolved_steps = resolved
     );
-    Ok(result)
+    Ok(result.into_response())
 }
 
 pub(crate) async fn stop_poll(

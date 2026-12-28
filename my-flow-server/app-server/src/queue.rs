@@ -19,6 +19,9 @@ use bangviec_app_server_protocol::protocol::queue::QueueTask;
 use bangviec_app_server_protocol::protocol::queue::StepStatus;
 use bangviec_app_server_protocol::protocol::queue::TaskDetails;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
+use bangviec_app_server_protocol::protocol::queue::{
+    WorkflowReviewBlocker, WorkflowReviewBlockerReason,
+};
 use chrono::Utc;
 use indexmap::IndexMap;
 use serde_json::Number;
@@ -88,6 +91,57 @@ impl Default for Queue {
 }
 
 impl Queue {
+    pub(crate) fn review_blockers(task: &QueueTask) -> Vec<WorkflowReviewBlocker> {
+        use WorkflowReviewBlockerReason::{Incomplete, MissingEvidence, MissingSkipReason};
+
+        let gate = |step: &Value| {
+            step["doneGate"]
+                .as_str()
+                .map(str::trim)
+                .is_some_and(|value| !value.is_empty())
+        };
+        if task.status != TaskStatus::Running
+            || task.stop_requested == Some(true)
+            || task.claim_request_id.is_none()
+            || !task.workflow_id.as_ref().is_some_and(Option::is_some)
+            || !task.steps.iter().flatten().any(gate)
+        {
+            return Vec::new();
+        }
+        task.steps
+            .iter()
+            .flatten()
+            .filter_map(|step| {
+                let requirement = step["doneGate"].as_str().map(str::trim).and_then(nonempty);
+                let present = |field| {
+                    step[field]
+                        .as_str()
+                        .map(str::trim)
+                        .and_then(nonempty)
+                        .is_some()
+                };
+                let reason = match (
+                    step["runId"].as_str() == task.run_id.as_deref(),
+                    step["status"].as_str(),
+                ) {
+                    (true, Some("done")) if requirement.is_some() && !present("evidence") => {
+                        MissingEvidence
+                    }
+                    (true, Some("skipped")) if !present("note") => MissingSkipReason,
+                    (true, Some("done" | "skipped")) => return None,
+                    _ => Incomplete,
+                };
+                let id = step["id"].as_str().unwrap_or_default();
+                Some(WorkflowReviewBlocker {
+                    step_id: id.to_owned(),
+                    title: step["title"].as_str().unwrap_or(id).to_owned(),
+                    reason,
+                    requirement: requirement.map(str::to_owned),
+                })
+            })
+            .collect()
+    }
+
     pub(crate) fn revision(&self) -> u64 {
         self.revision
     }

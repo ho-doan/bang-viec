@@ -9,6 +9,67 @@ use crate::common::post;
 use crate::common::test_router;
 
 #[tokio::test]
+async fn workflow_completion_gate_requires_current_run_proof() {
+    let directory = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(directory.path()), None);
+    let task = json!({
+        "cardId":"work", "boardId":"team", "title":"Proof before review", "workflowId":"wf_bugfix",
+        "steps":[
+            {"id":"diagnose", "title":"Đối chiếu nguyên nhân", "doneGate":"Ghi kết quả đối chiếu"},
+            {"id":"verify", "title":"Chạy kiểm thử", "doneGate":"Ghi kết quả kiểm thử"}
+        ]
+    });
+    let (status, _) = post(&app, "/api/queue/sync", json!({"tasks":[task]})).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, claim) = post(
+        &app,
+        "/api/queue/claim",
+        json!({"agentId":"codex", "newOnly":true}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
+    let run = &claim["task"]["runId"];
+    let completion = json!({"cardId":"work", "agentId":"codex", "runId":run, "outcome":"done"});
+    let (_, _, before) = call(&app, "GET", "/api/queue", "", &[]).await;
+
+    let (status, blocked) = post(&app, "/api/queue/complete", completion.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(blocked["code"], "workflow_evidence_required");
+    assert_eq!(blocked["runId"], *run);
+    assert_eq!(blocked["blockers"][0]["stepId"], "diagnose");
+    assert_eq!(
+        blocked["blockers"][0]["requirement"],
+        "Ghi kết quả đối chiếu"
+    );
+    assert_eq!(blocked["blockers"][1]["reason"], "incomplete");
+    let (_, _, after) = call(&app, "GET", "/api/queue", "", &[]).await;
+    assert_eq!(before["revision"], after["revision"]);
+    assert_eq!(after["tasks"][0]["status"], "running");
+
+    let step = |id, status| json!({"cardId":"work", "agentId":"codex", "runId":run, "stepId":id, "status":status});
+    let (status, _) = post(&app, "/api/queue/step", step("diagnose", "done")).await;
+    assert_eq!(status, StatusCode::OK);
+    let mut skipped = step("verify", "skipped");
+    skipped["note"] = json!("Phép kiểm này không áp dụng với diff chỉ tài liệu.");
+    let (status, _) = post(&app, "/api/queue/step", skipped).await;
+    assert_eq!(status, StatusCode::OK);
+    let (status, blocked) = post(&app, "/api/queue/complete", completion.clone()).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert_eq!(blocked["blockers"].as_array().unwrap().len(), 1);
+    assert_eq!(blocked["blockers"][0]["reason"], "missing_evidence");
+
+    let mut verified = step("diagnose", "done");
+    verified["evidence"] = json!("Đối chiếu đường đọc fixture và lưu kết quả.");
+    let (status, _) = post(&app, "/api/queue/step", verified).await;
+    assert_eq!(status, StatusCode::OK);
+    for _ in 0..2 {
+        let (status, completed) = post(&app, "/api/queue/complete", completion.clone()).await;
+        assert_eq!(status, StatusCode::OK);
+        assert_eq!(completed["task"]["status"], "review");
+    }
+}
+
+#[tokio::test]
 async fn jira_ingest_holds_incomplete_checkout_in_backlog_without_a_browser() {
     let directory = tempfile::tempdir().unwrap();
     let app = test_router(memory_file(directory.path()), None);

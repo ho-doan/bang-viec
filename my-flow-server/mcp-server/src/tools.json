@@ -654,7 +654,7 @@
     "path": "/api/queue/complete",
     "definition": {
       "name": "complete_task",
-      "description": "Save a run snapshot and its workflow steps. Nonzero exit codes fail the run. Include actual proof and memory. A verified local checkout completing to review may return pickBranch or pickBranchError. Review still requires a human decision. For needs_decision the first report is saved as pendingMemory and the task stays paused.",
+      "description": "Save a run snapshot and its workflow steps. Nonzero exit codes fail the run. For a workflow with a doneGate claimed with newOnly, record all steps for that run, including evidence for each doneGate or a reason for skipping a step, before submitting a successful completion. A gated completion returns workflow_evidence_required with the steps to fix. A verified local checkout completing to review may return pickBranch or pickBranchError. Review still requires a human decision. For needs_decision the first report is saved as pendingMemory and the task stays paused.",
       "inputSchema": {
         "type": "object",
         "properties": {
