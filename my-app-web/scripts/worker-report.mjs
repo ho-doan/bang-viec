@@ -75,8 +75,11 @@ export function parseReport(output, task) {
   // The step that needs a decision remains open, even if the CLI calls it failed.
   const lastStep = report.steps.at(-1);
   const waitingAtLastStep = outcome === 'needs_decision' && lastStep?.status === 'failed';
-  const checkedSteps = report.steps.map((step, index) =>
-    checkedStep(step, index, template[index], waitingAtLastStep ? 'failed' : outcome, report.steps.length)
+  // Keep the execution prefix when the CLI describes handoff after a failed step.
+  const failedIndex = outcome === 'failed' ? report.steps.findIndex((step) => step?.status === 'failed') : -1;
+  const execution = failedIndex < 0 ? report.steps : report.steps.slice(0, failedIndex + 1);
+  const checkedSteps = execution.map((step, index) =>
+    checkedStep(step, index, template[index], waitingAtLastStep ? 'failed' : outcome, execution.length)
   );
   const steps = waitingAtLastStep ? checkedSteps.slice(0, -1) : checkedSteps;
   return {

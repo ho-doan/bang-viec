@@ -12,6 +12,7 @@ pub(crate) struct StartupConfig {
     pub(crate) agent_worker: Option<PathBuf>,
     pub(crate) memory_file: PathBuf,
     pub(crate) project_root: PathBuf,
+    pub(crate) checkout_roots: Vec<PathBuf>,
     pub(crate) notify_dev_ready: bool,
     pub(crate) log_level: String,
     pub(crate) token: Option<String>,
@@ -86,6 +87,15 @@ impl StartupConfig {
                 )?,
             },
             project_root,
+            checkout_roots: setting("BANGVIEC_CHECKOUT_ROOTS")
+                .map(|paths| {
+                    env::split_paths(&paths)
+                        .filter(|path| path.is_absolute())
+                        .filter_map(|path| path.canonicalize().ok())
+                        .filter(|path| path.is_dir())
+                        .collect()
+                })
+                .unwrap_or_default(),
             review_worker: setting("BANGVIEC_REVIEW_WORKER")
                 .map(PathBuf::from)
                 .unwrap_or_else(|| web_dir.join("scripts/perplexity/worker.mjs")),

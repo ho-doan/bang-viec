@@ -77,9 +77,9 @@ async function fixture(t, { preflight } = {}) {
   });
   let port = 0;
   let server;
-  const boot = async (managed = false) => {
+  const boot = async (managed = false, options = {}) => {
     if (server) await stop(server);
-    server = start(serverBin, managed ? ['--manage-workers'] : [], { PORT: String(port) });
+    server = start(serverBin, managed ? ['--manage-workers'] : [], { PORT: String(port), ...options });
     port = await until(() => server.logs.match(/BANGVIEC_READY=(\d+)/)?.[1], 'Server startup failed');
   };
   await boot();
@@ -208,6 +208,54 @@ test('a mismatched checkout waits for a decision before Perplexity or the CLI', 
   await stop(worker);
   assert.equal(git(f.repo, 'status', '--porcelain'), '');
   assert.equal(await readFile(join(f.repo, 'tracked.txt'), 'utf8'), 'base\n');
+});
+
+test('one managed server runs a card in its configured repo and picks the commit there', { timeout: 20000 }, async (t) => {
+  const f = await fixture(t);
+  const external = await repository();
+  const module = await repository();
+  t.after(async () => {
+    await rm(external.directory, { recursive: true, force: true });
+    await rm(module.directory, { recursive: true, force: true });
+  });
+  const origin = 'https://example.test/routed-project.git';
+  git(external.repo, 'remote', 'add', 'origin', origin);
+  git(external.repo, 'checkout', '-b', 'origin-fixture');
+  git(external.repo, '-c', 'protocol.file.allow=always', 'submodule', 'add', '--', module.repo, 'packages/SDK');
+  await writeFile(join(external.repo, 'remote-base.txt'), 'origin base\n');
+  git(external.repo, 'add', 'remote-base.txt');
+  git(external.repo, 'commit', '-m', 'Newer origin base');
+  const remoteBase = git(external.repo, 'rev-parse', 'HEAD');
+  git(external.repo, 'update-ref', 'refs/remotes/origin/main', remoteBase);
+  git(external.repo, 'checkout', 'main');
+  git(external.repo, 'branch', '-D', 'origin-fixture');
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['codex'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true, { BANGVIEC_CHECKOUT_ROOTS: external.repo });
+  await f.add({ title: 'merge', ticketKey: 'AT-700', repoUrl: origin, workflowId: 'wf_feature' });
+  await f.finish();
+  const task = await until(async () => {
+    const current = await f.snapshot();
+    if (current.status === 'review') return current;
+  }, 'Routed task did not reach review');
+  const commit = task.evidence.commit;
+  await until(() => {
+    try { return git(external.repo, 'rev-parse', 'refs/heads/pick/AT-700') === commit; } catch { return false; }
+  }, 'Pick was not created in the routed repository');
+  const run = JSON.parse((await readFile(f.launched, 'utf8')).trim());
+  const receipt = JSON.parse(await readFile(join(run.cwd, '..', 'run.json'), 'utf8'));
+  assert.equal(receipt.projectRoot, f.repo);
+  assert.equal(receipt.checkoutRoot, external.repo);
+  assert.equal(receipt.base, remoteBase);
+  assert.deepEqual(receipt.missingSubmodules, []);
+  const sdk = join(run.cwd, 'packages', 'SDK');
+  assert.equal(git(sdk, 'rev-parse', 'HEAD'), module.sha);
+  assert.equal(git(sdk, 'remote'), '');
+  assert.equal(git(external.repo, 'rev-parse', 'main'), external.sha);
+  assert.equal(git(f.repo, 'rev-parse', 'main'), f.sha);
+  assert.throws(() => git(f.repo, 'rev-parse', '--verify', 'refs/heads/pick/AT-700'));
 });
 
 test('review approval imports only the confirmed worker commit and leaves drafts alone', { timeout: 20000 }, async (t) => {

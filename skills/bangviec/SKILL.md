@@ -23,7 +23,7 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 ## Nạp task có đủ ngữ cảnh
 
 1. Xác định phạm vi nạp và bảng đích. Với Jira, dùng skill hoặc connector của project để tìm theo mã hay bộ lọc được yêu cầu. Đọc chi tiết từng ticket trước khi tạo thẻ. Khi ticket thiếu mô tả, phạm vi hoặc tiêu chí, đọc ticket cha và các bình luận, đặc tả hoặc PR liên quan trực tiếp. Ghi rõ thông tin lấy từ ticket cha và chỉ dùng phần áp dụng cho thẻ đang nạp.
-2. Giữ mã ticket, tiêu đề, link nguồn và mức ưu tiên theo dữ liệu đọc được. Ghi trạng thái và người phụ trách ở nguồn trong mô tả nếu có. Với việc cần checkout, xác định repo và nhánh gốc từ ticket, đặc tả hoặc PR rồi lưu vào trường `repoUrl` và `baseBranch`. Nếu chưa xác minh được hoặc đường nạp chưa lưu hai trường này, giữ thẻ ở Backlog và ghi điều còn thiếu. Chọn mẫu quy trình theo việc thực tế, chẳng hạn spike cần kiểm chứng giả thuyết hoặc PR review cần xác định mốc so sánh.
+2. Giữ mã ticket, tiêu đề, link nguồn và mức ưu tiên theo dữ liệu đọc được. Ghi trạng thái và người phụ trách ở nguồn trong mô tả nếu có. Với việc cần checkout, xác định repo và nhánh gốc từ ticket, đặc tả hoặc PR rồi lưu vào trường `repoUrl` và `baseBranch`. Nếu ticket thiếu nhánh, đọc ticket đối ứng FE/BE và nhánh đích hiện tại của PR liên quan. Đối chiếu các PR cùng đợt release giữa hai repo và kiểm tra nhánh trong repo của thẻ trước khi dùng. Ghi nguồn suy ra nhánh trên thẻ. Nếu vẫn thiếu căn cứ hoặc đường nạp chưa lưu hai trường này, giữ thẻ ở Backlog và ghi điều còn thiếu. Chọn mẫu quy trình theo việc thực tế, chẳng hạn spike cần kiểm chứng giả thuyết hoặc PR review cần xác định mốc so sánh.
 3. Viết mô tả để người thực hiện biết bắt đầu từ đâu. Dùng các mục sau cho thẻ có nguồn bên ngoài:
 
    - **Phạm vi và bối cảnh** — nêu mục tiêu, hành vi hiện tại và mong muốn, phần việc cụ thể, điều kiện hoặc phụ thuộc đã biết. Với lỗi, giữ điều kiện và bước tái hiện từ nguồn.
@@ -36,9 +36,11 @@ BảngViệc phục vụ nhiều project. Repo chứa mã nguồn của ứng d�
 
 ## Kiểm tra trước khi đưa sang Ready
 
-Với thẻ cần checkout, đọc lại `repoUrl` và `baseBranch` trên chính thẻ. Đối chiếu `repoUrl` với `origin` hoặc đường dẫn Git thực tế của worker. Kiểm tra `baseBranch` tồn tại dưới `refs/heads/` ở checkout đó và đối chiếu SHA với mốc yêu cầu. Bảng hoặc ticket có tên đúng vẫn có thể nằm trong workspace của repo khác. Nếu không khớp, giữ thẻ ở Backlog và dùng workspace phục vụ checkout đúng khi giao việc. Kiểm tra lại cả repo và nhánh trước khi đưa một lượt lỗi về Ready.
+Với thẻ cần checkout, đọc lại `repoUrl` và `baseBranch` trên chính thẻ. Đối chiếu `repoUrl` với `origin` hoặc đường dẫn Git thực tế. Worker tự chọn repo gốc của phiên hoặc một checkout khớp trong `BANGVIEC_CHECKOUT_ROOTS`. Với checkout bổ sung, đối chiếu `refs/remotes/origin/<baseBranch>` trước nhánh local và ghi SHA dùng để chạy. Khi checkout đã có trên máy, cấu hình đường dẫn đó và giữ hàng đợi trong cùng phiên. Chỉ giữ Backlog nếu chưa tìm được checkout phù hợp hoặc chưa xác định được mốc nhánh. Kiểm tra lại cả repo và nhánh trước khi đưa một lượt lỗi về Ready.
 
 Worker kiểm tra repo và nhánh trước khi chạy các bước đã cấu hình trên thẻ. Đọc thứ tự và công cụ từ workflow của lượt. Nếu cần quyết định về checkout, nêu mã thẻ, repo và nhánh được yêu cầu, checkout thực tế và thông tin cụ thể cần xác nhận. Khi xem trace, phân biệt bước cuối đã `done` với lỗi phát sinh sau đó bằng `lastLog` và các sự kiện của cùng `runId`.
+
+Yêu cầu worker tự đối chiếu source, test và bằng chứng đã nạp, rồi làm tiếp các phần độc lập trong phạm vi được giao. Ghi rõ điều kiện bàn giao cục bộ và điều kiện kiểm thử tích hợp trước phát hành trong tiêu chí thẻ. Nếu thay đổi tiêu chí khi thẻ đang `needs_decision`, dừng đúng lượt rồi đồng bộ lại nội dung thẻ vào hàng đợi trước khi giao lại. Đọc payload lượt mới để xác nhận worker thực sự nhận tiêu chí cập nhật.
 
 ## Bắt đầu và tiếp tục công việc
 

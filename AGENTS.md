@@ -10,7 +10,7 @@ Bảng AstroStage trong workspace của repo này dùng để theo dõi việc �
 
 ## Tra cứu code
 
-Trong repo có `.codegraph/`, dùng `codegraph_explore` hoặc `codegraph explore` trước khi tìm hay đọc source. Khi chưa có index, dùng Serena để tìm symbol và `rg` để tìm văn bản. Khi cần tham chiếu kiến trúc Codex, dùng checkout cục bộ `~/Documents/code/rust/openai-codex`.
+Dùng Serena để tìm và đọc code, ưu tiên symbol và tham chiếu liên quan. Có thể dùng CodeGraph để định hướng khi repo có index. Khi cần tham chiếu kiến trúc Codex, dùng checkout cục bộ `~/Documents/code/rust/openai-codex`.
 
 ## Ranh giới các phần
 

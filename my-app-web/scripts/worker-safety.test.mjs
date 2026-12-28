@@ -95,6 +95,17 @@ test('a failed step at the decision point stays open and the question is preserv
   assert.throws(() => parse({ ...waiting, steps: [firstStep, report.steps[1]] }));
 });
 
+test('a failed report keeps its execution prefix and preserves the handoff', () => {
+  const failed = { stepId: report.steps[0].stepId, status: 'failed', note: 'A dependency needs a change.' };
+  const summary = 'Identified the dependency that blocks implementation.';
+  const handoff = 'Update the shared dependency before resuming implementation.';
+  const result = parse({ outcome: 'failed', summary, steps: [failed, report.steps[1]], memory: { handoff } });
+  assert.equal(result.summary, summary);
+  assert.deepEqual(result.steps, [failed]);
+  assert.equal(result.memory.handoff, handoff);
+  assert.throws(() => parse({ outcome: 'failed', steps: [report.steps[1], failed] }));
+});
+
 test('streamed steps must match the current run and the final proof without duplicate writes', async () => {
   const sent = [];
   const feed = liveSteps(task, (step) => sent.push(step));

@@ -26,6 +26,7 @@ const RETRY_DELAY: Duration = Duration::from_secs(30);
 struct Dispatcher {
     script: PathBuf,
     root: PathBuf,
+    checkout_roots: Vec<PathBuf>,
     url: String,
     token: Option<String>,
     children: HashMap<&'static str, ChildStdin>,
@@ -59,6 +60,7 @@ pub(crate) fn start(
     let dispatcher = Dispatcher {
         script: script.to_path_buf(),
         root: config.project_root.clone(),
+        checkout_roots: config.checkout_roots.clone(),
         url: format!("http://{}", SocketAddr::new(ip, address.port())),
         token: config.token.clone(),
         children: HashMap::new(),
@@ -176,6 +178,8 @@ impl Dispatcher {
     }
 
     fn spawn(&mut self, agent: &'static str) -> std::io::Result<()> {
+        let checkout_roots =
+            std::env::join_paths(&self.checkout_roots).map_err(std::io::Error::other)?;
         let mut command = Command::new("node");
         command
             .arg(&self.script)
@@ -190,6 +194,7 @@ impl Dispatcher {
             .arg(&self.root)
             // Closing the parent end tells the worker to stop its CLI process group.
             .stdin(Stdio::piped())
+            .env("BANGVIEC_CHECKOUT_ROOTS", checkout_roots)
             .env_remove("AGENT_BRIDGE_TOKEN");
         if let Some(token) = &self.token {
             command.env("AGENT_BRIDGE_TOKEN", token);

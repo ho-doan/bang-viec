@@ -1,7 +1,7 @@
 use std::io;
 use std::io::Write;
 use std::net::SocketAddr;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::sync::Mutex;
 use std::sync::MutexGuard;
@@ -51,6 +51,7 @@ pub(crate) struct AppState(Arc<SharedState>);
 
 struct SharedState {
     project_root: Option<PathBuf>,
+    checkout_roots: Vec<PathBuf>,
     queue: Mutex<QueueStore>,
     memory: Mutex<MemoryStore>,
     workflows: Mutex<WorkflowStore>,
@@ -63,6 +64,10 @@ struct SharedState {
 impl AppState {
     pub(crate) fn project_root(&self) -> Option<&std::path::Path> {
         self.0.project_root.as_deref()
+    }
+
+    pub(crate) fn allows_checkout_root(&self, root: &Path) -> bool {
+        self.project_root() == Some(root) || self.0.checkout_roots.iter().any(|path| path == root)
     }
     pub(crate) fn queue(&self) -> MutexGuard<'_, QueueStore> {
         self.0
@@ -112,6 +117,7 @@ pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
         config.token.as_deref(),
         Some(config.review_worker.clone()),
         Some(config.project_root.clone()),
+        config.checkout_roots.clone(),
     );
     let dist = &config.dist_dir;
     #[cfg(feature = "embedded-web")]
@@ -156,7 +162,7 @@ pub(crate) fn api_router(
     worker: Option<PathBuf>,
     project_root: Option<PathBuf>,
 ) -> Router {
-    api_and_state(memory_file, token, worker, project_root).0
+    api_and_state(memory_file, token, worker, project_root, Vec::new()).0
 }
 
 fn api_and_state(
@@ -164,6 +170,7 @@ fn api_and_state(
     token: Option<&str>,
     worker: Option<PathBuf>,
     project_root: Option<PathBuf>,
+    checkout_roots: Vec<PathBuf>,
 ) -> (Router, AppState) {
     let memory = MemoryStore::load(memory_file.to_owned());
     let queue = QueueStore::load(memory_file, &memory);
@@ -173,6 +180,7 @@ fn api_and_state(
     }
     let state = AppState(Arc::new(SharedState {
         project_root,
+        checkout_roots,
         queue: Mutex::new(queue),
         memory: Mutex::new(memory),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),

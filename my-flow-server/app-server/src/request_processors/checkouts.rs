@@ -25,6 +25,7 @@ struct RunReceipt {
     card_id: String,
     run_id: String,
     project_root: Option<PathBuf>,
+    checkout_root: Option<PathBuf>,
     branch: String,
     start: String,
     base: Option<String>,
@@ -39,6 +40,8 @@ pub(crate) struct RunCheckout {
     pub(crate) start_commit: String,
     #[serde(skip)]
     pub(crate) base_commit: Option<String>,
+    #[serde(skip)]
+    pub(crate) checkout_root: Option<PathBuf>,
 }
 
 pub(crate) async fn list(State(state): State<AppState>, RawQuery(query): RawQuery) -> ApiResult {
@@ -176,6 +179,7 @@ fn find_checkouts(
                 branch: receipt.branch,
                 start_commit: receipt.start,
                 base_commit: receipt.base,
+                checkout_root: receipt.checkout_root,
             },
         ));
     }

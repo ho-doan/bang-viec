@@ -123,6 +123,8 @@ npm start        # Axum phục vụ web và API, tự mở worker khi có việc
 
 Production mặc định dùng cổng 3000. Khi **Tự động nhận việc khi sang Ready** bật, Axum khởi chạy worker Codex, Cursor hoặc Kiro theo cấu hình project. Mỗi tiến trình nhận tối đa một lượt rồi thoát. Việc mới trong hàng đợi đánh thức bộ điều phối ngay cả khi trình duyệt đã đóng. Các CLI tương ứng cần được cài và đăng nhập trên máy chạy production. Worker do Axum khởi chạy kết nối qua loopback, nên dùng `HOST=127.0.0.1` hoặc bind mọi địa chỉ với token đã cấu hình.
 
+Để dùng một phiên BảngViệc với nhiều repo, khai báo các checkout đã có trên máy trong `BANGVIEC_CHECKOUT_ROOTS` bằng đường dẫn tuyệt đối, phân cách theo `PATH` của hệ điều hành. Worker khớp `repoUrl` trên thẻ với `origin` hoặc đường dẫn đã khai báo. Với repo bổ sung, worker ưu tiên mốc nhánh theo dõi `origin` đã có cục bộ và tạo bản sao riêng từ mốc đó. Với submodule đã có ở checkout nguồn, worker sao chép đúng commit được repo ghim bằng Git cục bộ. Bộ nhớ và hàng đợi vẫn thuộc phiên BảngViệc, còn nhánh `pick/` được tạo trong repo đã thực hiện lượt.
+
 Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec-app-server` từ thư mục `my-app-web` sau khi build. Truyền `--manage-workers` để chạy giống `npm start`. Axum lưu hàng đợi theo project vào `queue.json` cạnh dữ liệu Bộ nhớ. Mỗi kho chỉ có một tiến trình server giữ khóa. API `/api/memory` đọc và ghi tại `~/.bangviec/projects/<tên-project>-<id>/memories.json`. Mỗi workspace có ID theo đường dẫn tuyệt đối đã chuẩn hoá. Nếu project chưa có file memory, server tự sao chép file `.bangviec-data/memories.json` của workspace cũ vào kho mới, khi file cũ tồn tại.
 
 ### API Tổng quan

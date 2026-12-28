@@ -43,9 +43,6 @@ fn merge_reviewed_run(
     let _operation = MERGING
         .try_lock()
         .map_err(|_| ApiError::conflict("Đang merge một lượt khác. Hãy thử lại."))?;
-    let root = state
-        .project_root()
-        .ok_or_else(|| ApiError::conflict("Máy chủ chưa có repo để merge."))?;
     let task = state
         .queue()
         .read()
@@ -98,6 +95,7 @@ fn merge_reviewed_run(
         .filter(|commit| full_hash(commit) && note.evidence.commit == *commit)
         .ok_or_else(|| ApiError::conflict("SHA đã duyệt khác SHA worker bàn giao hoặc chưa đủ."))?;
     let checkout = completed_checkout(state, &task, &request.run_id)?;
+    let root = source_checkout_root(state, &checkout)?;
     let name = &task.details.base_branch;
     let merge_commit = merge_commit(
         root,
@@ -160,18 +158,44 @@ fn completed_checkout(
     Ok(checkout)
 }
 
+fn source_checkout_root<'a>(
+    state: &'a AppState,
+    checkout: &'a checkouts::RunCheckout,
+) -> Result<&'a Path, ApiError> {
+    let root = checkout
+        .checkout_root
+        .as_deref()
+        .or_else(|| state.project_root())
+        .ok_or_else(|| ApiError::conflict("Không có repo nguồn cho lượt này."))?;
+    if !state.allows_checkout_root(root) || root.canonicalize().ok().as_deref() != Some(root) {
+        return Err(ApiError::conflict(
+            "Repo nguồn của lượt không nằm trong các checkout đã cấu hình.",
+        ));
+    }
+    Ok(root)
+}
+
 pub(super) fn publish_pick_branch(
     state: &AppState,
     task: &QueueTask,
     run_id: &str,
     commit: &str,
 ) -> Result<String, ApiError> {
-    let root = state
-        .project_root()
-        .ok_or_else(|| ApiError::conflict("Máy chủ chưa có repo để tạo nhánh pick."))?;
     let checkout = completed_checkout(state, task, run_id)?;
+    let root = source_checkout_root(state, &checkout)?;
     let source_base = verify_checkout(&checkout, commit)?;
-    let base_ref = format!("refs/heads/{}", task.details.base_branch);
+    let name = &task.details.base_branch;
+    let origin_ref = format!("refs/remotes/origin/{name}");
+    let base_ref = if state.project_root() != Some(root)
+        && git(root, &["show-ref", "--verify", "--quiet", &origin_ref])
+            .map_err(storage_error)?
+            .status
+            .success()
+    {
+        origin_ref
+    } else {
+        format!("refs/heads/{name}")
+    };
     checked(
         root,
         &["merge-base", "--is-ancestor", source_base, &base_ref],
