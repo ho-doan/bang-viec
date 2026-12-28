@@ -77,28 +77,63 @@ function cloneAtCommit(source, destination, commit) {
   git(destination, ['remote', 'remove', 'origin']);
 }
 
+const safeGitPath = (path) => path && !isAbsolute(path) && path.split('/').every((part) =>
+  part && part !== '.' && part !== '..' && part.toLowerCase() !== '.git');
+
+function localSubmodule(source, checkout, path, commit, names) {
+  if (source.worktree) {
+    const local = join(source.worktree, path);
+    try {
+      if (realpathSync(local) === local && repositoryRoot(local) === local &&
+          git(local, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], true) === commit) {
+        return { path: local, worktree: local, gitDir: commonGitDir(local) };
+      }
+    } catch {
+      // A checkout without a worktree may still have the pinned object in the local cache.
+    }
+  }
+  const name = names.get(path);
+  if (!safeGitPath(name)) return null;
+  const cached = join(source.gitDir, 'modules', name);
+  try {
+    if (realpathSync(cached) === cached &&
+        git(checkout, ['--git-dir', cached, 'rev-parse', '--verify', '--quiet', `${commit}^{commit}`], true) === commit) {
+      return { path: cached, gitDir: cached };
+    }
+  } catch {
+    // The module is unavailable locally. Never fetch an address from .gitmodules.
+  }
+  return null;
+}
+
+function commonGitDir(worktree) {
+  return realpathSync(git(worktree, ['rev-parse', '--path-format=absolute', '--git-common-dir']));
+}
+
 function populateSubmodules(source, checkout, fromRoot = '') {
   const missing = [];
   const entries = git(checkout, ['ls-tree', '-r', '-z', '--full-tree', 'HEAD']).split('\0');
+  const names = new Map();
+  if (entries.some((entry) => entry.startsWith('160000 ')) && existsSync(join(checkout, '.gitmodules'))) {
+    const records = git(checkout, ['config', '--blob', 'HEAD:.gitmodules', '--null', '--get-regexp', '^submodule\\..*\\.path$'], true) || '';
+    for (const record of records.split('\0')) {
+      const separator = record.indexOf('\n');
+      if (separator > 0) names.set(record.slice(separator + 1), record.slice('submodule.'.length, separator - '.path'.length));
+    }
+  }
   for (const entry of entries) {
     const link = /^160000 commit (\w+)\t([\s\S]+)$/.exec(entry);
     if (!link) continue;
     const [, commit, path] = link;
+    if (!safeGitPath(path)) throw new Error('Đường dẫn submodule trong checkout không hợp lệ.');
     const name = join(fromRoot, path);
-    const local = join(source, path);
-    const destination = join(checkout, path);
-    try {
-      if (isAbsolute(path) || path.split('/').some((part) => part === '..' || part === '.git') ||
-          realpathSync(local) !== local || repositoryRoot(local) !== local ||
-          git(local, ['rev-parse', '--verify', '--quiet', `${commit}^{commit}`], true) !== commit) {
-        missing.push(name);
-        continue;
-      }
-    } catch {
+    const local = localSubmodule(source, checkout, path, commit, names);
+    if (!local) {
       missing.push(name);
       continue;
     }
-    cloneAtCommit(local, destination, commit);
+    const destination = join(checkout, path);
+    cloneAtCommit(local.path, destination, commit);
     git(destination, ['checkout', '--detach', commit, '--']);
     missing.push(...populateSubmodules(local, destination, name));
   }
@@ -210,7 +245,7 @@ export function prepareCheckout(
   // Copy only from the configured checkout. The isolated repositories have no remotes.
   cloneAtCommit(resume?.source ?? root, cwd, start);
   git(cwd, ['checkout', '--no-track', '-B', branch, start, '--']);
-  checkout.missingSubmodules = populateSubmodules(root, cwd);
+  checkout.missingSubmodules = populateSubmodules({ worktree: root, gitDir: commonGitDir(root) }, cwd);
   if (resume && JSON.stringify(checkout.missingSubmodules) !== JSON.stringify(resume.missingSubmodules)) {
     throw new CheckpointChangedError('Các submodule hiện có khác lượt đã lưu.');
   }

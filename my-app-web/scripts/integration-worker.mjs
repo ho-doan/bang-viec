@@ -121,6 +121,23 @@ const gate = setInterval(() => {
     execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'worker change']);
   }
   if (info.title === 'empty') return;
+  if (['local test permission', 'product choice', 'missing prerequisite'].includes(info.title)) {
+    const first = info.steps.some(step => step.stepId === 'design');
+    const actions = {
+      'local test permission': 'local_test',
+      'product choice': 'product_choice',
+      'missing prerequisite': 'missing_prerequisite',
+    };
+    if (!first && !(info.title === 'product choice' ? prompt.includes('Use the existing contract') : prompt.includes('Worker đã kiểm tra quyền'))) process.exit(2);
+    const report = {
+      taskId:info.taskId, agentId:info.agentId, runId:info.runId, summary:'Decision fixture',
+      outcome:first ? 'needs_decision' : 'done',
+      decisionAction: actions[info.title], question:'Provide the remaining decision?',
+      steps:[{stepId:first ? 'design' : 'check', status:'done', evidence:'Verification evidence'}],
+    };
+    console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text: 'BANGVIEC_REPORT ' + JSON.stringify(report) } }));
+    return;
+  }
   if (info.title === 'resume test') {
     const firstAttempt = !fs.existsSync(path.join(__dirname, 'attempted'));
     if (firstAttempt) {
@@ -206,7 +223,7 @@ test('a missing Perplexity login fails its step before a CLI starts', { timeout:
   await stop(worker);
 });
 
-test('a mismatched checkout waits for a decision before Perplexity or the CLI', { timeout: 20000 }, async (t) => {
+test('a mismatched checkout reports a technical failure before Perplexity or the CLI', { timeout: 20000 }, async (t) => {
   const f = await fixture(t, { preflight: 'failed' });
   await f.add({ title: 'wrong checkout', repoUrl: 'https://example.com/another/project.git', workflowId: 'wf_bugfix',
     steps: [{ id: 'perplexity_preflight', title: 'Perplexity' }, { id: 'check', title: 'Verify' }],
@@ -214,19 +231,65 @@ test('a mismatched checkout waits for a decision before Perplexity or the CLI', 
   const worker = f.worker();
   await until(async () => {
     const task = await f.snapshot();
-    if (task.status !== 'needs_decision') return;
-    assert.match(task.decisionQuestion, /example\.com\/another\/project/);
-    assert.ok(task.decisionQuestion.includes(f.repo));
-    assert.match(task.decisionQuestion, /trường Repository/);
+    if (task.status !== 'failed') return;
+    assert.match(task.summary, /example\.com\/another\/project/);
+    assert.ok(task.summary.includes(f.repo));
+    assert.match(task.summary, /trường Repository/);
+    assert.equal(task.decisionQuestion ?? null, null);
     assert.ok(task.steps.every((step) => (step.status ?? 'pending') === 'pending'));
     assert.ok(!existsSync(f.reviews));
     assert.ok(!existsSync(f.launched));
     return task;
-  }, 'Mismatched checkout did not preserve the decision request');
+  }, 'Mismatched checkout did not report the technical blocker');
   await stop(worker);
   assert.equal(git(f.repo, 'status', '--porcelain'), '');
   assert.equal(await readFile(join(f.repo, 'tracked.txt'), 'utf8'), 'base\n');
 });
+
+for (const [title, expected] of [
+  ['local test permission', 'review'], ['product choice', 'needs_decision'], ['missing prerequisite', 'failed'],
+]) {
+  test(`worker routes ${title} to ${expected}`, { timeout: 20000 }, async (t) => {
+    const f = await fixture(t, { preflight: 'succeeded' });
+    await f.add({ title, workflowId: 'wf_feature', steps: [
+      { id: 'perplexity_preflight', title: 'Research' },
+      { id: 'design', title: 'Design', doneGate: 'Show design' },
+      { id: 'check', title: 'Verify', doneGate: 'Show result' },
+    ] });
+    await f.finish();
+    const worker = f.worker();
+    const finished = await until(async () => {
+      const task = await f.snapshot();
+      if (['failed', 'review', 'needs_decision'].includes(task.status)) return task;
+    }, 'Worker did not finish');
+    assert.equal(finished.status, expected, finished.summary);
+    const launches = (await readFile(f.launched, 'utf8')).trim().split('\n').map(JSON.parse);
+    assert.deepEqual(launches.map(({ steps }) => steps), expected === 'review' ? [['design', 'check'], ['check']] : [['design', 'check']]);
+    assert.equal((await readFile(f.reviews, 'utf8')).trim().split('\n').length, 1);
+    assert.equal(finished.decisionQuestion ?? null, expected === 'needs_decision' ? 'Provide the remaining decision?' : null);
+    if (expected === 'review') {
+      assert.equal(launches[0].cwd, launches[1].cwd);
+      assert.equal(launches[0].id, launches[1].id);
+      assert.ok(finished.steps.every(step => step.status === 'done'));
+    }
+    if (expected === 'needs_decision') {
+      const answered = await f.api('queue/decision', {
+        cardId: 'local', runId: finished.runId, answer: 'Use the existing contract', resumeToReady: true,
+      });
+      assert.equal(answered.task.resumeCheckpoint.runId, finished.runId);
+      const resumed = await until(async () => {
+        const task = await f.snapshot();
+        if (task.status === 'review') return task;
+      }, 'Decision did not resume the remaining step');
+      assert.notEqual(resumed.runId, finished.runId);
+      assert.match(resumed.steps[1].note, new RegExp(finished.runId));
+      const all = (await readFile(f.launched, 'utf8')).trim().split('\n').map(JSON.parse);
+      assert.deepEqual(all.map(({ steps }) => steps), [['design', 'check'], ['check']]);
+      assert.equal((await readFile(f.reviews, 'utf8')).trim().split('\n').length, 1);
+    }
+    await stop(worker);
+  });
+}
 
 for (const change of ['none', 'base', 'criteria']) {
   test(`retry ${change === 'none' ? 'resumes at the failed step' : `reruns after ${change} changes`}`, { timeout: 22000 }, async (t) => {
@@ -295,6 +358,7 @@ test('one managed server runs a card in its configured repo and picks the commit
   git(external.repo, 'commit', '-m', 'Newer origin base');
   const remoteBase = git(external.repo, 'rev-parse', 'HEAD');
   git(external.repo, 'update-ref', 'refs/remotes/origin/main', remoteBase);
+  git(external.repo, 'submodule', 'deinit', '--', 'packages/SDK');
   git(external.repo, 'checkout', 'main');
   git(external.repo, 'branch', '-D', 'origin-fixture');
   const config = await f.api('agents');

@@ -44,6 +44,8 @@ Yêu cầu worker tự đối chiếu source, test và bằng chứng đã nạp
 
 Khi thử lại một lượt lỗi hoặc đã dừng, gửi đúng `previousRunId`. Worker kiểm tra đầu vào và checkout trước khi dùng lại các bước đã có bằng chứng, rồi tiếp tục từ bước chưa hoàn thành. Kiểm tra log có mã lượt nguồn và bước bắt đầu mới. Chạy lại từ đầu khi thay đổi phạm vi, quy trình, repo, SHA gốc hoặc khi bản sao cũ thiếu mốc Git có thể khôi phục.
 
+Worker kiểm tra checkout và khôi phục submodule từ Git cục bộ trước workflow. Khi thiếu điều kiện kỹ thuật, ghi điều kiện còn thiếu vào báo cáo lỗi. Khi CLI hỏi quyền cục bộ đã được cấp, worker xử lý một lần trong cùng checkout và giữ các bước đã xong. Dùng **Cần quyết định** cho phần thực sự cần người dùng chọn hoặc cấp quyền. Khi trả lời và tiếp tục, kiểm tra worker khôi phục checkpoint còn phù hợp. Lưu thay đổi phạm vi hoặc tiêu chí vào thẻ trước khi giao lại để worker kiểm tra lại từ đầu khi cần.
+
 ## Bắt đầu và tiếp tục công việc
 
 1. Đọc `get_overview`, `get_queue`, `get_workflows` và `get_agent_settings` khi cần. Đọc để trả lời câu hỏi thì giữ nguyên dữ liệu. `claim_task` có thể nhận một thẻ khác đang Ready. Chỉ gọi khi được giao làm worker và đã kiểm tra các thẻ đủ điều kiện.

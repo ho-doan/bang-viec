@@ -173,6 +173,10 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
       'Tiếp tục theo danh sách bước còn lại ở dưới. Báo cáo chỉ gồm các bước còn lại.',
     ].filter(Boolean).join('\n'));
   }
+  if (task.continuation) parts.push(task.continuation);
+  if (checkout.missingSubmodules.length) {
+    parts.push(`Đã kiểm tra trước khi chạy: kho Git cục bộ thiếu commit ghim của ${checkout.missingSubmodules.join(', ')}. Tiếp tục các bước độc lập; nếu một bước thực sự cần module thiếu, ghi điều kiện kỹ thuật đã kiểm tra trong báo cáo lỗi.`);
+  }
   if (task.revisionFeedback) {
     parts.push(`Yêu cầu chỉnh sửa từ vòng duyệt trước:\n${task.revisionFeedback}`);
   }
@@ -191,6 +195,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   if (perm.askBeforeDeploy !== false) ask.push('deploy');
   if (ask.length) parts.push(`Cần quyết định trước khi ${ask.join(', ')}. Chỉ thực hiện phần đã được cho phép trong phạm vi công việc.`);
   parts.push('Chỉ trả outcome=needs_decision khi đã làm hết phần độc lập và còn một quyết định ngoài phạm vi được phép hoặc một dữ kiện thực sự chặn bước kế tiếp. Dùng câu trả lời đã có để tiếp tục và chỉ hỏi lại khi có bằng chứng mới làm đổi quyết định. Trong question, ghi điều đã xác minh, phần bị chặn và đúng một quyết định hoặc dữ kiện cần cung cấp. Nếu lỗi nằm ở cấu hình, ghi tên trường trên thẻ và giá trị cần sửa. Chỉ worker được quyền cập nhật bảng và Bộ nhớ.');
+  parts.push('Báo lỗi thiếu checkout, công cụ hoặc môi trường bằng outcome=failed và nêu dữ kiện thiếu. Nếu cần một quyết định của người dùng, thêm decisionAction: task_scope, product_choice, external_approval hoặc quyền cụ thể đang bị khoá: local_edit, local_test, isolated_submodule_edit, delete_source. Sửa source, sửa bản sao submodule trong phạm vi và chạy test cục bộ là quyền mặc định của lượt ghi mã.');
   const stepLines = task.steps.map((s, i) =>
     `  ${i + 1}. [${s.stage || 'task'}] ${s.title} (id: ${s.id}, tool: ${s.tool || 'auto'}, gate: ${s.doneGate || 'pass'})`
   );
@@ -203,7 +208,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '') {
   parts.push('Worker báo tiến độ trong khi CLI chạy. Nếu outcome là done, steps phải chứa từng mã bước đúng thứ tự và mỗi mã một lần. Dùng skipped cùng note cho bước không áp dụng và done cùng evidence khi đã đạt điều kiện. Với needs_decision, chỉ ghi các bước đã hoàn thành hoặc bỏ qua trước điểm dừng. Nếu bị chặn ngay ở bước đầu, dùng steps: []. Ghi phần còn thiếu trong question và để bước bị chặn ngoài steps. Với failed, giữ thứ tự các bước đã xử lý và có thể đánh dấu bước cuối là failed. Không ghi bằng chứng chưa kiểm chứng hoặc chép dữ liệu bí mật.');
   parts.push('Ghi sai lệch phát hiện được vào deviations với id ổn định, kind (coordination, execution, workflow, revision), expected, observed, evidence, cause, correction, prevention. Khi kiểm lại cùng sai lệch của thẻ chỉ ghi id và verification kèm kết quả kiểm chứng. Ghi luồng trước và sau sửa bằng Mermaid kèm diễn giải. Bỏ trường không áp dụng. Worker sẽ đo diff và commit độc lập.');
   parts.push('Kết thúc bằng đúng một dòng bắt đầu bằng BANGVIEC_REPORT và một dấu cách rồi đến JSON hợp lệ, không dùng khối Markdown. Chọn outcome là done, failed hoặc needs_decision. Không kèm lời dẫn hoặc giải thích sau JSON. Bắt buộc giữ nguyên taskId, agentId, runId của lượt này. Thay toàn bộ ví dụ bằng kết quả thực tế, gồm đủ các bước đã làm theo thứ tự.');
-  parts.push('Khi checkout sai ngay từ đầu, trả outcome: "needs_decision", question nêu repo và nhánh cần xác nhận, steps: []. Mẫu done dưới đây chỉ áp dụng khi công việc đã hoàn tất.');
+  parts.push('Khi điều kiện thực thi sai ngay từ đầu, trả outcome: "failed", nêu điều kiện kỹ thuật trong summary và dùng steps: []. Mẫu done dưới đây chỉ áp dụng khi công việc đã hoàn tất.');
   parts.push(JSON.stringify({
     taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', question: '',
     steps: task.steps.map(({ id }) => ({ stepId: id, status: 'done', note: '', evidence: '' })),
@@ -441,6 +446,14 @@ async function runCli(task, factory, model, root, matched) {
     }
     const resumedSteps = checkpoint?.steps ?? [];
     const cliTask = { ...task, resumedSteps, steps: cliSteps(task.steps.slice(resumedSteps.length)) };
+    checkout ??= prepareCheckout(root, task, undefined, target);
+    handoff = `Bản sao ${checkout.cwd}\nNhánh ${checkout.branch} · Gốc ${checkout.base} · Bắt đầu ${checkout.start}`;
+    if (checkout.missingSubmodules.length) {
+      const missing = `Submodule chưa có commit được ghim trong kho Git cục bộ: ${checkout.missingSubmodules.join(', ')}`;
+      handoff += `\n${missing}`;
+      await progress(task, missing);
+    }
+    logWorker('info', 'checkout.prepared', { ...identity(task), ...checkout, checkoutRoot: target.root, readOnly });
     if (checkpoint) {
       await publishReport(task, { source: 'checkpoint', steps: resumedSteps.map((step) => ({
         stepId: step.id, status: step.status, evidence: step.evidence,
@@ -458,12 +471,6 @@ async function runCli(task, factory, model, root, matched) {
       research = await reviewBeforeCoding(task, poll, deadline);
     }
     const memories = await fetchRelevantMemories(task);
-    checkout ??= prepareCheckout(root, task, undefined, target);
-    handoff = `Bản sao ${checkout.cwd}\nNhánh ${checkout.branch} · Gốc ${checkout.base} · Bắt đầu ${checkout.start}`;
-    if (checkout.missingSubmodules.length) {
-      handoff += `\nSubmodule chưa có commit được ghim trong checkout nguồn: ${checkout.missingSubmodules.join(', ')}`;
-    }
-    logWorker('info', 'checkout.prepared', { ...identity(task), ...checkout, checkoutRoot: target.root, readOnly });
     if (!cliTask.steps.length) {
       const prior = memories.find((memory) => memory.runId === checkpoint.runId);
       const readingReview = await reviewMemory(task, prior ?? {}, poll, deadline);
@@ -475,66 +482,89 @@ async function runCli(task, factory, model, root, matched) {
         ...evidenceFromCheckout(),
       };
     }
-    const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research);
-    const command = factory(prompt, model, readOnly, noShell);
-    const profile = await loadAgentProfile();
-    if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
-      throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
-    }
+    const execute = async (cliTask) => {
+      const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research);
+      const command = factory(prompt, model, readOnly, noShell);
+      const profile = await loadAgentProfile();
+      if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
+        throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
+      }
+      if (await poll() !== false || closing) throw new Error('Không xác nhận được quyền khởi chạy CLI.');
+      const timeoutMs = deadline - Date.now();
+      if (timeoutMs <= 0) throw new Error('Hết thời gian thực thi trước khi CLI bắt đầu.');
+      const live = agentId === 'kiro'
+        ? liveSteps(cliTask, ({ stepId }) => {
+            const index = task.steps.findIndex((step) => step.id === stepId);
+            return progress(task, `Đang làm bước ${index + 1} · ${task.steps[index].title}`, stepId);
+          }, { progressOnly: true })
+        : liveSteps(cliTask, (step) => publishReport(task, { source: 'live', steps: [step] }));
+      let processStart = Promise.resolve();
+      let pid;
+      const lifecycle = (cliEvent, extra, message) => postJson('/api/queue/progress', {
+        ...identity(task), cliEvent, pid, ...extra, message,
+      }).catch((error) => {
+        logWorker('warn', 'cli.trace_failed', { ...identity(task), cliEvent, status: error.status });
+      });
+      const cli = await runProcess({
+        onOutput: live.push,
+        onSpawn: (processId) => {
+          pid = processId;
+          processStart = lifecycle('started', {}, `Tiến trình CLI đã khởi chạy. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`);
+        },
+        ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs, poll,
+        heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
+      });
+      await processStart;
+      if (pid) await lifecycle('exited', { exitCode: cli.exitCode }, `Tiến trình CLI đã thoát với mã ${cli.exitCode}.`);
+      await live.finish();
+      if (cli.exitCode) return { error: failure(cli.summary, cli.exitCode) };
+      const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
+      if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
+      return { report, steps: live.remaining(report) };
+    };
+
     await progress(task, `Đã kiểm tra ${readOnly ? 'quyền chỉ đọc' : 'bản sao riêng'}. ${handoff}`);
-    if (await poll() !== false || closing) throw new Error('Không xác nhận được quyền khởi chạy CLI.');
-    const timeoutMs = deadline - Date.now();
-    if (timeoutMs <= 0) throw new Error('Hết thời gian thực thi trước khi CLI bắt đầu.');
-    const live = agentId === 'kiro'
-      ? liveSteps(cliTask, ({ stepId }) => {
-          const index = task.steps.findIndex((step) => step.id === stepId);
-          return progress(task, `Đang làm bước ${index + 1} · ${task.steps[index].title}`, stepId);
-        }, { progressOnly: true })
-      : liveSteps(cliTask, (step) => publishReport(task, { source: 'live', steps: [step] }));
-    let processStart = Promise.resolve();
-    let pid;
-    const lifecycle = (cliEvent, extra, message) => postJson('/api/queue/progress', {
-      ...identity(task), cliEvent, pid, ...extra, message,
-    }).catch((error) => {
-      logWorker('warn', 'cli.trace_failed', { ...identity(task), cliEvent, status: error.status });
-    });
-    const cli = await runProcess({
-      onOutput: live.push,
-      onSpawn: (processId) => {
-        pid = processId;
-        processStart = lifecycle('started', {}, `Tiến trình CLI đã khởi chạy. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`);
-      },
-      ...command, env: cliEnv, cwd: checkout.cwd, timeoutMs, poll,
-      heartbeat: () => progress(task, `CLI còn hoạt động. Nhánh ${checkout.branch} · SHA ban đầu ${checkout.start}.`),
-    });
-    await processStart;
-    if (pid) await lifecycle('exited', { exitCode: cli.exitCode }, `Tiến trình CLI đã thoát với mã ${cli.exitCode}.`);
-    await live.finish();
-    if (cli.exitCode) return failure(cli.summary, cli.exitCode);
+    const alreadyAllowed = new Set();
+    if (!readOnly) {
+      alreadyAllowed.add('local_edit');
+      alreadyAllowed.add('local_test');
+      alreadyAllowed.add('isolated_submodule_edit');
+      if (task.permissions?.askBeforeDelete === false) alreadyAllowed.add('delete_source');
+    }
+    let attempt = await execute(cliTask);
+    if (attempt.error) return attempt.error;
+    const initial = attempt.report;
+    const alreadyPermitted = initial.outcome === 'needs_decision' && alreadyAllowed.has(initial.decisionAction);
+    const unclassified = initial.outcome === 'needs_decision' && !initial.decisionAction;
+    const remaining = cliTask.steps.slice(initial.steps.length);
+    if ((alreadyPermitted || unclassified) && remaining.length) {
+      await publishReport(task, { source: 'final', steps: attempt.steps });
+      const continuation = alreadyPermitted
+        ? 'Worker đã kiểm tra quyền: thao tác cục bộ vừa hỏi đã được phép. Tự thực hiện và tiếp tục trên các file hiện tại.'
+        : 'Lượt vừa rồi chưa phân loại được câu hỏi. Dùng quyền cục bộ sẵn có để tiếp tục, báo lỗi kỹ thuật nếu thiếu điều kiện, và chỉ trả câu hỏi có decisionAction nếu thực sự cần người dùng quyết định.';
+      const completed = initial.steps.map((step, index) => `${cliTask.steps[index].title}: ${step.evidence || step.note || step.status}`);
+      await progress(task, 'Worker đã xử lý lại câu hỏi ngay trên bản sao hiện tại và giữ các bước đã hoàn thành.');
+      attempt = await execute({ ...cliTask, steps: remaining, continuation: [continuation, ...completed].join('\n') });
+      if (attempt.error) return attempt.error;
+    }
+    const { report, steps } = attempt;
+    const operational = report.outcome === 'needs_decision' && (
+      alreadyAllowed.has(report.decisionAction) || !report.decisionAction || report.decisionAction === 'missing_prerequisite'
+    );
+    await publishReport(task, { ...report, question: operational ? undefined : report.question, source: 'final', steps });
     const observed = evidenceFromCheckout();
-    const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
-    if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
-    await publishReport(task, { ...report, source: 'final', steps: live.remaining(report) });
     const readingReview = report.outcome === 'done' && memoryReviewIndex >= 0
       ? await reviewMemory(task, report.memory, poll, deadline) : '';
+    const summary = operational && report.decisionAction === 'missing_prerequisite'
+      ? `Thiếu điều kiện thực thi. ${report.summary}`
+      : operational ? `CLI chưa xác định được quyết định cần người dùng. ${report.summary}` : report.summary;
     return {
-      summary: report.summary, exitCode: report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
-      memory: { ...report.memory, handoff: [handoff, research, readingReview, report.memory.handoff].filter(Boolean).join('\n\n').slice(0, 16_000) },
+      summary, exitCode: operational || report.outcome === 'failed' ? 1 : 0, branch: checkout.branch,
+      memory: { ...report.memory, handoff: [handoff, research, readingReview, report.memory.handoff, operational && report.question].filter(Boolean).join('\n\n').slice(0, 16_000) },
       ...observed,
     };
   } catch (error) {
-    if (error instanceof CheckoutTargetError) {
-      try {
-        if (await poll() === false) {
-          const summary = error.message;
-          const question = error.question;
-          await publishReport(task, { steps: [], question });
-          return { summary, exitCode: 0, memory: { workSummary: summary, handoff: question } };
-        }
-      } catch (decisionError) {
-        return failure(`${error.message} ${decisionError.message}`);
-      }
-    }
+    if (error instanceof CheckoutTargetError) return failure(error.question || error.message);
     return failure(error.message || 'Không xác nhận được kết quả CLI.');
   }
 }

@@ -7,6 +7,7 @@ use bangviec_app_server_protocol::protocol::queue::ResumeCheckpoint;
 use bangviec_app_server_protocol::protocol::queue::TaskDetails;
 use bangviec_app_server_protocol::protocol::queue::TaskStatus;
 use bangviec_app_server_protocol::protocol::workspace::Workspace;
+use bangviec_app_server_protocol::protocol::workspace::{Board, Card};
 use chrono::Utc;
 use serde_json::Value;
 use serde_json::json;
@@ -22,6 +23,44 @@ use crate::wire::now;
 use crate::wire::text_or_empty;
 use crate::wire::truncate;
 use crate::wire::truthy;
+
+fn workspace_ready_item(board: &Board, card: &Card, task: &QueueTask) -> Value {
+    let previous_run_id = card.metadata.get("currentRunId").and_then(Value::as_str);
+    let labels = board
+        .labels
+        .iter()
+        .filter(|label| card.label_ids.contains(&label.id))
+        .map(|label| &label.name)
+        .collect::<Vec<_>>();
+    let mut item = json!({
+        "cardId": card.id, "boardId": board.id, "title": card.title,
+        "description": card.description, "priority": card.priority, "labels": labels,
+        "preferredAgentId": task.preferred_agent_id,
+        "previousRunId": previous_run_id,
+        "queuedAt": card.updated_at,
+    });
+    for key in [
+        "ticketKey",
+        "repoUrl",
+        "baseBranch",
+        "taskBranch",
+        "acceptanceCriteria",
+        "complexity",
+        "workflowId",
+        "guardrails",
+        "permissions",
+        "decisionAnswer",
+        "revisionFeedback",
+    ] {
+        if let Some(value) = card.metadata.get(key) {
+            item[key] = value.clone();
+        }
+    }
+    if let Some(steps) = card.metadata.get("workflowSteps") {
+        item["steps"] = steps.clone();
+    }
+    item
+}
 
 fn retry_scope(task: &QueueTask) -> Value {
     let steps: Vec<_> = task
@@ -49,7 +88,10 @@ fn retry_scope(task: &QueueTask) -> Value {
     ])
 }
 
-fn checkpoint_for_retry(task: &QueueTask, previous_run: Option<&str>) -> Option<ResumeCheckpoint> {
+pub(super) fn checkpoint_for_retry(
+    task: &QueueTask,
+    previous_run: Option<&str>,
+) -> Option<ResumeCheckpoint> {
     let run_id = task
         .run_id
         .as_ref()
@@ -137,44 +179,43 @@ impl Queue {
                 {
                     continue;
                 }
-                let labels = board
-                    .labels
-                    .iter()
-                    .filter(|label| card.label_ids.contains(&label.id))
-                    .map(|label| &label.name)
-                    .collect::<Vec<_>>();
-                let mut item = json!({
-                    "cardId": card.id, "boardId": board.id, "title": card.title,
-                    "description": card.description, "priority": card.priority, "labels": labels,
-                    "preferredAgentId": task.preferred_agent_id,
-                    "previousRunId": previous_run_id,
-                    "queuedAt": card.updated_at,
-                });
-                for key in [
-                    "ticketKey",
-                    "repoUrl",
-                    "baseBranch",
-                    "taskBranch",
-                    "acceptanceCriteria",
-                    "complexity",
-                    "workflowId",
-                    "guardrails",
-                    "permissions",
-                    "decisionAnswer",
-                    "revisionFeedback",
-                ] {
-                    if let Some(value) = card.metadata.get(key) {
-                        item[key] = value.clone();
-                    }
-                }
-                if let Some(steps) = card.metadata.get("workflowSteps") {
-                    item["steps"] = steps.clone();
-                }
-                incoming.push(item);
+                incoming.push(workspace_ready_item(board, card, task));
             }
         }
         self.sync_ready_items(&incoming);
         self.revision != revision
+    }
+
+    pub(crate) fn refresh_answered_card(&mut self, workspace: &Workspace, card_id: &str) {
+        let Some(task) = self.tasks.get(card_id) else {
+            return;
+        };
+        let Some(board) = workspace
+            .boards
+            .iter()
+            .find(|board| board.id == task.board_id)
+        else {
+            return;
+        };
+        let Some(card) = board.cards.get(card_id) else {
+            return;
+        };
+        let previous_run = card.metadata.get("currentRunId").and_then(Value::as_str);
+        if previous_run != task.run_id.as_deref() {
+            if let Some(task) = self.tasks.get_mut(card_id) {
+                task.resume_checkpoint = None;
+            }
+            return;
+        }
+        let mut item = workspace_ready_item(board, card, task);
+        item.as_object_mut()
+            .expect("workspace task object")
+            .remove("decisionAnswer");
+        let protected_until = task.protected_until;
+        self.sync_ready_items(&[item]);
+        if let Some(task) = self.tasks.get_mut(card_id) {
+            task.protected_until = protected_until;
+        }
     }
 
     pub(crate) fn remove_unconfigured_ready(&mut self, workspace: &Workspace) {

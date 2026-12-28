@@ -82,9 +82,13 @@ export function parseReport(output, task) {
     checkedStep(step, index, template[index], waitingAtLastStep ? 'failed' : outcome, execution.length)
   );
   const steps = waitingAtLastStep ? checkedSteps.slice(0, -1) : checkedSteps;
+  const decisionAction = ['local_edit', 'local_test', 'isolated_submodule_edit', 'delete_source',
+    'task_scope', 'product_choice', 'external_approval', 'missing_prerequisite'].includes(report.decisionAction)
+    ? report.decisionAction : undefined;
   return {
     outcome, summary: report.summary.trim().slice(0, 1300), steps, memory: memoryFields(report.memory),
     question: outcome === 'needs_decision' ? report.question.trim().slice(0, 1200) : undefined,
+    decisionAction: outcome === 'needs_decision' ? decisionAction : undefined,
   };
 }
 

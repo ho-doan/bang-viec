@@ -556,7 +556,7 @@ impl Queue {
         task.decision_answer = Some(Some(truncate(answer.trim(), 1200)));
         task.decision_question = Some(None);
         if resume {
-            task.resume_checkpoint = None;
+            task.resume_checkpoint = sync::checkpoint_for_retry(task, task.run_id.as_deref());
             task.status = TaskStatus::Ready;
             task.stop_requested = Some(false);
             task.protected_until = Some(Utc::now().timestamp_millis() + PROTECTION_MS);

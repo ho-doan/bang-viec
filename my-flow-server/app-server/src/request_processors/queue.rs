@@ -572,13 +572,40 @@ pub(crate) async fn decision(
                     "Câu trả lời không thuộc lượt đang chờ quyết định.",
                 ));
             }
+            let resume = truthy(&body["resumeToReady"]);
+            let workspace = if resume {
+                state
+                    .workspace()
+                    .read()
+                    .map_err(super::workspace::storage_error)?
+                    .workspace
+            } else {
+                None
+            };
+            let card = workspace
+                .as_ref()
+                .and_then(|workspace| {
+                    workspace
+                        .boards
+                        .iter()
+                        .find(|board| board.id == pending.board_id)
+                })
+                .and_then(|board| board.cards.get(card_id));
+            if card.is_some_and(crate::workspace_store::checkout_configuration_missing) {
+                return Err(ApiError::conflict(
+                    "Thiếu repository hoặc nhánh gốc trên thẻ.",
+                ));
+            }
             let mut context = completion_memory(pending, Default::default());
             context.fallback_summary = Some(decision_summary(pending, Some(answer)));
             // A user may already have corrected the report after receiving it.
             context.evidence = Value::Null;
             state.memory().upsert(context).map_err(memory_store_error)?;
-            let task = queue.answer(card_id, answer, truthy(&body["resumeToReady"]));
-            return Ok(Json(json!({ "ok": true, "task": task })));
+            queue.answer(card_id, answer, resume);
+            if let Some(workspace) = workspace.as_ref() {
+                queue.refresh_answered_card(workspace, card_id);
+            }
+            return Ok(Json(json!({ "ok": true, "task": queue.task(card_id) })));
         }
         let question = text(&body["question"])
             .ok_or_else(|| ApiError::bad_request("Thiếu question hoặc answer"))?;
