@@ -1,6 +1,5 @@
 import { createSlice, current, type PayloadAction } from '@reduxjs/toolkit';
 import type {
-  AgentCliKey,
   Board,
   BoardTheme,
   Card,
@@ -119,7 +118,7 @@ export interface CardPatch {
   labelIds?: string[];
   assigneeIds?: string[];
   agentStatus?: CardAgentStatus;
-  assignedAgentId?: AgentCliKey | null;
+  assignedAgentId?: Card['assignedAgentId'];
   agentBranch?: string | null;
   agentSummary?: string | null;
   currentRunId?: string | null;

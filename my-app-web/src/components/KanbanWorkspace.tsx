@@ -336,8 +336,9 @@ function KanbanWorkspaceInner() {
   const dispatchCardToAgent = useCallback(
     (
       cardId: string,
-      agentId: AgentCliKey,
-      runId: string
+      agentId: string,
+      runId: string,
+      startedAt: string,
     ) => {
       const state = store.getState();
       const board =
@@ -345,11 +346,11 @@ function KanbanWorkspaceInner() {
         state.workspace.boards[0];
       const card = board?.cards[cardId];
       const agent = state.agents.agents.find((a) => a.id === agentId);
-      if (!board || !card || !agent || !runId) return false;
+      if (!board || !card || !runId) return false;
 
       const replacesRun = card.currentRunId !== runId;
       const runningCol = board.columns.find((c) => c.role === 'running');
-      dispatch(assignAgentToCard({ agentId, cardId }));
+      if (agent) dispatch(assignAgentToCard({ agentId: agent.id, cardId }));
 
       if (runningCol && card.columnId !== runningCol.id) {
         dispatch(
@@ -375,7 +376,7 @@ function KanbanWorkspaceInner() {
             } : {}),
             currentRunId: runId,
             runSource: 'worker',
-            runStartedAt: new Date().toISOString(),
+            runStartedAt: startedAt,
             decisionQuestion: null,
           },
         })
@@ -386,10 +387,10 @@ function KanbanWorkspaceInner() {
         addCardAgentLog({
           cardId,
           runId,
-          text: `Worker CLI ${agent.name} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.`,
+          text: `Worker CLI ${agent?.name ?? agentId} đã nhận việc trên nhánh ${card.taskBranch || 'riêng'}.`,
         })
       );
-      showToast(`${agent.name} đã nhận việc "${label}" (${runId}).`);
+      showToast(`${agent?.name ?? agentId} đã nhận việc "${label}" (${runId}).`);
       return true;
     },
     [dispatch, showToast]
@@ -494,10 +495,10 @@ function KanbanWorkspaceInner() {
 
         const current = getCurrentBoard();
         if (!current || current.id !== board.id) return;
-        const events = eventsForBoard(current, tasks, Array.isArray(data?.events) ? data.events : []);
-
-        const appliedIds: string[] = [];
         const persistedIds = new Set(store.getState().workspace.bridgeEventIds);
+        const applied = new Set([...persistedIds, ...processedEventIdsRef.current]);
+        const events = eventsForBoard(current, tasks, Array.isArray(data?.events) ? data.events : [], applied);
+        const appliedIds: string[] = [];
         if (events.length) {
           dispatch(bridgeBatchStarted());
           try {
@@ -552,7 +553,7 @@ function KanbanWorkspaceInner() {
               const task = tasks.find((item) => item.cardId === card.id);
               if (task?.status === 'ready' || (task?.boardId && task.boardId !== curBoard.id)) continue;
               if (ev.runId && task?.runId && ev.runId !== task.runId) continue;
-              if (ev.type !== 'claimed' && ev.runId && card.currentRunId && ev.runId !== card.currentRunId) continue;
+              if (ev.type !== 'claimed' && ev.runId && ev.runId !== card.currentRunId) continue;
               if (ev.type !== 'stopped' && task?.assignedAgentId && ev.agentId !== task.assignedAgentId) continue;
 
               const validAgentId = isKnownAgentId(ev.agentId, latest.agents.agents)
@@ -562,10 +563,10 @@ function KanbanWorkspaceInner() {
                 latest.agents.agents.find((a) => a.id === ev.agentId)?.name || ev.agentId;
 
               if (ev.type === 'claimed') {
-                if (validAgentId && ev.runId) {
-                  dispatchCardToAgent(ev.cardId, validAgentId, ev.runId);
+                const confirmedAgent = validAgentId || (task?.runId === ev.runId && task?.assignedAgentId === ev.agentId);
+                if (confirmedAgent && ev.runId && dispatchCardToAgent(ev.cardId, ev.agentId, ev.runId, ev.createdAt)) {
+                  appliedIds.push(ev.id);
                 }
-                appliedIds.push(ev.id);
               } else if (ev.type === 'progress') {
                 dispatch(
                   addCardAgentLog({

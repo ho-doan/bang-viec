@@ -236,3 +236,23 @@ test('after prolonged offline time, queue snapshots restore only confirmed runs 
   card.completed = true;
   assert.deepEqual(eventsForBoard(board, [task], []), []);
 });
+
+test('a card with an acknowledged claim but no run is restored from the current queue snapshot', () => {
+  const board = createSeedWorkspace().boards[0];
+  const card = board.cards.t_108;
+  card.agentStatus = 'review';
+  card.completed = false;
+  card.currentRunId = null;
+  card.runSource = undefined;
+  const now = '2026-12-28T00:00:00Z';
+  const base = { cardId: card.id, runId: 'run_partial_projection', agentId: 'codex-sol', message: '', createdAt: now };
+  const task = { cardId: card.id, boardId: board.id, runId: base.runId, assignedAgentId: base.agentId,
+    title: card.title, status: 'review', startedAt: now, finishedAt: now };
+  const events = eventsForBoard(board, [task], [
+    { ...base, id: 'completed-on-server', type: 'completed' },
+    { ...base, id: 'claimed-on-server', type: 'claimed' },
+  ], new Set(['completed-on-server', 'claimed-on-server']));
+  assert.equal(events[0].id, 'snapshot-run_partial_projection-claim');
+  assert.equal(events.at(-1)?.id, 'snapshot-run_partial_projection-completed');
+  assert.equal(events[0].agentId, 'codex-sol');
+});

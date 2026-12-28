@@ -46,8 +46,10 @@ export interface BridgeEvent {
   createdAt: string;
 }
 
-export function eventsForBoard(board: Board, tasks: BridgeTask[], latestFirst: BridgeEvent[]): BridgeEvent[] {
-  const events = latestFirst.slice().reverse();
+export function eventsForBoard(
+  board: Board, tasks: BridgeTask[], latestFirst: BridgeEvent[], applied: ReadonlySet<string> = new Set(),
+): BridgeEvent[] {
+  const events = latestFirst.filter((event) => !applied.has(event.id)).reverse();
   const before: BridgeEvent[] = [];
   const after: BridgeEvent[] = [];
   for (const task of tasks) {
@@ -58,15 +60,17 @@ export function eventsForBoard(board: Board, tasks: BridgeTask[], latestFirst: B
 
     const same = runId === card.currentRunId;
     const waiting = card.agentStatus === 'queued' || board.columns.some((col) => col.role === 'ready' && col.id === card.columnId);
-    if (!waiting && !(same && card.runSource === 'worker' && ['running', 'needs_decision'].includes(card.agentStatus ?? ''))) continue;
-    if (same && card.runSource === 'manual') continue;
+    const missingClaim = !card.currentRunId && ['running', 'review', 'failed', 'stopped', 'needs_decision'].includes(card.agentStatus ?? '');
+    if (!waiting && !missingClaim && !(same && card.runSource === 'worker' && ['running', 'needs_decision'].includes(card.agentStatus ?? ''))) continue;
+    if (card.runSource === 'manual' && (same || !waiting)) continue;
     const live = events.filter((e) => e.cardId === cardId && e.runId === runId);
     // The event buffer is bounded. Replay only what the authoritative task still
     // proves, never a guessed step or a transition from a different run.
     const base = { cardId, agentId, runId, createdAt: startedAt };
     const prefix = 'snapshot-' + runId;
+    const needsClaim = !same || waiting;
     if (!live.some((e) => e.type === 'claimed')) {
-      if (!same || waiting) {
+      if (needsClaim) {
         before.push({ ...base, id: prefix + '-claim', type: 'claimed', message: 'Khôi phục lượt đã nhận từ hàng đợi.' });
       }
       for (const step of task.steps ?? []) {
@@ -82,7 +86,7 @@ export function eventsForBoard(board: Board, tasks: BridgeTask[], latestFirst: B
       }
     }
     const type = { needs_decision: 'decision', review: 'completed', failed: 'failed', stopped: 'stopped' }[task.status] as BridgeEvent['type'] | undefined;
-    if (!type || (same && card.agentStatus === task.status) || live.some((e) => e.type === type)) continue;
+    if (!type || (!needsClaim && card.agentStatus === task.status) || live.some((e) => e.type === type)) continue;
     after.push({
       ...base, id: prefix + '-' + type, type, createdAt: task.finishedAt ?? startedAt,
       branch: task.branch, evidence: task.evidence, summary: task.summary, question: task.decisionQuestion,
