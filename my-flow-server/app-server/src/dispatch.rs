@@ -1,4 +1,5 @@
 use std::collections::HashMap;
+use std::collections::HashSet;
 use std::net::IpAddr;
 use std::net::SocketAddr;
 use std::path::Path;
@@ -32,6 +33,7 @@ struct Dispatcher {
     children: HashMap<&'static str, ChildStdin>,
     exits: JoinSet<(&'static str, std::io::Result<std::process::ExitStatus>)>,
     retry_after: HashMap<&'static str, Instant>,
+    waiting: HashMap<String, (&'static str, Vec<String>)>,
 }
 
 struct ManagedWorkersStatus(AppState);
@@ -66,6 +68,7 @@ pub(crate) fn start(
         children: HashMap::new(),
         exits: JoinSet::new(),
         retry_after: HashMap::new(),
+        waiting: HashMap::new(),
     };
     Some(tokio::spawn(dispatcher.run(state)))
 }
@@ -130,13 +133,28 @@ impl Dispatcher {
                 .get(agent)
                 .is_some_and(Option::is_some)
         };
-        let reserved = self.children.keys().filter(|agent| !active(agent)).count();
-        let ready = queue.tasks.iter().filter(|task| {
-            task.status == TaskStatus::Ready
-                && !task.recovery_pending
-                && (settings.auto_dispatch || task.requested_agent_id.is_some())
-        });
-        for task in ready.skip(reserved) {
+        let mut reserved = self.children.keys().filter(|agent| !active(agent)).count();
+        let mut ready = HashSet::new();
+        for task in queue
+            .tasks
+            .iter()
+            .filter(|task| task.status == TaskStatus::Ready)
+        {
+            ready.insert(task.card_id.as_str());
+            if task.recovery_pending {
+                self.record_wait(&task.card_id, "waiting_for_workspace", Vec::new());
+                continue;
+            }
+            if !settings.auto_dispatch && task.requested_agent_id.is_none() {
+                self.record_wait(&task.card_id, "auto_dispatch_disabled", Vec::new());
+                continue;
+            }
+            if reserved > 0 {
+                reserved -= 1;
+                self.record_wait(&task.card_id, "worker_starting", Vec::new());
+                continue;
+            }
+            let mut unavailable = Vec::new();
             let agent = settings
                 .queue_order
                 .iter()
@@ -147,18 +165,25 @@ impl Dispatcher {
                     {
                         return None;
                     }
-                    let profile = settings
-                        .agents
-                        .iter()
-                        .find(|profile| profile.id == *id && !profile.paused)?;
+                    let profile = settings.agents.iter().find(|profile| profile.id == *id)?;
                     if task
                         .requested_agent_id
                         .as_deref()
                         .is_some_and(|expected| expected != agent)
-                        || active(agent)
-                        || self.children.contains_key(agent)
-                        || self.retry_after.contains_key(agent)
                     {
+                        return None;
+                    }
+                    let reason = if profile.paused {
+                        Some("paused")
+                    } else if active(agent) || self.children.contains_key(agent) {
+                        Some("busy")
+                    } else if self.retry_after.contains_key(agent) {
+                        Some("retry_wait")
+                    } else {
+                        None
+                    };
+                    if let Some(reason) = reason {
+                        unavailable.push(format!("{agent}:{reason}"));
                         return None;
                     }
                     let score = 2 * u8::from(profile.complexity_levels.contains(&task.complexity))
@@ -173,13 +198,39 @@ impl Dispatcher {
                 })
                 .min_by_key(|(rank, _)| *rank)
                 .map(|(_, agent)| agent);
-            let Some(agent) = agent else { continue };
+            let Some(agent) = agent else {
+                let reason = if unavailable.is_empty() {
+                    "no_eligible_worker"
+                } else {
+                    "no_worker_available"
+                };
+                self.record_wait(&task.card_id, reason, unavailable);
+                continue;
+            };
             if let Err(error) = self.spawn(agent) {
                 warn!(event = "dispatch.worker_start_failed", agentId = agent, %error);
+                warn!(target: "bangviec.workflow", event = "dispatch.start_failed",
+                    card_id = %task.card_id, agent_id = agent, error_kind = ?error.kind());
                 self.retry_after.insert(agent, Instant::now() + RETRY_DELAY);
+            } else {
+                self.waiting.remove(&task.card_id);
+                info!(target: "bangviec.workflow", event = "dispatch.worker_spawned",
+                    card_id = %task.card_id, agent_id = agent);
             }
         }
+        self.waiting
+            .retain(|card_id, _| ready.contains(card_id.as_str()));
         Ok(())
+    }
+
+    fn record_wait(&mut self, card_id: &str, reason: &'static str, mut unavailable: Vec<String>) {
+        unavailable.sort_unstable();
+        let current = (reason, unavailable);
+        if self.waiting.get(card_id) != Some(&current) {
+            info!(target: "bangviec.workflow", event = "dispatch.blocked", card_id, reason,
+                unavailable_agents = ?current.1);
+            self.waiting.insert(card_id.to_owned(), current);
+        }
     }
 
     fn spawn(&mut self, agent: &'static str) -> std::io::Result<()> {

@@ -29,7 +29,7 @@ pub async fn run_main() -> io::Result<()> {
     let default_port = 48173;
     if matches!(command, "--help" | "-h" | "help") {
         println!(
-            "bang-viec-cli run [--port PORT] | export FILE | import FILE | trace RUN_ID | setup codex|cursor|kiro-cli|cursor-agent [--port PORT] | --version"
+            "bang-viec-cli run [--port PORT] | export FILE | import FILE | trace RUN_ID | trace --card CARD_ID | setup codex|cursor|kiro-cli|cursor-agent [--port PORT] | --version"
         );
         return Ok(());
     }
@@ -61,20 +61,21 @@ pub async fn run_main() -> io::Result<()> {
         .0
         .with_extension("jsonl");
     if command == "trace" {
-        let id = args
-            .get(1)
-            .and_then(|arg| arg.to_str())
+        let (field, id) = match &args[1..] {
+            [run] if run != "--card" => ("run_id", run),
+            [flag, card] if flag == "--card" => ("card_id", card),
+            _ => return Err(io::Error::other("Use trace RUN_ID or trace --card CARD_ID")),
+        };
+        let id = id
+            .to_str()
             .filter(|id| !id.is_empty())
-            .ok_or_else(|| io::Error::other("Specify the run ID"))?;
-        if args.len() != 2 {
-            return Err(io::Error::other("Specify one run ID"));
-        }
+            .ok_or_else(|| io::Error::other("Specify an ID"))?;
         use std::io::BufRead;
         let reader = io::BufReader::new(std::fs::File::open(&trace)?);
         for line in reader.lines() {
             let line = line?;
             if serde_json::from_str::<serde_json::Value>(&line)
-                .is_ok_and(|entry| entry["run_id"].as_str() == Some(id))
+                .is_ok_and(|entry| entry[field].as_str() == Some(id))
             {
                 println!("{line}");
             }

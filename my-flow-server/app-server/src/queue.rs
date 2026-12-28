@@ -377,7 +377,8 @@ impl Queue {
                     .or_else(|| task.branch.clone()),
             },
         ));
-        info!(event = "task.claimed", taskId = %task.task_id, agentId = %agent_id, runId = %run_id, phase);
+        info!(target: "bangviec.workflow", event = "task.claimed", card_id = %task.card_id,
+            agent_id = %agent_id, run_id = %run_id, phase);
         Some(task)
     }
 

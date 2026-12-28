@@ -10,11 +10,12 @@ bang-viec-cli setup cursor
 bang-viec-cli setup kiro-cli
 bang-viec-cli setup cursor-agent --port 48231
 bang-viec-cli trace RUN_ID
+bang-viec-cli trace --card CARD_ID
 ```
 
 Installed CLI opens the web at `http://127.0.0.1:48173`. `setup` points the selected agent's MCP configuration at the same port. Set an explicit `--port` on both commands if you use a different port. The legacy `npm start` development setup continues to use port 3000.
 
-`trace` filters the project's `workflow-trace.jsonl` by run ID. The trace contains accepted step events, CLI process start and exit, and completion counts. The `source` field separates live CLI updates from the final report and automated review steps.
+`trace` filters the project's `workflow-trace.jsonl` by run or card ID. Use `--card` to see dispatch decisions before a worker claims the card. The trace contains accepted step events, CLI process start and exit, and completion counts. The `source` field separates live CLI updates from the final report and automated review steps.
 
 ## Install
 

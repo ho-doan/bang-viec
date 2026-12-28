@@ -665,11 +665,19 @@ test('production starts workers on demand and recovers saved Ready cards without
   await wait(400);
   assert.equal((await f.snapshot()).status, 'ready');
   assert.doesNotMatch(f.serverLogs(), /dispatch.worker_started/);
+  await until(() => f.serverLogs().includes('auto_dispatch_disabled'), 'Ready wait was not traced');
+  await setAuto(false);
+  await wait(150);
+  assert.equal(f.serverLogs().split('\n').filter((line) => line.includes('dispatch.blocked') &&
+    line.includes('auto_dispatch_disabled') && line.includes('"card_id":"local"')).length, 1);
   await setAuto(true);
   await until(() => existsSync(f.launched), 'Production did not dispatch the Ready task');
   await f.finish();
   await until(async () => (await f.snapshot()).status === 'review', 'Production worker did not submit');
   await until(() => f.serverLogs().includes('dispatch.worker_exited'), 'Production worker stayed alive');
+  const traces = f.serverLogs().split('\n');
+  assert(traces.some((line) => line.includes('dispatch.worker_spawned') && line.includes('"card_id":"local"')));
+  assert(traces.some((line) => line.includes('task.claimed') && line.includes('"card_id":"local"') && line.includes('"run_id":')));
   await wait(350);
   assert.equal((f.serverLogs().match(/dispatch\.worker_started/g) ?? []).length, 1);
 
