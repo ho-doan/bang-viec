@@ -196,6 +196,28 @@ fn managed_claim_respects_declared_checkout_capability() {
 }
 
 #[test]
+fn a_reserved_claim_does_not_pick_a_different_ready_card() {
+    let mut queue = Queue::default();
+    queue.sync(
+        &[
+            json!({"cardId":"preferred", "title":"Preferred by label", "labels":["QA"]}),
+            json!({"cardId":"scheduled", "title":"Scheduled by dispatcher"}),
+        ],
+        &[],
+        0.0,
+    );
+    let policy = ClaimPolicy {
+        card_id: Some("scheduled"),
+        ..Default::default()
+    };
+    let task = queue
+        .claim_new("codex", &["QA".into()], &[], Some("assignment"), policy)
+        .unwrap();
+    assert_eq!(task.card_id, "scheduled");
+    assert_eq!(queue.task("preferred").unwrap().status, TaskStatus::Ready);
+}
+
+#[test]
 fn claim_prefers_score_then_fifo_and_reuses_an_active_run() {
     let mut queue = Queue::default();
     queue.sync(&[

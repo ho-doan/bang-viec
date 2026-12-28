@@ -70,10 +70,11 @@ pub(crate) struct CompleteTask<'a> {
 }
 
 #[derive(Default)]
-pub(crate) struct ClaimPolicy {
+pub(crate) struct ClaimPolicy<'a> {
     pub(crate) requested_only: bool,
     pub(crate) read_only: bool,
     pub(crate) prepare_approach: bool,
+    pub(crate) card_id: Option<&'a str>,
 }
 
 pub(crate) struct StepUpdate<'a> {
@@ -211,7 +212,7 @@ impl Queue {
         labels: &[String],
         complexities: &[String],
         request_id: Option<&str>,
-        policy: ClaimPolicy,
+        policy: ClaimPolicy<'_>,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(active) = self
@@ -223,6 +224,7 @@ impl Queue {
         {
             return request_id
                 .filter(|_| active.status == TaskStatus::Running)
+                .filter(|_| policy.card_id.is_none_or(|id| active.card_id == id))
                 .filter(|id| active.claim_request_id.as_deref() == Some(*id))
                 .map(|_| active.clone());
         }
@@ -260,7 +262,7 @@ impl Queue {
         agent_id: &str,
         labels: &[String],
         complexities: &[String],
-        policy: ClaimPolicy,
+        policy: ClaimPolicy<'_>,
     ) -> Option<QueueTask> {
         let agent_id = truncate(agent_id.trim(), 64);
         if let Some(task) = self
@@ -290,6 +292,7 @@ impl Queue {
             .filter(|task| {
                 task.status == TaskStatus::Ready
                     && !task.recovery_pending
+                    && policy.card_id.is_none_or(|id| task.card_id == id)
                     && (!policy.read_only || Self::read_only_task(task))
                     && match task.requested_agent_id.as_deref() {
                         Some(requested) => requested == agent_id,

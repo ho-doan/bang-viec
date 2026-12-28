@@ -297,6 +297,7 @@ pub(crate) async fn claim(
                     requested_only,
                     read_only: matched && !crate::agent_settings::can_edit_checkout(agent_id),
                     prepare_approach: matched,
+                    card_id: text(&body["cardId"]),
                 },
             )
         } else {

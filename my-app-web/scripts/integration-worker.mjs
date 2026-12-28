@@ -836,10 +836,39 @@ process.exit(1);
   await f.add();
   await until(() => f.serverLogs().includes('Cursor CLI chưa có phiên xác thực trong môi trường worker'),
     'Production did not report missing Cursor authentication');
+  await until(() => f.serverLogs().split('\n').some((line) => line.includes('dispatch.worker_failed') &&
+    line.includes('authentication_required') && line.includes('"card_id":"local"')),
+    'Authentication failure was not tied to the scheduled card');
   const task = await f.snapshot();
   assert.equal(task.status, 'ready');
   assert.equal(task.runId, null);
   assert.equal(existsSync(f.launched), false);
+});
+
+test('production releases a claim after the managed worker exits abruptly', { timeout: 20_000 }, async (t) => {
+  const f = await fixture(t);
+  const config = await f.api('agents');
+  config.settings.queueOrder = ['codex'];
+  for (const agent of config.settings.agents) agent.paused = agent.id !== 'codex';
+  await f.api('agents', config, 200, 'PUT');
+  await f.boot(true);
+  await f.add();
+  const cli = await until(async () => {
+    if (existsSync(f.launched)) return JSON.parse((await readFile(f.launched, 'utf8')).trim());
+  }, 'The scheduled CLI did not launch');
+  t.after(() => { try { process.kill(cli.pid, 'SIGKILL'); } catch (error) { if (error.code !== 'ESRCH') throw error; } });
+  const line = f.serverLogs().split('\n').find((line) => line.includes('"event":"dispatch.worker_started"'));
+  const pid = Number(String(JSON.parse(line).pid).match(/\d+/)[0]);
+  const claim = await f.snapshot();
+  process.kill(pid, 'SIGKILL');
+  const failed = await until(async () => {
+    const task = await f.snapshot();
+    return task?.status === 'failed' && task;
+  }, 'Lost worker claim stayed Running');
+  assert.equal(failed.runId, claim.runId);
+  assert.match(failed.summary, /worker đã thoát trước khi bàn giao/);
+  assert.equal((await f.api('queue')).agentCurrentTask.codex, null);
+  assert(f.serverLogs().includes('dispatch.claim_orphaned'));
 });
 
 for (const [title, overrides, expected, invoked] of [

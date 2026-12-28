@@ -21,6 +21,7 @@ use tracing::warn;
 
 use crate::startup_config::StartupConfig;
 use crate::transport::AppState;
+use crate::{queue::CompleteTask, wire::new_id};
 
 const RETRY_DELAY: Duration = Duration::from_secs(30);
 
@@ -30,10 +31,16 @@ struct Dispatcher {
     checkout_roots: Vec<PathBuf>,
     url: String,
     token: Option<String>,
-    children: HashMap<&'static str, ChildStdin>,
+    children: HashMap<&'static str, ManagedWorker>,
     exits: JoinSet<(&'static str, std::io::Result<std::process::ExitStatus>)>,
     retry_after: HashMap<&'static str, Instant>,
     waiting: HashMap<String, (&'static str, Vec<String>)>,
+}
+
+struct ManagedWorker {
+    _stdin: ChildStdin,
+    card_id: String,
+    request_id: String,
 }
 
 struct ManagedWorkersStatus(AppState);
@@ -102,13 +109,28 @@ impl Dispatcher {
                 },
                 result = self.exits.join_next(), if !self.exits.is_empty() => {
                     if let Some(Ok((agent, status))) = result {
-                        self.children.remove(agent);
+                        let worker = self.children.remove(agent);
+                        if let Some(worker) = worker.as_ref()
+                            && let Err(error) = close_orphaned_claim(&state, agent, worker)
+                        {
+                            warn!(event = "dispatch.orphan_recovery_failed", agent_id = agent, %error);
+                        }
                         match status {
                             Ok(status) if status.success() => {
                                 info!(event = "dispatch.worker_exited", agentId = agent, %status);
                             }
                             result => {
                                 warn!(event = "dispatch.worker_exited", agentId = agent, ?result);
+                                let exit_code = result.as_ref().ok().and_then(std::process::ExitStatus::code);
+                                let reason = match exit_code {
+                                    Some(69) => "cli_unavailable",
+                                    Some(77) => "authentication_required",
+                                    Some(78) => "authentication_probe_failed",
+                                    _ => "worker_exited",
+                                };
+                                warn!(target: "bangviec.workflow", event = "dispatch.worker_failed", agent_id = agent,
+                                    card_id = worker.as_ref().map_or("", |worker| worker.card_id.as_str()), reason,
+                                    ?exit_code, retry_delay_ms = RETRY_DELAY.as_millis() as u64);
                                 self.retry_after.insert(agent, Instant::now() + RETRY_DELAY);
                             }
                         }
@@ -133,7 +155,6 @@ impl Dispatcher {
                 .get(agent)
                 .is_some_and(Option::is_some)
         };
-        let mut reserved = self.children.keys().filter(|agent| !active(agent)).count();
         let mut ready = HashSet::new();
         for task in queue
             .tasks
@@ -149,8 +170,11 @@ impl Dispatcher {
                 self.record_wait(&task.card_id, "auto_dispatch_disabled", Vec::new());
                 continue;
             }
-            if reserved > 0 {
-                reserved -= 1;
+            if self
+                .children
+                .values()
+                .any(|worker| worker.card_id == task.card_id)
+            {
                 self.record_wait(&task.card_id, "worker_starting", Vec::new());
                 continue;
             }
@@ -207,7 +231,7 @@ impl Dispatcher {
                 self.record_wait(&task.card_id, reason, unavailable);
                 continue;
             };
-            if let Err(error) = self.spawn(agent) {
+            if let Err(error) = self.spawn(agent, &task.card_id) {
                 warn!(event = "dispatch.worker_start_failed", agentId = agent, %error);
                 warn!(target: "bangviec.workflow", event = "dispatch.start_failed",
                     card_id = %task.card_id, agent_id = agent, error_kind = ?error.kind());
@@ -233,7 +257,8 @@ impl Dispatcher {
         }
     }
 
-    fn spawn(&mut self, agent: &'static str) -> std::io::Result<()> {
+    fn spawn(&mut self, agent: &'static str, card_id: &str) -> std::io::Result<()> {
+        let request_id = new_id("claim");
         let checkout_roots =
             std::env::join_paths(&self.checkout_roots).map_err(std::io::Error::other)?;
         let mut command = Command::new("node");
@@ -245,6 +270,10 @@ impl Dispatcher {
                 &self.url,
                 "--agent",
                 agent,
+                "--card",
+                card_id,
+                "--claim-request",
+                &request_id,
                 "--repo",
             ])
             .arg(&self.root)
@@ -261,10 +290,56 @@ impl Dispatcher {
             .take()
             .ok_or_else(|| std::io::Error::other("Missing worker stdin pipe"))?;
         info!(event = "dispatch.worker_started", agentId = agent, pid = ?child.id());
-        self.children.insert(agent, input);
+        self.children.insert(
+            agent,
+            ManagedWorker {
+                _stdin: input,
+                card_id: card_id.into(),
+                request_id,
+            },
+        );
         self.exits.spawn(async move { (agent, child.wait().await) });
         Ok(())
     }
+}
+
+fn close_orphaned_claim(
+    state: &AppState,
+    agent: &str,
+    worker: &ManagedWorker,
+) -> std::io::Result<()> {
+    let mut store = state.queue();
+    let queue = store.read()?;
+    let Some(task) = queue.task(&worker.card_id).filter(|task| {
+        task.status == TaskStatus::Running
+            && task.assigned_agent_id.as_deref() == Some(agent)
+            && task.claim_request_id.as_deref() == Some(&worker.request_id)
+    }) else {
+        return Ok(());
+    };
+    let mut next = queue.clone();
+    let reason = "Tiến trình worker đã thoát trước khi bàn giao kết quả. Kiểm tra bản sao của lượt để tiếp tục.";
+    let completed = next.complete(
+        CompleteTask {
+            card_id: &worker.card_id,
+            agent_id: agent,
+            run_id: task.run_id.as_deref(),
+            failed: true,
+            summary: Some(reason),
+            branch: task.branch.as_deref(),
+            exit_code: None,
+            evidence: None,
+        },
+        |_| Ok(()),
+    )?;
+    if let Some((task, ())) = completed {
+        let lock = store.begin()?;
+        store.commit(next, lock)?;
+        warn!(target: "bangviec.workflow", event = "dispatch.claim_orphaned", card_id = %task.card_id,
+            agent_id = agent, run_id = task.run_id.as_deref().unwrap_or_default());
+        state.realtime().publish(Resource::Queue);
+    }
+    Ok(())
 }
 
 fn local_agent(id: AgentId) -> Option<&'static str> {

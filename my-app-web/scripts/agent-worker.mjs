@@ -26,6 +26,7 @@ function getArg(name, fallback = '') {
 
 const baseUrl = getArg('url', process.env.APP_URL || 'http://localhost:3000').replace(/\/+$/, '');
 const agentId = getArg('agent', 'codex');
+const targetCardId = getArg('card');
 const defaultCodexModel = codexModels.get(agentId);
 const provider = defaultCodexModel ? 'codex' : agentId;
 const cliEnv = cliEnvironment(provider);
@@ -650,22 +651,22 @@ async function loop() {
   const managed = process.argv.includes('--managed-once');
   const { cmd } = factory('', defaultCodexModel);
   const probe = spawnSync(cmd, ['--version'], { env: cliEnv, stdio: 'ignore', timeout: 4000 });
-  if (probe.error?.code === 'ENOENT') throw new Error(`Không tìm thấy ${cmd} trong PATH của worker.`);
+  if (probe.error?.code === 'ENOENT') throw startupFailure(69, `Không tìm thấy ${cmd} trong PATH của worker.`);
   if (managed && agentId === 'cursor' && !cliEnv.CURSOR_API_KEY) {
     const status = spawnSync(cmd, ['status', '--format', 'json'], {
       env: cliEnv, encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'], timeout: 5000,
     });
-    if (status.status !== 0) throw new Error('Không kiểm tra được xác thực của Cursor CLI.');
+    if (status.status !== 0) throw startupFailure(78, 'Không kiểm tra được xác thực của Cursor CLI.');
     let authenticated;
     try {
       authenticated = JSON.parse(status.stdout)?.isAuthenticated;
     } catch {
-      throw new Error('Cursor CLI trả về trạng thái xác thực không hợp lệ.');
+      throw startupFailure(78, 'Cursor CLI trả về trạng thái xác thực không hợp lệ.');
     }
-    if (authenticated !== true) throw new Error('Cursor CLI chưa có phiên xác thực trong môi trường worker.');
+    if (authenticated !== true) throw startupFailure(77, 'Cursor CLI chưa có phiên xác thực trong môi trường worker.');
   }
   logWorker('info', 'worker.started', { baseUrl, intervalMs, preferredLabels, preferredComplexities });
-  let requestId = randomUUID();
+  let requestId = managed ? getArg('claim-request', randomUUID()) : randomUUID();
   const close = () => { closing = true; };
   if (managed) {
     process.stdin.once('end', close);
@@ -690,6 +691,7 @@ async function loop() {
           agentId,
           workerRoot: root,
           newOnly: true,
+          ...(targetCardId && { cardId: targetCardId }),
           requestId,
           preferredLabels: process.argv.includes('--labels') ? preferredLabels : profile?.preferredLabels ?? preferredLabels,
           preferredComplexities: process.argv.includes('--complexity') ? preferredComplexities : profile?.complexityLevels ?? preferredComplexities,
@@ -794,6 +796,10 @@ async function loop() {
   if (managed) process.stdin.destroy();
 }
 
+function startupFailure(exitCode, message) {
+  return Object.assign(new Error(message), { exitCode });
+}
+
 async function pushTasksFromFile(filePath) {
   const raw = readFileSync(filePath, 'utf8');
   const parsed = JSON.parse(raw);
@@ -820,7 +826,7 @@ if (pushFile) {
 } else {
   loop().catch((error) => {
     logWorker('error', 'worker.start_failed', { message: error.message });
-    process.exitCode = 1;
+    process.exitCode = error.exitCode ?? 1;
   });
 }
 
