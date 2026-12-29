@@ -604,6 +604,10 @@ test('managed execution waits for approval and uses the approved approach on a n
   assert.equal(draft.approach.approvedAt, null);
   assert.equal(draft.steps[0].status, 'pending');
   assert.equal(draft.evidence?.commit, undefined);
+  const wrongApproval = { taskId: draft.cardId, runId: draft.runId, title: draft.title,
+    approvedAt: new Date().toISOString() };
+  await f.api('memory', wrongApproval, 409);
+  assert.equal((await f.api('memory?taskId=' + draft.cardId)).memories.length, 0);
   const first = JSON.parse((await readFile(f.launched, 'utf8')).trim());
   assert.deepEqual(first.steps, []);
   assert.equal(git(first.cwd, 'status', '--porcelain'), '');
@@ -624,6 +628,7 @@ test('managed execution waits for approval and uses the approved approach on a n
   assert.equal(result.steps[0].status, 'done');
   assert.equal(result.approach.runId, draft.runId);
   assert.equal(result.approach.answers, 'Use the current board only');
+  await f.api('memory', wrongApproval, 409);
 });
 
 test('skipping an approach waiting for approval starts execution directly', { timeout: 25_000 }, async (t) => {

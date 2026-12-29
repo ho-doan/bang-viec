@@ -1412,9 +1412,24 @@ function KanbanWorkspaceInner() {
     const card = board?.cards[cardId];
     const doneCol = board?.columns.find((c) => c.role === 'done');
     if (!board || !card) return;
-    if (store.getState().agents.bridgeTasks?.some((task) => task.cardId === cardId && task.preparingApproach)) {
-      dispatch(setActiveCardId(cardId));
-      return;
+    if (card.runSource === 'worker') {
+      try {
+        const response = await fetch('/api/queue', { cache: 'no-store' });
+        if (!response.ok) throw new Error('Chưa xác nhận được lượt đang chờ duyệt.');
+        const { tasks }: { tasks: BridgeTask[] } = await response.json();
+        const task = tasks.find((item) => item.cardId === cardId && (!item.boardId || item.boardId === board.id));
+        if (task?.runId === card.currentRunId && task?.preparingApproach) {
+          dispatch(setBridgeStatus({ connected: true, tasks }));
+          dispatch(setActiveCardId(cardId));
+          return;
+        }
+        if (!task || task.runId !== card.currentRunId || task.status !== 'review') {
+          throw new Error('Lượt triển khai hiện tại chưa ở Chờ duyệt.');
+        }
+      } catch (error) {
+        showToast(error instanceof Error ? error.message : 'Chưa xác nhận được lượt đang chờ duyệt.');
+        return;
+      }
     }
     const memory = await persistMemoryToServer(card, 'approve');
     if (!memory) return;

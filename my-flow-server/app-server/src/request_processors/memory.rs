@@ -376,6 +376,21 @@ async fn save(state: &AppState, input: MemoryInput) -> Result<TaskMemory, ApiErr
             .map(|_| store.begin())
             .transpose()
             .map_err(ApiError::queue_storage_failed)?;
+        if input
+            .approved_at
+            .as_deref()
+            .is_some_and(|value| !value.trim().is_empty())
+            && queue.task(&input.task_id).is_some_and(|task| {
+                (task.preparing_approach && (input.run_id.is_none() || task.run_id == input.run_id))
+                    || task.approach.as_ref().is_some_and(|approach| {
+                        input.run_id.as_deref() == Some(approach.run_id.as_str())
+                    })
+            })
+        {
+            return Err(ApiError::conflict(
+                "Đây là lượt soạn approach. Mở thẻ và chọn ‘Duyệt approach và chạy’.",
+            ));
+        }
         if !input.if_missing
             && !queue.accepts_report(
                 &input.task_id,
