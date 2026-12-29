@@ -940,6 +940,63 @@ async function run() {
     assert(migrated.workflows.some(({ id }) => id === 'wf_backend_migration'), 'Backend workflow missing after migration');
   });
 
+  await step('42b. Workflow steps fit narrow viewports and keep edit & reorder controls', async () => {
+    await openTab(page, 'Quy trình');
+    await page.getByRole('button', { name: /Sửa lỗi \(Fix Bug\)/ }).click();
+    const stepViewport = page.locator('section').filter({
+      has: page.getByRole('heading', { name: 'Sửa lỗi (Fix Bug)' }),
+    }).locator('.overflow-x-hidden, .overflow-x-auto').first();
+    const originalTitles = await page.locator('[data-workflow-step] h3').allTextContents();
+    assert(originalTitles.length > 0, 'Fix Bug workflow steps are missing');
+
+    for (const width of [390, 768, 1024]) {
+      await page.setViewportSize({ width, height: 900 });
+      const metrics = await stepViewport.evaluate((el) => ({
+        clientWidth: el.clientWidth,
+        scrollWidth: el.scrollWidth,
+        documentWidth: document.documentElement.scrollWidth,
+        stepWidths: [...el.querySelectorAll('[data-workflow-step]')].map((node) => node.getBoundingClientRect().width),
+      }));
+      assert(metrics.scrollWidth <= metrics.clientWidth + 1,
+        `${width}px step region overflows horizontally: ${metrics.scrollWidth}/${metrics.clientWidth}`);
+      assert(metrics.documentWidth <= width + 1,
+        `${width}px document overflows horizontally: ${metrics.documentWidth}`);
+      assert(metrics.stepWidths.every((stepWidth) => stepWidth <= metrics.clientWidth + 1),
+        `${width}px a workflow step exceeds its region`);
+      assert((await page.locator('[data-workflow-step] h3').allTextContents()).join('|') === originalTitles.join('|'),
+        `${width}px workflow step order or content changed`);
+      await page.getByText(/Gate:/).first().waitFor({ state: 'visible' });
+    }
+
+    await page.setViewportSize({ width: 390, height: 900 });
+    const firstStep = page.locator('[data-workflow-step]').first();
+    const originalTitle = originalTitles[0];
+    await firstStep.getByRole('button', { name: 'Sửa' }).click();
+    await firstStep.locator('input[type="text"]').first().fill(`${originalTitle} — E2E`);
+    await firstStep.getByRole('button', { name: 'Xong' }).click();
+    await page.getByRole('heading', { name: `${originalTitle} — E2E` }).waitFor();
+    await firstStep.getByRole('button', { name: 'Chuyển node sang trái' }).waitFor({ state: 'visible' });
+    assert(await firstStep.getByRole('button', { name: 'Chuyển node sang trái' }).isDisabled(),
+      'First step left control should be disabled');
+
+    await firstStep.getByRole('button', { name: 'Chuyển node sang phải' }).click();
+    assert((await page.locator('[data-workflow-step]').first().getAttribute('data-workflow-step')) !== 'perplexity_preflight',
+      'Moving the first step right did not change workflow order');
+    await page.locator('[data-workflow-step]').nth(1).getByRole('button', { name: 'Chuyển node sang trái' }).click();
+    assert((await page.locator('[data-workflow-step]').first().getAttribute('data-workflow-step')) === 'perplexity_preflight',
+      'Moving the step back left did not restore workflow order');
+
+    await page.locator('[data-workflow-step]').first().getByRole('button', { name: 'Sửa' }).click();
+    await page.locator('[data-workflow-step]').first().locator('input[type="text"]').first().fill(originalTitle);
+    await page.locator('[data-workflow-step]').first().getByRole('button', { name: 'Xong' }).click();
+    await page.getByRole('heading', { name: originalTitle }).waitFor();
+
+    await page.setViewportSize({ width: 1440, height: 900 });
+    const desktopMetrics = await stepViewport.evaluate((el) => ({ clientWidth: el.clientWidth, scrollWidth: el.scrollWidth }));
+    assert(desktopMetrics.scrollWidth > desktopMetrics.clientWidth,
+      'Desktop workflow should retain the horizontal canvas');
+  });
+
   await step('43. WorkflowCanvasView saves custom workflow and node edits through the API', async () => {
     await openTab(page, 'Quy trình');
     await page.getByRole('button', { name: 'Tạo mới' }).click();
@@ -958,15 +1015,15 @@ async function run() {
     await page.getByRole('heading', { name: 'Chạy dry-run migration' }).waitFor();
 
     // Edit node (after clicking Sửa, heading becomes an input so locate the node containing input)
-    const nodeCard = page.locator('div.w-\\[248px\\]').filter({ hasText: 'Chạy dry-run migration' }).first();
+    const nodeCard = page.locator('[data-workflow-step]').filter({ hasText: 'Chạy dry-run migration' }).first();
     await nodeCard.getByRole('button', { name: 'Sửa' }).click();
-    const editingNode = page.locator('div.w-\\[248px\\]').filter({ has: page.locator('input[type="text"]') }).first();
+    const editingNode = page.locator('[data-workflow-step]').filter({ has: page.locator('input[type="text"]') }).first();
     await editingNode.locator('input[type="text"]').first().fill('Dry-run & backup DB');
     await editingNode.getByRole('button', { name: 'Xong' }).click();
     await page.getByRole('heading', { name: 'Dry-run & backup DB' }).waitFor();
 
     // Move node left
-    const editedNode = page.locator('div.w-\\[248px\\]').filter({ hasText: 'Dry-run & backup DB' }).first();
+    const editedNode = page.locator('[data-workflow-step]').filter({ hasText: 'Dry-run & backup DB' }).first();
     const moveLeftBtn = editedNode.getByRole('button', { name: 'Chuyển node sang trái' });
     if (await moveLeftBtn.isEnabled()) {
       await moveLeftBtn.click();

@@ -250,15 +250,15 @@ export function WorkflowCanvasView({
           </div>
 
           {/* Connected horizontal node canvas */}
-          <div className="p-5 sm:p-6 overflow-x-auto board-scroll bg-[#F8FAFC] dark:bg-[#0D1321] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:18px_18px]">
-            <div className="flex items-stretch gap-0 min-w-max py-2">
+          <div className="p-3 sm:p-6 overflow-x-hidden xl:overflow-x-auto board-scroll bg-[#F8FAFC] dark:bg-[#0D1321] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:18px_18px]">
+            <div className="flex min-w-0 flex-col items-stretch gap-0 py-2 xl:min-w-max xl:flex-row">
               {activeWf.steps.map((step, idx) => {
                 const stageMeta = WORKFLOW_STAGE_META[step.stage] || WORKFLOW_STAGE_META.code;
                 const isEditing = editingStepId === step.id;
 
                 return (
                   <React.Fragment key={step.id}>
-                    <div className="w-[248px] shrink-0 rounded-xl bg-white dark:bg-[#192234] border border-slate-200 dark:border-slate-700 shadow-xs overflow-hidden flex flex-col">
+                    <div data-workflow-step={step.id} className="w-full min-w-0 rounded-xl bg-white dark:bg-[#192234] border border-slate-200 dark:border-slate-700 shadow-xs overflow-hidden flex flex-col xl:w-[248px] xl:shrink-0">
                       <div
                         className="h-1.5 w-full shrink-0"
                         style={{ backgroundColor: stageMeta.accent }}
@@ -267,7 +267,7 @@ export function WorkflowCanvasView({
 
                       <div className="p-3.5 flex-1 flex flex-col justify-between gap-3">
                         {isEditing ? (
-                          <div className="space-y-2">
+                          <div className="min-w-0 space-y-2">
                             <input
                               type="text"
                               value={step.title}
@@ -332,16 +332,16 @@ export function WorkflowCanvasView({
                                   Sửa
                                 </button>
                               </div>
-                              <h3 className="text-[13.5px] font-semibold leading-snug text-slate-900 dark:text-white">
+                              <h3 className="break-words [overflow-wrap:anywhere] text-[13.5px] font-semibold leading-snug text-slate-900 dark:text-white">
                                 {step.title}
                               </h3>
                               {step.tool && (
-                                <div className="font-mono text-[11px] text-slate-500 dark:text-slate-400">
+                                <div className="break-words [overflow-wrap:anywhere] font-mono text-[11px] text-slate-500 dark:text-slate-400">
                                   {step.tool}
                                 </div>
                               )}
                               {step.doneGate && (
-                                <p className="text-[12px] leading-relaxed text-slate-600 dark:text-slate-400 pt-1">
+                                <p className="break-words [overflow-wrap:anywhere] text-[12px] leading-relaxed text-slate-600 dark:text-slate-400 pt-1">
                                   Gate: {step.doneGate}
                                 </p>
                               )}
@@ -385,20 +385,20 @@ export function WorkflowCanvasView({
                     </div>
 
                     {/* Connector arrow between nodes */}
-                    <div className="flex items-center px-1 shrink-0" aria-hidden="true">
-                      <div className="w-5 h-0.5 bg-slate-300 dark:bg-slate-600" />
-                      <ArrowRight className="w-4 h-4 -ml-1.5 text-slate-400 dark:text-slate-500" />
+                    <div className="flex shrink-0 flex-col items-center py-1 xl:flex-row xl:px-1 xl:py-0" aria-hidden="true">
+                      <div className="h-5 w-0.5 bg-slate-300 dark:bg-slate-600 xl:h-0.5 xl:w-5" />
+                      <ArrowRight className="-mt-1.5 h-4 w-4 rotate-90 text-slate-400 dark:text-slate-500 xl:-ml-1.5 xl:mt-0 xl:rotate-0" />
                     </div>
                   </React.Fragment>
                 );
               })}
 
               {/* Add Node Card */}
-              <div className="w-[232px] shrink-0 flex flex-col justify-center">
+              <div className="flex w-full min-w-0 flex-col justify-center xl:w-[232px] xl:shrink-0">
                 {addingNode ? (
                   <form
                     onSubmit={handleAddNode}
-                    className="rounded-xl bg-white dark:bg-[#192234] border border-[#2557D6] p-3.5 space-y-2 shadow-xs"
+                    className="min-w-0 rounded-xl bg-white dark:bg-[#192234] border border-[#2557D6] p-3.5 space-y-2 shadow-xs"
                   >
                     <input
                       autoFocus
