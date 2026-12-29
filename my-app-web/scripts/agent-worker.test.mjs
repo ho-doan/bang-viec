@@ -74,6 +74,9 @@ if (${JSON.stringify(id)} === 'kiro') {
           steps.push(body);
           result = { event: { ...body, stepStatus: body.status } };
           break;
+        case '/api/workflows':
+          result = { workflows: [] };
+          break;
         case '/api/agents':
           reads += 1;
           result = { settings: { autoDispatch: !(id === 'kiro' && reads === 1), agents: [{ ...profile, paused: id === 'cursor' && reads === 1 }] } };

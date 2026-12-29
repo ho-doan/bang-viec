@@ -126,6 +126,21 @@ pub(crate) fn valid_catalog(workflows: &[WorkflowTemplate]) -> bool {
                 && template_ids.insert(&workflow.id)
                 && !workflow.name.trim().is_empty()
                 && !workflow.steps.is_empty()
+                && workflow.capabilities.skills.len() <= 20
+                && workflow
+                    .capabilities
+                    .skills
+                    .iter()
+                    .all(|name| crate::workflow_actions::valid_name(name))
+                && workflow.capabilities.mcp.len() <= 30
+                && {
+                    let mut names = HashSet::new();
+                    workflow.capabilities.mcp.iter().all(|binding| {
+                        crate::workflow_actions::valid_name(&binding.server)
+                            && crate::workflow_actions::valid_name(&binding.tool)
+                            && names.insert((&binding.server, &binding.tool))
+                    })
+                }
                 && workflow
                     .steps
                     .iter()

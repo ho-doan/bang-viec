@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { CheckpointChangedError, CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot, resolveCheckoutTarget, verifiedCheckpoint } from './worker-checkout.mjs';
 import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
 import { prepareCodexToolchain } from './worker-toolchain.mjs';
+import { prepareWorkflowCapabilities } from './workflow-capabilities.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
 const codexModels = new Map([['codex', 'gpt-6-luna'], ['codex-sol', 'gpt-6.2-sol']]);
@@ -259,7 +260,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '', toolchai
   parts.push('Kết thúc bằng đúng một dòng bắt đầu bằng BANGVIEC_REPORT và một dấu cách rồi đến JSON hợp lệ, không dùng khối Markdown. Chọn outcome là done, failed hoặc needs_decision. Không kèm lời dẫn hoặc giải thích sau JSON. Bắt buộc giữ nguyên taskId, agentId, runId của lượt này. Thay toàn bộ ví dụ bằng kết quả thực tế, gồm đủ các bước đã làm theo thứ tự.');
   parts.push('Khi điều kiện thực thi sai ngay từ đầu, trả outcome: "failed", nêu điều kiện kỹ thuật trong summary và dùng steps: []. Mẫu done dưới đây chỉ áp dụng khi công việc đã hoàn tất.');
   parts.push(JSON.stringify({
-    taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', question: '',
+    taskId, title: task.title, runId: task.runId, agentId, outcome: 'done', summary: '', question: '', actions: [],
     steps: task.steps.map(({ id }) => ({ stepId: id, status: 'done', note: '', evidence: '' })),
     memory: { workSummary: '', approach: '', decisionCriteria: '', flowBefore: '', flowAfter: '',
       mermaidBefore: '', mermaidAfter: '', deviations: [], handoff: '', lessons: '' },
@@ -537,9 +538,22 @@ async function runCli(task, factory, model, root, matched) {
       await progress(task, 'Đang chuẩn bị công cụ cục bộ của lượt chạy.');
       toolchain = await prepareCodexToolchain({ cwd: checkout.cwd, env: cliEnv, readOnly, deadline });
     }
+    const catalogResponse = await fetch(`${baseUrl}/api/workflows`, {
+      headers: baseHeaders, redirect: 'error', signal: AbortSignal.timeout(5000),
+    });
+    if (!catalogResponse.ok) throw new Error('Không đọc được danh mục quy trình của lượt chạy.');
+    const catalog = await catalogResponse.json();
+    const capabilities = catalog.workflows?.find((workflow) => workflow.id === task.workflowId)?.capabilities;
+    const hasBindings = capabilities?.skills?.length || capabilities?.mcp?.length;
+    if (hasBindings && provider !== 'codex') throw new Error('Quy trình dùng công cụ đã cài trong Codex. Chọn worker Codex cho thẻ.');
+    if (hasBindings && toolchain?.args.some((value) => /^mcp_servers\b/.test(value))) {
+      throw new Error('MCP của quy trình và MCP của mô-đun máy đang cùng được đăng ký. Chọn một nguồn cấu hình MCP.');
+    }
+    if (hasBindings) await progress(task, 'Đang nạp MCP và skill đã gắn cho quy trình.');
+    const workflowTools = await prepareWorkflowCapabilities(capabilities, checkout.cwd, toolchain?.env ?? cliEnv, preparing);
     const execute = async (cliTask) => {
-      const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research, toolchain?.notes);
-      const command = factory(prompt, model, readOnly, noShell, toolchain?.args, preparing);
+      const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research, [...(toolchain?.notes ?? []), ...workflowTools.notes]);
+      const command = factory(prompt, model, readOnly, noShell, [...(toolchain?.args ?? []), ...workflowTools.args], preparing);
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
         throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
@@ -629,7 +643,6 @@ async function runCli(task, factory, model, root, matched) {
     const operational = report.outcome === 'needs_decision' && (
       alreadyAllowed.has(report.decisionAction) || !report.decisionAction || report.decisionAction === 'missing_prerequisite'
     );
-    await publishReport(task, { ...report, question: operational ? undefined : report.question, source: 'final', steps });
     const actual = inspectCheckout(checkout, readOnly);
     const observed = evidenceFromCheckout(actual);
     const missingCommit = report.outcome === 'done' && actual.dirty;
@@ -638,6 +651,15 @@ async function runCli(task, factory, model, root, matched) {
       ? `Agent báo bị chặn khi commit. ${report.blocker.command}: ${report.blocker.error}`
       : missingCommit ? 'CLI báo hoàn thành nhưng checkout còn thay đổi chưa commit. Agent chưa gửi nguyên nhân chặn Git.' : '';
     const readyForReview = report.outcome === 'done' && !blocker;
+    if (report.actions?.length && (readyForReview || (!operational && report.outcome === 'needs_decision'))) {
+      if (report.actions.some((action) => !workflowTools.actions?.some((binding) =>
+        binding.server === action.server && binding.tool === action.tool))) {
+        throw new Error('Báo cáo có thao tác ghi ngoài phạm vi đã gắn cho quy trình.');
+      }
+      const receipt = await postJson('/api/workflow-actions', { ...identity(task), actions: report.actions });
+      if (receipt.actions?.length !== report.actions.length) throw new Error('Máy chủ chưa lưu đủ bản nháp thao tác MCP.');
+    }
+    await publishReport(task, { ...report, question: operational ? undefined : report.question, source: 'final', steps });
     const readingReview = readyForReview && memoryReviewIndex >= 0
       ? await reviewMemory(task, report.memory, poll, deadline) : '';
     const summary = blocker || (operational && report.decisionAction === 'missing_prerequisite'

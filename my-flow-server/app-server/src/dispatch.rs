@@ -148,6 +148,7 @@ impl Dispatcher {
 
     fn dispatch(&mut self, state: &AppState) -> std::io::Result<()> {
         let settings = state.agents().read()?.document.settings;
+        let codex_only = crate::workflow_actions::codex_only(state)?;
         let queue = state.queue().read()?.snapshot(0.0);
         let active = |agent: &str| {
             queue
@@ -184,6 +185,15 @@ impl Dispatcher {
                 .iter()
                 .filter_map(|id| {
                     let agent = local_agent(*id)?;
+                    if !crate::workflow_actions::is_codex(agent)
+                        && task
+                            .workflow_id
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .is_some_and(|workflow| codex_only.contains(workflow))
+                    {
+                        return None;
+                    }
                     if !crate::agent_settings::can_edit_checkout(agent)
                         && !crate::queue::Queue::read_only_task(task)
                     {

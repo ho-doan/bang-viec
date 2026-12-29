@@ -24,6 +24,18 @@ export interface WorkflowTemplate {
   description: string;
   accentColor: string;
   steps: WorkflowTemplateStep[];
+  capabilities?: WorkflowCapabilities;
+}
+
+export interface WorkflowCapabilities {
+  skills: string[];
+  mcp: WorkflowTool[];
+}
+
+export interface WorkflowTool {
+  server: string;
+  tool: string;
+  access: 'read' | 'approval';
 }
 
 export interface CardWorkflowStep {

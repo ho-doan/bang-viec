@@ -28,6 +28,32 @@ pub struct WorkflowTemplate {
     pub description: String,
     pub accent_color: String,
     pub steps: Vec<WorkflowStep>,
+    #[serde(default)]
+    pub capabilities: WorkflowCapabilities,
+}
+
+#[derive(Clone, Debug, Default, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowCapabilities {
+    #[serde(default)]
+    pub skills: Vec<String>,
+    #[serde(default)]
+    pub mcp: Vec<WorkflowTool>,
+}
+
+#[derive(Clone, Debug, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WorkflowTool {
+    pub server: String,
+    pub tool: String,
+    pub access: ToolAccess,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Deserialize, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ToolAccess {
+    Read,
+    Approval,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

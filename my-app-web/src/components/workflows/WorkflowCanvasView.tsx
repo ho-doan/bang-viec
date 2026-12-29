@@ -17,6 +17,7 @@ import { WORKFLOW_STAGE_META } from '@/types/kanban';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { selectWorkflowSyncStatus } from '@/store/selectors';
 import { retryWorkflowSync, useServerWorkflows } from '@/store/workflowSync';
+import { WorkflowCapabilitiesPanel } from './WorkflowCapabilitiesPanel';
 
 interface WorkflowCanvasViewProps {
   board: Board;
@@ -248,6 +249,8 @@ export function WorkflowCanvasView({
               </button>
             )}
           </div>
+
+          <WorkflowCapabilitiesPanel key={activeWf.id} workflow={activeWf} />
 
           {/* Connected horizontal node canvas */}
           <div className="p-3 sm:p-6 overflow-x-hidden xl:overflow-x-auto board-scroll bg-[#F8FAFC] dark:bg-[#0D1321] bg-[radial-gradient(#cbd5e1_1px,transparent_1px)] dark:bg-[radial-gradient(#1e293b_1px,transparent_1px)] [background-size:18px_18px]">

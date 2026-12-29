@@ -99,6 +99,12 @@ export function parseReport(output, task) {
   const decisionAction = ['local_read', 'local_edit', 'local_test', 'isolated_submodule_edit', 'delete_source',
     'task_scope', 'product_choice', 'external_approval', 'missing_prerequisite'].includes(report.decisionAction)
     ? report.decisionAction : undefined;
+  const actions = report.actions ?? [];
+  if (!Array.isArray(actions) || actions.length > 10 || actions.some((item) =>
+    !text(item?.server) || !text(item?.tool) || !text(item?.title) ||
+    !item.arguments || typeof item.arguments !== 'object' || Array.isArray(item.arguments))) {
+    throw new Error('BANGVIEC_REPORT có bản nháp thao tác MCP không hợp lệ.');
+  }
   let blocker;
   if (report.blocker != null) {
     const detail = select(report.blocker, ['command', 'error'], 500);
@@ -111,6 +117,7 @@ export function parseReport(output, task) {
     outcome, summary: report.summary.trim().slice(0, 1300), steps, memory: memoryFields(report.memory),
     question: outcome === 'needs_decision' ? report.question.trim().slice(0, 1200) : undefined,
     decisionAction: outcome === 'needs_decision' ? decisionAction : undefined,
+    ...(actions.length && { actions: actions.map(({ server, tool, title, arguments: args }) => ({ server, tool, title, arguments: args })) }),
     ...(blocker && { blocker }),
   };
 }

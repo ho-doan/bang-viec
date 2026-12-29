@@ -75,6 +75,7 @@ pub(crate) struct ClaimPolicy<'a> {
     pub(crate) read_only: bool,
     pub(crate) prepare_approach: bool,
     pub(crate) card_id: Option<&'a str>,
+    pub(crate) excluded_workflows: Option<&'a std::collections::HashSet<String>>,
 }
 
 pub(crate) struct StepUpdate<'a> {
@@ -257,7 +258,7 @@ impl Queue {
         self.claim_matching(agent_id, labels, complexities, ClaimPolicy::default())
     }
 
-    fn claim_matching(
+    pub(crate) fn claim_matching(
         &mut self,
         agent_id: &str,
         labels: &[String],
@@ -293,6 +294,12 @@ impl Queue {
                 task.status == TaskStatus::Ready
                     && !task.recovery_pending
                     && policy.card_id.is_none_or(|id| task.card_id == id)
+                    && policy.excluded_workflows.is_none_or(|excluded| {
+                        task.workflow_id
+                            .as_ref()
+                            .and_then(Option::as_ref)
+                            .is_none_or(|id| !excluded.contains(id))
+                    })
                     && (!policy.read_only || Self::read_only_task(task))
                     && match task.requested_agent_id.as_deref() {
                         Some(requested) => requested == agent_id,
@@ -332,10 +339,10 @@ impl Queue {
         task.status = TaskStatus::Running;
         task.preparing_approach = policy.prepare_approach
             && !task.skip_approach
-            && !task
+            && task
                 .approach
                 .as_ref()
-                .is_some_and(|plan| plan.approved_at.is_some());
+                .is_none_or(|plan| plan.approved_at.is_none());
         if task.preparing_approach {
             task.approach = None;
             task.resume_checkpoint = None;

@@ -106,6 +106,31 @@ const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.includes('--version')) process.exit(0);
 if (process.env.AGENT_BRIDGE_TOKEN) process.exit(2);
+if (process.argv[2] === 'app-server') {
+  const lines = require('node:readline').createInterface({ input: process.stdin });
+  lines.on('line', (line) => {
+    const request = JSON.parse(line);
+    if (request.id == null) return;
+    const result = {};
+    if (request.method === 'skills/list') {
+      result.data = [{ skills: [{ name: 'example-review', description: 'Local review skill', enabled: true, path: path.join(__dirname, 'example-SKILL.md') }] }];
+    }
+    if (request.method === 'mcpServerStatus/list') {
+      result.data = [{ name: 'example', tools: {
+        inspect: { name: 'inspect', annotations: { readOnlyHint: true } },
+        comment: { name: 'comment', annotations: { readOnlyHint: false } },
+      } }];
+    }
+    if (request.method === 'thread/start') result.thread = { id: 'example-thread' };
+    if (request.method === 'mcpServer/tool/call') {
+      fs.appendFileSync(path.join(__dirname, 'tool-calls'), JSON.stringify(request.params) + '\\n');
+      result.content = [{ type: 'text', text: 'Local fixture success' }];
+      result.structuredContent = { htmlUrl: 'https://example.test/review#comment-1' };
+    }
+    console.log(JSON.stringify({ id: request.id, result }));
+  });
+  return;
+}
 const prompt = process.argv.at(-1);
 const info = JSON.parse(prompt.split('\\n').at(-1));
 if (info.title.startsWith('Prompt data fixture')) fs.writeFileSync(path.join(__dirname, 'captured-prompt'), prompt);
@@ -137,6 +162,17 @@ const gate = setInterval(() => {
     execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'worker change']);
   }
   if (info.title === 'empty') return;
+  if (info.title === 'workflow action fixture') {
+    if (!prompt.includes('Inspect both pinned revisions.') || !process.argv.includes('--disable') ||
+        !process.argv.some(arg => arg.startsWith('mcp_servers.bangviec_workflow.command='))) process.exit(4);
+    const report = {
+      ...info, outcome: 'done', summary: 'Review complete',
+      steps: info.steps.map(step => ({ stepId: step.stepId, status: 'done', evidence: 'Compared pinned files' })),
+      actions: [{ server: 'example', tool: 'comment', title: 'Proposed comment', arguments: { target: 'local-fixture', body: 'Approved text' } }],
+    };
+    console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text: 'BANGVIEC_REPORT ' + JSON.stringify(report) } }));
+    return;
+  }
   if (['local read permission', 'local test permission', 'product choice', 'missing prerequisite', 'provider permission'].includes(info.title)) {
     const first = info.steps.some(step => step.stepId === 'design');
     const providerBlocked = first && info.title === 'provider permission';
@@ -199,6 +235,44 @@ const gate = setInterval(() => {
     finish: () => writeFile(join(directory, 'finish'), ''),
   };
 }
+
+test('workflow uses installed bindings and only executes an immutable draft after approval', { timeout: 25000 }, async (t) => {
+  const f = await fixture(t);
+  await writeFile(join(f.directory, 'example-SKILL.md'), 'Inspect both pinned revisions.');
+  const catalog = await f.api('workflows');
+  const template = catalog.workflows.find((workflow) => workflow.id === 'wf_code_review');
+  template.capabilities = {
+    skills: ['example-review'],
+    mcp: [{ server: 'example', tool: 'inspect', access: 'read' }, { server: 'example', tool: 'comment', access: 'approval' }],
+  };
+  await f.api('workflows', { projectId: catalog.projectId, revision: catalog.revision, workflows: catalog.workflows }, 200, 'PUT');
+  await f.add({ title: 'workflow action fixture', workflowId: template.id, steps: template.steps });
+  const otherAgent = await f.api('queue/claim', { agentId: 'kiro', newOnly: true, workerRoot: f.repo });
+  assert.equal(otherAgent.task, null);
+  await f.finish();
+  const worker = f.worker();
+  t.after(() => stop(worker));
+  const finished = await until(async () => {
+    const task = await f.snapshot();
+    if (['review', 'failed'].includes(task.status)) return task;
+  }, 'Review did not finish');
+  assert.equal(finished.status, 'review', finished.summary);
+  const list = `workflow-actions?cardId=${finished.cardId}`;
+  const { actions } = await f.api(list);
+  assert.equal(actions.length, 1);
+  assert.equal(actions[0].status, 'pending');
+  const calls = join(f.directory, 'tool-calls');
+  await assert.rejects(readFile(calls), { code: 'ENOENT' });
+  await f.boot();
+  assert.deepEqual((await f.api(list)).actions, actions);
+  const decision = `workflow-actions/${actions[0].id}/decision`;
+  await f.api(decision, { decision: 'approve', arguments: { target: 'wrong-target' } });
+  await f.api(decision, { decision: 'approve' }, 409);
+  await until(async () => (await f.api(list)).actions[0]?.status === 'succeeded', 'MCP action did not finish');
+  assert.equal((await f.api(list)).actions[0].receiptUrl, 'https://example.test/review#comment-1');
+  const sent = (await readFile(calls, 'utf8')).trim().split('\n').map(JSON.parse);
+  assert.deepEqual(sent, [{ threadId: 'example-thread', server: 'example', tool: 'comment', arguments: { target: 'local-fixture', body: 'Approved text' } }]);
+});
 
 test('Perplexity reviews the active task once and records its sources before the CLI runs', { timeout: 20000 }, async (t) => {
   const f = await fixture(t, { preflight: 'succeeded' });

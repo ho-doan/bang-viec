@@ -22,6 +22,7 @@ import { CardSidebar } from './CardSidebar';
 import { CardAgentSection } from './CardAgentSection';
 import { CardMemorySection } from './CardMemorySection';
 import { CardWorkflowSection } from './CardWorkflowSection';
+import { CardWorkflowActions } from './CardWorkflowActions';
 
 interface CardModalProps {
   board: Board;
@@ -347,6 +348,9 @@ export function CardModal({
             onCompleteCard={onCompleteCard}
             onCopyNotice={onCopyNotice}
           />
+
+          <CardWorkflowActions key={card.currentRunId ?? card.id} cardId={card.id} runId={card.currentRunId}
+            canApprove={card.agentStatus === 'review' || card.agentStatus === 'needs_decision'} />
 
           <CardMemorySection
             key={card.id}

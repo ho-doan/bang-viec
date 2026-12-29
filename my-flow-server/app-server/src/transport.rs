@@ -43,6 +43,7 @@ use crate::request_processors::workspace;
 use crate::research::Research;
 use crate::startup_config::StartupConfig;
 use crate::transport_access::{self, Access};
+use crate::workflow_actions::{self, WorkflowActions};
 use crate::workflows::WorkflowStore;
 use crate::workspace_store::WorkspaceStore;
 
@@ -55,6 +56,7 @@ struct SharedState {
     queue: Mutex<QueueStore>,
     memory: Mutex<MemoryStore>,
     workflows: Mutex<WorkflowStore>,
+    workflow_actions: WorkflowActions,
     workspace: WorkspaceStore,
     agents: AgentSettingsStore,
     realtime: Realtime,
@@ -62,6 +64,10 @@ struct SharedState {
 }
 
 impl AppState {
+    pub(crate) fn workflow_actions(&self) -> &WorkflowActions {
+        &self.0.workflow_actions
+    }
+
     pub(crate) fn project_root(&self) -> Option<&std::path::Path> {
         self.0.project_root.as_deref()
     }
@@ -118,6 +124,7 @@ pub(crate) async fn serve(config: StartupConfig) -> io::Result<()> {
         Some(config.review_worker.clone()),
         Some(config.project_root.clone()),
         config.checkout_roots.clone(),
+        Some(config.capability_worker.clone()),
     );
     let dist = &config.dist_dir;
     #[cfg(feature = "embedded-web")]
@@ -162,7 +169,7 @@ pub(crate) fn api_router(
     worker: Option<PathBuf>,
     project_root: Option<PathBuf>,
 ) -> Router {
-    api_and_state(memory_file, token, worker, project_root, Vec::new()).0
+    api_and_state(memory_file, token, worker, project_root, Vec::new(), None).0
 }
 
 fn api_and_state(
@@ -171,6 +178,7 @@ fn api_and_state(
     worker: Option<PathBuf>,
     project_root: Option<PathBuf>,
     checkout_roots: Vec<PathBuf>,
+    capability_worker: Option<PathBuf>,
 ) -> (Router, AppState) {
     let memory = MemoryStore::load(memory_file.to_owned());
     let queue = QueueStore::load(memory_file, &memory);
@@ -184,6 +192,7 @@ fn api_and_state(
         queue: Mutex::new(queue),
         memory: Mutex::new(memory),
         workflows: Mutex::new(WorkflowStore::new(memory_file)),
+        workflow_actions: WorkflowActions::new(memory_file, capability_worker),
         workspace,
         agents: AgentSettingsStore::new(memory_file),
         realtime: Realtime::new(),
@@ -234,6 +243,18 @@ fn api_and_state(
         .route("/api/agents/", agent_methods)
         .layer(DefaultBodyLimit::max(128 * 1024));
     let bridge = routes
+        .route(
+            "/api/workflow-capabilities",
+            get(workflow_actions::inventory),
+        )
+        .route(
+            "/api/workflow-actions",
+            get(workflow_actions::list).post(workflow_actions::stage),
+        )
+        .route(
+            "/api/workflow-actions/{id}/decision",
+            post(workflow_actions::decide),
+        )
         .layer(DefaultBodyLimit::max(8 * 1024 * 1024))
         .merge(workflow_routes)
         .merge(workspace_routes)

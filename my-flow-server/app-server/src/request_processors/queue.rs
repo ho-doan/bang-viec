@@ -127,6 +127,18 @@ pub(crate) async fn sync(State(state): State<AppState>, BridgeJson(body): Bridge
                 bangviec_app_server_protocol::protocol::agents::AgentId,
             >(&json!(agent).to_string())
             .map_err(|_| ApiError::bad_request("Agent không được hỗ trợ."))?;
+            if !crate::workflow_actions::is_codex(agent)
+                && let Some(workflow_id) = queue
+                    .task(card)
+                    .and_then(|task| task.workflow_id.clone().flatten())
+                && crate::workflow_actions::codex_only(state)
+                    .map_err(|_| ApiError::workflow_storage_failed())?
+                    .contains(&workflow_id)
+            {
+                return Err(ApiError::conflict(
+                    "Quy trình có MCP hoặc skill đã gắn cần worker Codex.",
+                ));
+            }
             let settings = state
                 .agents()
                 .read()
@@ -272,6 +284,14 @@ pub(crate) async fn claim(
         {
             queue.remove_unconfigured_ready(&workspace);
         }
+        let excluded_workflows = if crate::workflow_actions::is_codex(agent_id) {
+            None
+        } else {
+            Some(
+                crate::workflow_actions::codex_only(state)
+                    .map_err(|_| ApiError::workflow_storage_failed())?,
+            )
+        };
         let task = if body["newOnly"] == true {
             if body.get("requestId").is_some()
                 && text(&body["requestId"]).is_none_or(|id| id.len() > 128)
@@ -298,6 +318,20 @@ pub(crate) async fn claim(
                     read_only: matched && !crate::agent_settings::can_edit_checkout(agent_id),
                     prepare_approach: matched,
                     card_id: text(&body["cardId"]),
+                    excluded_workflows: excluded_workflows.as_ref(),
+                },
+            )
+        } else if excluded_workflows
+            .as_ref()
+            .is_some_and(|workflows| !workflows.is_empty())
+        {
+            queue.claim_matching(
+                agent_id,
+                &labels,
+                &complexities,
+                ClaimPolicy {
+                    excluded_workflows: excluded_workflows.as_ref(),
+                    ..Default::default()
                 },
             )
         } else {

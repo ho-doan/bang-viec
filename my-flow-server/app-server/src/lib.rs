@@ -16,6 +16,7 @@ mod startup_config;
 mod transport;
 mod transport_access;
 mod wire;
+mod workflow_actions;
 mod workflows;
 mod workspace_store;
 

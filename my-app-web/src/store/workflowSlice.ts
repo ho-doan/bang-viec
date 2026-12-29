@@ -1,5 +1,5 @@
 import { createSlice, type PayloadAction } from '@reduxjs/toolkit';
-import type { WorkflowStage, WorkflowTemplate, WorkflowTemplateStep } from '@/types/kanban';
+import type { WorkflowCapabilities, WorkflowStage, WorkflowTemplate, WorkflowTemplateStep } from '@/types/kanban';
 import { DEFAULT_WORKFLOWS } from '@/data/workflows';
 import { createId } from '@/lib/storage';
 
@@ -154,6 +154,7 @@ export const workflowSlice = createSlice({
         name?: string;
         description?: string;
         accentColor?: string;
+        capabilities?: WorkflowCapabilities;
       }>
     ) {
       const wf = state.workflows.find((w) => w.id === action.payload.workflowId);
@@ -163,6 +164,7 @@ export const workflowSlice = createSlice({
         wf.description = action.payload.description;
       if (typeof action.payload.accentColor === 'string')
         wf.accentColor = action.payload.accentColor;
+      if (action.payload.capabilities) wf.capabilities = action.payload.capabilities;
     },
 
     deleteWorkflow(state, action: PayloadAction<string>) {
