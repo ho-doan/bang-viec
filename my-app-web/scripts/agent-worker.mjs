@@ -240,7 +240,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '', toolchai
   if (perm.autoRunTest === false) ask.push('chạy lint/test/build');
   if (perm.askBeforeDelete !== false) ask.push('xoá file');
   if (ask.length) parts.push(`Các thao tác cục bộ đang bị giới hạn: ${ask.join(', ')}. Hỏi đúng quyền nếu thao tác đó cần thiết để tiếp tục.`);
-  parts.push('Làm hết các phần độc lập trước khi dừng. Dùng outcome=failed khi thiếu checkout, công cụ hoặc môi trường và nêu rõ điều kiện kỹ thuật còn thiếu. Dùng outcome=needs_decision khi chỉ còn một quyết định mà người dùng phải đưa ra. Trong question, ghi phần đã kiểm chứng và quyết định cần chốt. Thêm decisionAction: task_scope, product_choice, external_approval hoặc quyền đang bị khoá (local_edit, local_test, isolated_submodule_edit, delete_source). Dùng câu trả lời đã có khi còn phù hợp. Worker cập nhật bảng và Bộ nhớ từ báo cáo cuối.');
+  parts.push('Tự đọc source và dữ liệu trong phạm vi đã cấp. Làm hết các phần độc lập trước khi dừng. Dùng outcome=failed khi thiếu checkout, công cụ hoặc môi trường và nêu rõ điều kiện kỹ thuật còn thiếu. Dùng outcome=needs_decision khi còn một quyết định mà người dùng phải đưa ra, kể cả yêu cầu phê duyệt của nhà cung cấp công cụ. Trong question, ghi phần đã kiểm chứng và quyết định cần chốt. Thêm decisionAction: task_scope, product_choice, external_approval hoặc quyền đang bị khoá (local_edit, local_test, isolated_submodule_edit, delete_source). Dùng câu trả lời đã có khi còn phù hợp. Worker cập nhật bảng và Bộ nhớ từ báo cáo cuối.');
   const stepLines = task.steps.map((s, i) =>
     `  ${i + 1}. [${s.stage || 'task'}] ${s.title} (id: ${s.id}, tool: ${s.tool || 'auto'}, gate: ${s.doneGate || 'pass'})`
   );
@@ -572,14 +572,33 @@ async function runCli(task, factory, model, root, matched) {
       await processStart;
       if (pid) await lifecycle('exited', { exitCode: cli.exitCode }, `Tiến trình CLI đã thoát với mã ${cli.exitCode}.`);
       await live?.finish();
-      if (cli.exitCode) return { error: failure(cli.summary, cli.exitCode) };
-      const report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
+      const approval = preparing ? undefined : cli.approval;
+      if (cli.exitCode && !approval) return { error: failure(cli.summary, cli.exitCode) };
+      let report;
+      try {
+        report = parseReport(token ? cli.output.replaceAll(token, '[đã ẩn]') : cli.output, cliTask);
+      } catch (error) {
+        if (!approval) throw error;
+      }
       if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
+      if (approval && (!report || report.outcome === 'failed' ||
+          (report.outcome === 'needs_decision' && !report.decisionAction))) {
+        const tool = `${approval.server}.${approval.tool}`;
+        const summary = `Codex chờ phê duyệt thao tác ${tool}. CLI đã hủy yêu cầu vì không có phiên tương tác.`;
+        report = {
+          ...report, summary, outcome: 'needs_decision', decisionAction: 'external_approval', blocker: undefined,
+          question: `${summary} Bạn đã cấp quyền cho thao tác đó bên công cụ, hay muốn tiếp tục bằng nguồn nào đã có quyền đọc?`,
+          steps: report?.steps.filter((step) => step.status !== 'failed') ?? live?.completed() ?? [],
+          memory: report?.memory ?? {},
+        };
+      } else if (cli.exitCode) {
+        return { error: failure(cli.summary, cli.exitCode) };
+      }
       return { report, steps: live?.remaining(report) ?? [] };
     };
 
     await progress(task, `Đã kiểm tra ${readOnly ? 'quyền chỉ đọc' : 'bản sao riêng'}. ${handoff}`);
-    const alreadyAllowed = new Set();
+    const alreadyAllowed = new Set(['local_read']);
     if (!readOnly) {
       alreadyAllowed.add('local_edit');
       alreadyAllowed.add('local_test');

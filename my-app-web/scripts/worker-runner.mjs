@@ -79,9 +79,7 @@ function exitSummary(cmd, code, stderr, stdout) {
 
 // The worker owns the CLI's process group on POSIX. Bound both the stop poll
 // and shutdown, including descendants that keep a pipe open or ignore TERM.
-function codexMessage(line) {
-  let event;
-  try { event = JSON.parse(line); } catch { return line; }
+function codexMessage(event) {
   if (event?.type === 'item.completed' && event.item?.type === 'agent_message') {
     return typeof event.item.text === 'string' ? event.item.text : '';
   }
@@ -89,6 +87,20 @@ function codexMessage(line) {
     return `Error: ${event.message || event.error?.message || 'Codex'}`;
   }
   return '';
+}
+
+function trackCodexApproval(event, approvals) {
+  const item = event?.item;
+  if (event?.type !== 'item.completed' || item?.type !== 'mcp_tool_call' ||
+      typeof item.server !== 'string' || typeof item.tool !== 'string' ||
+      !/^[\w.-]{1,120}$/.test(item.server) || !/^[\w.-]{1,120}$/.test(item.tool)) return;
+  const key = JSON.stringify([item.server, item.tool, item.arguments]);
+  if (item.status === 'completed') approvals.delete(key);
+  if (item.status === 'failed' && item.error?.message ===
+      'MCP tool call cancelled: interactive approval is unavailable in exec mode') {
+    if (approvals.size >= 20) approvals.delete(approvals.keys().next().value);
+    approvals.set(key, { server: item.server, tool: item.tool });
+  }
 }
 
 export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, onSpawn, stdoutFormat, pollMs = 2500, graceMs = 1500 }) {
@@ -105,6 +117,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
     let output = '';
     let stderr = '';
     let fragment = '';
+    const approvals = new Map();
     let lastBeat = Date.now();
     const stop = (reason) => {
       if (stopping || closed) return;
@@ -148,14 +161,18 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       output = (output + chunk).slice(-256_000);
       if (!stopping && !closed) onOutput?.(chunk, stop);
     };
+    const codexLine = (line) => {
+      let event;
+      try { event = JSON.parse(line); } catch { return record(line + '\n'); }
+      trackCodexApproval(event, approvals);
+      const message = codexMessage(event);
+      if (message) record(message + '\n');
+    };
     child.stdout.on('data', (chunk) => {
       if (stdoutFormat !== 'codex-jsonl') return record(chunk);
       const lines = (fragment + chunk).split(/\r?\n/);
       fragment = lines.pop().slice(-256_000);
-      for (const line of lines) {
-        const message = codexMessage(line);
-        if (message) record(message + '\n');
-      }
+      for (const line of lines) codexLine(line);
     });
     // Classify a bounded diagnostic locally without returning raw stderr.
     child.stderr.setEncoding('utf8');
@@ -166,7 +183,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
     });
     child.once('close', (code, signal) => {
       if (closed) return;
-      if (fragment) record(codexMessage(fragment) + '\n');
+      if (fragment) codexLine(fragment);
       cleanup();
       if (stopping) signalGroup(child, 'SIGKILL');
       if (!stopping && code === 0 && stdoutFormat === 'cursor-json') {
@@ -180,6 +197,7 @@ export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, on
       }
       resolve({
         exitCode: stopping ? 130 : code ?? 1, output,
+        approval: !stopping && !signal ? [...approvals.values()].at(-1) : undefined,
         summary: stopping || (signal ? `Tiến trình ${cmd} bị dừng bởi tín hiệu ${signal}.` : exitSummary(cmd, code ?? 1, stderr, output)),
       });
     });

@@ -149,6 +149,7 @@ if (${JSON.stringify(id)} === 'kiro') {
         assert(config.includes('mcp_servers.fixture.command="/bin/true"'));
         assert(config.includes(`mcp_servers.fixture.cwd=${JSON.stringify(received.cwd)}`));
         assert(config.includes('mcp_servers.fixture.enabled_tools=["inspect"]'));
+        assert(config.includes('mcp_servers.fixture.default_tools_approval_mode="writes"'));
       } else {
         assert.deepEqual(args.slice(0, -1), expectedFlags);
       }

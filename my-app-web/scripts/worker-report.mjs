@@ -96,7 +96,7 @@ export function parseReport(output, task) {
     checkedStep(step, index, template[index], waitingAtLastStep ? 'failed' : outcome, execution.length)
   );
   const steps = waitingAtLastStep ? checkedSteps.slice(0, -1) : checkedSteps;
-  const decisionAction = ['local_edit', 'local_test', 'isolated_submodule_edit', 'delete_source',
+  const decisionAction = ['local_read', 'local_edit', 'local_test', 'isolated_submodule_edit', 'delete_source',
     'task_scope', 'product_choice', 'external_approval', 'missing_prerequisite'].includes(report.decisionAction)
     ? report.decisionAction : undefined;
   let blocker;
@@ -179,6 +179,9 @@ export function liveSteps(task, send, { progressOnly = false } = {}) {
     async finish() {
       await writes;
       if (error) throw error;
+    },
+    completed() {
+      return [...finished];
     },
     remaining(report) {
       if (finished.some((step, i) => JSON.stringify(report.steps[i]) !== JSON.stringify(step))) {

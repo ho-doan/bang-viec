@@ -137,20 +137,30 @@ const gate = setInterval(() => {
     execFileSync('git', ['-c', 'user.name=Test', '-c', 'user.email=test@localhost', 'commit', '-am', 'worker change']);
   }
   if (info.title === 'empty') return;
-  if (['local test permission', 'product choice', 'missing prerequisite'].includes(info.title)) {
+  if (['local read permission', 'local test permission', 'product choice', 'missing prerequisite', 'provider permission'].includes(info.title)) {
     const first = info.steps.some(step => step.stepId === 'design');
+    const providerBlocked = first && info.title === 'provider permission';
     const actions = {
+      'local read permission': 'local_read',
       'local test permission': 'local_test',
       'product choice': 'product_choice',
       'missing prerequisite': 'missing_prerequisite',
     };
-    if (!first && !(info.title === 'product choice' ? prompt.includes('Use the existing contract') : prompt.includes('Worker đã kiểm tra quyền'))) process.exit(2);
+    const userDecision = ['product choice', 'provider permission'].includes(info.title);
+    if (!first && !(userDecision ? prompt.includes('Use the existing contract') : prompt.includes('Worker đã kiểm tra quyền'))) process.exit(2);
+    if (providerBlocked) console.log(JSON.stringify({
+      type: 'item.completed',
+      item: { type: 'mcp_tool_call', server: 'source', tool: 'access', status: 'failed',
+        arguments: { auth: 'private-value' },
+        error: { message: 'MCP tool call cancelled: interactive approval is unavailable in exec mode' } },
+    }));
     const report = {
       taskId:info.taskId, agentId:info.agentId, runId:info.runId, summary:'Decision fixture',
-      outcome:first ? 'needs_decision' : 'done',
+      outcome:providerBlocked ? 'failed' : first ? 'needs_decision' : 'done',
       decisionAction: actions[info.title], question:'Provide the remaining decision?',
       steps:[{stepId:first ? 'design' : 'check', status:'done', evidence:'Verification evidence'}],
     };
+    if (providerBlocked) report.steps.push({stepId:'check', status:'failed', note:'MCP needs permission'});
     console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text: 'BANGVIEC_REPORT ' + JSON.stringify(report) } }));
     return;
   }
@@ -291,7 +301,8 @@ test('a mismatched checkout reports a technical failure before Perplexity or the
 });
 
 for (const [title, expected] of [
-  ['local test permission', 'review'], ['product choice', 'needs_decision'], ['missing prerequisite', 'failed'],
+  ['local read permission', 'review'], ['local test permission', 'review'], ['product choice', 'needs_decision'],
+  ['missing prerequisite', 'failed'], ['provider permission', 'needs_decision'],
 ]) {
   test(`worker routes ${title} to ${expected}`, { timeout: 20000 }, async (t) => {
     const f = await fixture(t, { preflight: 'succeeded' });
@@ -310,7 +321,14 @@ for (const [title, expected] of [
     const launches = (await readFile(f.launched, 'utf8')).trim().split('\n').map(JSON.parse);
     assert.deepEqual(launches.map(({ steps }) => steps), expected === 'review' ? [['design', 'check'], ['check']] : [['design', 'check']]);
     assert.equal((await readFile(f.reviews, 'utf8')).trim().split('\n').length, 1);
-    assert.equal(finished.decisionQuestion ?? null, expected === 'needs_decision' ? 'Provide the remaining decision?' : null);
+    if (title === 'provider permission') {
+      assert.match(finished.decisionQuestion, /source\.access/);
+      assert.doesNotMatch(finished.decisionQuestion, /private-value/);
+      assert.equal(finished.steps.find((step) => step.id === 'design').status, 'done');
+      assert.notEqual(finished.steps.find((step) => step.id === 'check').status, 'failed');
+    } else {
+      assert.equal(finished.decisionQuestion ?? null, expected === 'needs_decision' ? 'Provide the remaining decision?' : null);
+    }
     if (expected === 'review') {
       assert.equal(launches[0].cwd, launches[1].cwd);
       assert.equal(launches[0].id, launches[1].id);
