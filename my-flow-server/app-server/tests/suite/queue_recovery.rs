@@ -257,8 +257,7 @@ async fn restart_preserves_ingest_but_requires_a_fresh_sync_after_acknowledgemen
     drop(app);
     let restarted = test_router(path.clone(), None);
     let first = snapshot(&restarted).await;
-    assert_eq!(first["tasks"][0]["cardId"], *id);
-    assert_eq!(first["tasks"][0]["pendingClientAck"], true);
+    assert!(first["tasks"].as_array().unwrap().is_empty());
     assert_eq!(first["events"][0]["cardId"], *id);
     let ready = json!({"tasks":[{"cardId":id, "boardId":"b1", "title":"Updated"}]});
     assert_eq!(

@@ -1,10 +1,23 @@
 import type { Card, CardWorkflowStep, Deviation, TaskEvidence } from '@/types/kanban';
+import { AGENT_STATUS_META } from '@/types/kanban';
 
 export function shouldMergeOnApproval(card: Card, commit?: string) {
   return card.runSource === 'worker' && Boolean(card.currentRunId) &&
     /^(?:[a-f0-9]{40}|[a-f0-9]{64})$/.test(commit || '');
 }
-import { AGENT_STATUS_META } from '@/types/kanban';
+
+export function artifactEvidence(value?: string) {
+  const text = value?.trim() ?? '';
+  if (!text) return false;
+  if (/^[a-f0-9]{7,64}$/i.test(text)) return true;
+  if (/^https?:\/\/\S+$/i.test(text) && text.length <= 2048) return true;
+  if ((text.includes('/') || text.includes('\\') || text.includes('.')) && !/\s/.test(text) && text.length <= 500) {
+    return true;
+  }
+  return text.split(/[^A-Za-z0-9/._:-]+/).some((token) =>
+    /^[a-f0-9]{7,64}$/i.test(token) || /^https?:\/\//i.test(token) || ((token.includes('/') || token.includes('.')) && token.length >= 3)
+  );
+}
 
 export interface BridgeTask {
   cardId: string;
@@ -143,6 +156,8 @@ export function inspectWorkflow(card: Card, boardId: string, task?: BridgeTask, 
       warnings.push(`${name} chưa ghi lý do bỏ qua.`);
     } else if (s.status === 'done' && s.doneGate && !s.evidence?.trim()) {
       warnings.push(`${name} chưa có bằng chứng.`);
+    } else if (s.status === 'done' && s.doneGate && !artifactEvidence(s.evidence)) {
+      warnings.push(`${name} cần bằng chứng dạng SHA, đường dẫn hoặc URL.`);
     }
   }
   if (pending >= 0 && steps.slice(pending + 1).some((s) => s.status === 'done' || s.status === 'running')) {

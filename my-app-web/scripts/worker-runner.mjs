@@ -2,6 +2,7 @@ import { spawn } from 'node:child_process';
 import { homedir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
 import { stripVTControlCharacters } from 'node:util';
+import { nativeCliEnvironment } from './worker-native.mjs';
 
 // No inherited bridge credentials, Git overrides, preload hooks or project secrets.
 // Login state stays with each provider's installed CLI.
@@ -17,13 +18,15 @@ export function cliEnvironment(agent) {
     ...(process.env.PATH || '').split(delimiter).filter(isAbsolute),
     join(homedir(), '.local', 'bin'), join(homedir(), '.cursor', 'bin'),
   ])].join(delimiter);
-  return { ...env, NO_COLOR: '1', TERM: 'dumb' };
+  const prepared = { ...env, NO_COLOR: '1', TERM: 'dumb' };
+  return agent === 'codex' ? nativeCliEnvironment(prepared) : prepared;
 }
 
 export const commands = {
-  codex: (prompt, model, readOnly, noShell, toolchainArgs = []) => ({
+  codex: (prompt, model, readOnly, noShell, toolchainArgs = [], _preparing, cliMode = 'native') => ({
     cmd: 'codex', stdoutFormat: 'codex-jsonl', args: ['exec', '--json', '--model', model, '--sandbox', readOnly ? 'read-only' : 'workspace-write',
-      '--no-subagents', '--ignore-user-config', ...(noShell ? ['--disable', 'shell_tool'] : []), ...toolchainArgs, '--', prompt],
+      ...(cliMode === 'restricted' ? ['--no-subagents', '--ignore-user-config'] : []),
+      ...(noShell ? ['--disable', 'shell_tool'] : []), ...toolchainArgs, '--', prompt],
   }),
   claude: (prompt, _, readOnly, noShell) => ({
     cmd: 'claude', args: ['-p', '--strict-mcp-config', '--setting-sources', 'user',
@@ -91,16 +94,26 @@ function codexMessage(event) {
 
 function trackCodexApproval(event, approvals) {
   const item = event?.item;
-  if (event?.type !== 'item.completed' || item?.type !== 'mcp_tool_call' ||
-      typeof item.server !== 'string' || typeof item.tool !== 'string' ||
-      !/^[\w.-]{1,120}$/.test(item.server) || !/^[\w.-]{1,120}$/.test(item.tool)) return;
-  const key = JSON.stringify([item.server, item.tool, item.arguments]);
-  if (item.status === 'completed') approvals.delete(key);
-  if (item.status === 'failed' && item.error?.message ===
-      'MCP tool call cancelled: interactive approval is unavailable in exec mode') {
+  const cancelled = typeof item?.error?.message === 'string' &&
+    /interactive approval is unavailable in exec mode/i.test(item.error.message);
+  if (event?.type !== 'item.completed' || !cancelled) {
+    if (event?.type === 'item.completed' && item?.type === 'mcp_tool_call' && item.status === 'completed') {
+      approvals.delete(JSON.stringify([item.server, item.tool, item.arguments]));
+    }
+    return;
+  }
+  if (item?.type === 'mcp_tool_call' &&
+      typeof item.server === 'string' && typeof item.tool === 'string' &&
+      /^[\w.-]{1,120}$/.test(item.server) && /^[\w.-]{1,120}$/.test(item.tool)) {
+    const key = JSON.stringify([item.server, item.tool, item.arguments]);
     if (approvals.size >= 20) approvals.delete(approvals.keys().next().value);
     approvals.set(key, { server: item.server, tool: item.tool });
+    return;
   }
+  const command = typeof item?.command === 'string' ? item.command.slice(0, 200) : 'shell';
+  const key = JSON.stringify(['shell', command]);
+  if (approvals.size >= 20) approvals.delete(approvals.keys().next().value);
+  approvals.set(key, { server: 'shell', tool: command });
 }
 
 export function runProcess({ cmd, args, cwd, env, timeoutMs, poll, heartbeat, onOutput, onSpawn, stdoutFormat, pollMs = 2500, graceMs = 1500 }) {

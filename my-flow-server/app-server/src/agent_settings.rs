@@ -178,6 +178,9 @@ fn valid(settings: &AgentSettings) -> bool {
                 && profile.model.as_ref().is_none_or(|model| {
                     matches!(profile.id, AgentId::Codex | AgentId::CodexSol) && valid_model(model)
                 })
+                && profile.cli_mode.as_deref().is_none_or(|mode| {
+                    matches!(mode, "native" | "restricted")
+                })
         })
 }
 

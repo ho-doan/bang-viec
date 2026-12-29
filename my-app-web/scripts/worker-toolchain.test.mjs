@@ -5,7 +5,7 @@ import { join } from 'node:path';
 import { test } from 'node:test';
 import { prepareCodexToolchain } from './worker-toolchain.mjs';
 
-test('Codex runs without a machine module and keeps cache writes local to the run', async (t) => {
+test('Codex runs without a machine module and keeps a persistent project cache', async (t) => {
   const cwd = await mkdtemp(join(tmpdir(), 'worker-tools-test-'));
   t.after(() => rm(cwd, { recursive: true, force: true }));
   await writeFile(join(cwd, '.env'), 'BANGVIEC_CODEX_ENV_MODULE=/this/is/not/a/trusted/setting.mjs');
@@ -18,7 +18,7 @@ test('Codex runs without a machine module and keeps cache writes local to the ru
   assert(runtime.args.includes('--add-dir'));
   await writeFile(join(runtime.env.XDG_CACHE_HOME, 'worker-cache'), 'writable');
   await runtime.dispose();
-  await assert.rejects(access(runtime.env.XDG_CACHE_HOME), { code: 'ENOENT' });
+  await access(runtime.env.XDG_CACHE_HOME);
 
   const review = await prepareCodexToolchain({ ...options, readOnly: true });
   t.after(review.dispose);

@@ -1626,7 +1626,7 @@ function KanbanWorkspaceInner() {
             <span>{workspaceStatus === 'conflict'
               ? 'Workspace trên server đã thay đổi. Bạn có thể sao lưu bản đang xem trước khi tải lại.'
               : workspaceStatus === 'invalid'
-                ? 'Server từ chối dữ liệu workspace. Hãy kiểm tra dữ liệu hoặc kích thước tệp sao lưu.'
+                ? 'Server từ chối dữ liệu workspace. Kiểm tra cổng bằng chứng, dữ liệu thẻ hoặc kích thước tệp sao lưu. Mỗi bước có doneGate cần SHA, đường dẫn hoặc URL trước khi sang Chờ duyệt hoặc Xong.'
                 : 'Chưa đồng bộ được bảng, danh sách và lịch với server.'}</span>
             <button
               type="button"

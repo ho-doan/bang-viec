@@ -187,11 +187,7 @@ pub(crate) async fn ingest(
             .into_iter()
             .find_map(|field| body[field].as_str())
             .unwrap_or("ai-agent");
-        let role = if body["targetRole"] == "ready" || body["status"] == "ready" {
-            TargetRole::Ready
-        } else {
-            TargetRole::Backlog
-        };
+        let role = TargetRole::Backlog;
         let items = body
             .as_array()
             .or_else(|| body["tasks"].as_array())
@@ -543,7 +539,7 @@ pub(crate) async fn complete(
         CompletionReply::Blocked { run_id, blockers } => {
             tracing::warn!(target: "bangviec.workflow", event = "workflow.review.blocked", run_id = ?run_id, count = blockers.len());
             return Ok((StatusCode::UNPROCESSABLE_ENTITY, Json(json!({
-                "error": "Chưa đủ bằng chứng để đưa lượt này sang Chờ duyệt. Cập nhật các bước còn thiếu cho đúng lượt rồi gửi lại.",
+                "error": "Chưa đủ bằng chứng để đưa lượt này sang Chờ duyệt. Ghi SHA, đường dẫn hoặc URL vào evidence của từng bước còn thiếu cho đúng lượt, rồi gửi lại complete_task.",
                 "code": "workflow_evidence_required", "runId": run_id, "blockers": blockers,
             }))).into_response());
         }

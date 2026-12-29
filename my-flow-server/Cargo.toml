@@ -8,6 +8,11 @@ edition = "2024"
 version = "0.1.1"
 publish = false
 
+# rustc 1.96 + macOS dyld currently reject stripped proc-macro dylibs
+# (mis-aligned LINKEDIT string pool), so release builds keep debuginfo.
+[profile.release]
+strip = "none"
+
 [workspace.dependencies]
 bangviec-app-server-protocol = { path = "app-server-protocol" }
 axum = { version = "0.8", features = ["ws"] }

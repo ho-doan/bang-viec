@@ -1,6 +1,48 @@
 [
   {
     "method": "GET",
+    "path": "/api/brief",
+    "definition": {
+      "name": "get_brief",
+      "description": "Read a short board brief: ready, running, review, blocked cards and the next card to inspect. Keep the brief near 25 lines.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "GET",
+    "path": "/api/brief",
+    "definition": {
+      "name": "get_next",
+      "description": "Read the next card to inspect and the checkout fields still missing before it can move to Ready.",
+      "inputSchema": {
+        "type": "object",
+        "properties": {
+          "boardId": {
+            "type": "string"
+          }
+        },
+        "required": [],
+        "additionalProperties": false
+      },
+      "annotations": {
+        "readOnlyHint": true
+      }
+    }
+  },
+  {
+    "method": "GET",
     "path": "/api/overview",
     "definition": {
       "name": "get_overview",
@@ -268,7 +310,7 @@
     "path": "/api/queue/ingest",
     "definition": {
       "name": "ingest_tasks",
-      "description": "Add task specifications to Backlog or Ready. Each entry needs a title. Jira tasks and tasks with a declared repository stay in Backlog until repoUrl and baseBranch are both supplied. Retain labels and acceptance criteria when supplied.",
+      "description": "Add task specifications to Backlog. Agent ingest stays in Backlog even if targetRole is ready. Each entry needs a title. Jira tasks and tasks with a declared repository stay in Backlog until repoUrl and baseBranch are both supplied. Retain labels and acceptance criteria when supplied.",
       "inputSchema": {
         "type": "object",
         "properties": {

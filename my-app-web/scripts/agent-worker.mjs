@@ -15,6 +15,7 @@ import { readFileSync } from 'node:fs';
 import { CheckpointChangedError, CheckoutTargetError, inspectCheckout, prepareCheckout, repositoryRoot, resolveCheckoutTarget, verifiedCheckpoint } from './worker-checkout.mjs';
 import { cliEnvironment, commands, runProcess } from './worker-runner.mjs';
 import { prepareCodexToolchain } from './worker-toolchain.mjs';
+import { cliModeOf, prepareNativeLaunch } from './worker-native.mjs';
 import { prepareWorkflowCapabilities } from './workflow-capabilities.mjs';
 import { liveSteps, parseReport } from './worker-report.mjs';
 
@@ -245,7 +246,7 @@ function buildPrompt(task, memories, checkout, readOnly, research = '', toolchai
   const stepLines = task.steps.map((s, i) =>
     `  ${i + 1}. [${s.stage || 'task'}] ${s.title} (id: ${s.id}, tool: ${s.tool || 'auto'}, gate: ${s.doneGate || 'pass'})`
   );
-  parts.push('Thực hiện các bước còn lại theo thứ tự. Dùng điều kiện của từng bước để xác định bằng chứng cần ghi.');
+  parts.push('Thực hiện các bước còn lại theo thứ tự. Dùng điều kiện của từng bước để xác định bằng chứng cần ghi. Mỗi evidence của bước có doneGate phải là SHA 7–64 ký tự hex, đường dẫn tệp, hoặc URL http(s). Câu mô tả không đủ để qua cổng.');
   parts.push(promptData('Các bước còn lại', stepLines.join('\n')));
   if (task.assignedAgentId === 'kiro') {
     parts.push('Ngay trước khi bắt đầu mỗi bước, in một dòng BANGVIEC_STEP rồi một dấu cách và JSON gồm taskId, agentId, runId, stepId, status là running. Gửi trạng thái hoàn thành và bằng chứng của các bước trong BANGVIEC_REPORT cuối cùng.');
@@ -534,9 +535,18 @@ async function runCli(task, factory, model, root, matched) {
         ...evidenceFromCheckout(),
       };
     }
+    const profileNow = await loadAgentProfile();
+    const cliMode = provider === 'codex' ? cliModeOf(profileNow) : 'restricted';
     if (provider === 'codex') {
       await progress(task, 'Đang chuẩn bị công cụ cục bộ của lượt chạy.');
       toolchain = await prepareCodexToolchain({ cwd: checkout.cwd, env: cliEnv, readOnly, deadline });
+      if (cliMode === 'native') {
+        const native = prepareNativeLaunch({
+          cwd: checkout.cwd, sourceRoot: root, readOnly, allowNetwork: !noShell, env: toolchain.env,
+        });
+        toolchain.args.push(...native.args);
+        toolchain.notes.push(...native.notes);
+      }
     }
     const catalogResponse = await fetch(`${baseUrl}/api/workflows`, {
       headers: baseHeaders, redirect: 'error', signal: AbortSignal.timeout(5000),
@@ -546,14 +556,14 @@ async function runCli(task, factory, model, root, matched) {
     const capabilities = catalog.workflows?.find((workflow) => workflow.id === task.workflowId)?.capabilities;
     const hasBindings = capabilities?.skills?.length || capabilities?.mcp?.length;
     if (hasBindings && provider !== 'codex') throw new Error('Quy trình dùng công cụ đã cài trong Codex. Chọn worker Codex cho thẻ.');
-    if (hasBindings && toolchain?.args.some((value) => /^mcp_servers\b/.test(value))) {
+    if (hasBindings && toolchain?.args.some((value) => /^mcp_servers\.(?!bangviec\b)/.test(value) && value.includes('.command='))) {
       throw new Error('MCP của quy trình và MCP của mô-đun máy đang cùng được đăng ký. Chọn một nguồn cấu hình MCP.');
     }
     if (hasBindings) await progress(task, 'Đang nạp MCP và skill đã gắn cho quy trình.');
-    const workflowTools = await prepareWorkflowCapabilities(capabilities, checkout.cwd, toolchain?.env ?? cliEnv, preparing);
+    const workflowTools = await prepareWorkflowCapabilities(capabilities, checkout.cwd, toolchain?.env ?? cliEnv, preparing, { native: cliMode === 'native', readOnly });
     const execute = async (cliTask) => {
       const prompt = buildPrompt(cliTask, memories, checkout, readOnly, research, [...(toolchain?.notes ?? []), ...workflowTools.notes]);
-      const command = factory(prompt, model, readOnly, noShell, [...(toolchain?.args ?? []), ...workflowTools.args], preparing);
+      const command = factory(prompt, model, readOnly, noShell, [...(toolchain?.args ?? []), ...workflowTools.args], preparing, cliMode);
       const profile = await loadAgentProfile();
       if (profile.paused || closing || (profile.autoDispatch === false && task.requestedAgentId !== agentId)) {
         throw new Error('Agent đã tạm dừng trước khi bắt đầu.');
@@ -597,7 +607,7 @@ async function runCli(task, factory, model, root, matched) {
       if (await poll() !== false || closing) throw new Error('Không xác nhận được trạng thái trước khi bàn giao.');
       if (approval && (!report || report.outcome === 'failed' ||
           (report.outcome === 'needs_decision' && !report.decisionAction))) {
-        const tool = `${approval.server}.${approval.tool}`;
+        const tool = approval.server === 'shell' ? `lệnh ${approval.tool}` : `${approval.server}.${approval.tool}`;
         const summary = `Codex chờ phê duyệt thao tác ${tool}. CLI đã hủy yêu cầu vì không có phiên tương tác.`;
         report = {
           ...report, summary, outcome: 'needs_decision', decisionAction: 'external_approval', blocker: undefined,

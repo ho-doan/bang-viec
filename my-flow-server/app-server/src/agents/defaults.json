@@ -9,7 +9,8 @@
       "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
       "complexityLevels": ["medium", "complex"],
       "paused": false,
-      "model": "gpt-6-luna"
+      "model": "gpt-6-luna",
+      "cliMode": "native"
     },
     {
       "id": "codex-sol",
@@ -18,7 +19,8 @@
       "preferredLabels": ["Backend", "Hiệu năng", "Lỗi cần sửa"],
       "complexityLevels": ["medium", "complex"],
       "paused": false,
-      "model": "gpt-6.2-sol"
+      "model": "gpt-6.2-sol",
+      "cliMode": "native"
     },
     {
       "id": "cursor",

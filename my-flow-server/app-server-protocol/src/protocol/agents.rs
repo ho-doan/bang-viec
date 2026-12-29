@@ -35,6 +35,8 @@ pub struct AgentProfile {
     pub complexity_levels: Vec<Complexity>,
     pub paused: bool,
     pub model: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub cli_mode: Option<String>,
 }
 
 #[derive(Clone, Debug, Deserialize, Serialize)]

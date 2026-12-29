@@ -59,6 +59,7 @@ impl Queue {
         default_role: TargetRole,
         workflows: &[WorkflowTemplate],
     ) -> (Vec<IngestedItem>, u64) {
+        let _ = default_role;
         let source_agent = truncate(nonempty(source_agent.trim()).unwrap_or("ai-agent"), 64);
         let mut ingested = Vec::new();
         let queued_at = now();
@@ -79,7 +80,7 @@ impl Queue {
             let base_branch = trimmed(item["baseBranch"].as_str(), 120);
             let jira = ticket_key.is_some() || source.eq_ignore_ascii_case("jira");
             let requires_target = jira || repo_url.is_some();
-            let missing_target = crate::workspace_store::checkout_fields_missing(
+            let _missing_target = crate::workspace_store::checkout_fields_missing(
                 jira.then_some("jira"),
                 repo_url.as_deref(),
                 base_branch.as_deref(),
@@ -115,13 +116,7 @@ impl Queue {
                 complexity: complexity(&text_or_empty(&item["complexity"]).to_lowercase()),
                 source,
                 external_url: external_url(first_truthy(&item["externalUrl"], &item["url"])),
-                target_role: if missing_target {
-                    TargetRole::Backlog
-                } else if item["targetRole"] == "ready" || item["status"] == "ready" {
-                    TargetRole::Ready
-                } else {
-                    default_role
-                },
+                target_role: TargetRole::Backlog,
             };
             let selected = item["workflowId"]
                 .as_str()

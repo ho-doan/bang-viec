@@ -386,6 +386,47 @@ async fn reload_can_resume_an_acknowledged_write_but_not_another_sessions_revisi
 }
 
 #[tokio::test]
+async fn workspace_refuses_review_or_done_without_artifact_evidence() {
+    let project = tempfile::tempdir().unwrap();
+    let app = test_router(memory_file(project.path()), None);
+    let mut draft = get(&app).await.1;
+    draft["workspace"] = board_data();
+    let board = &mut draft["workspace"]["boards"][0];
+    board["columns"] = json!([
+        {"id": "backlog", "title": "Backlog", "role": "backlog", "wipLimit": null, "cardIds": ["task"]},
+        {"id": "review", "title": "Review", "role": "review", "wipLimit": null, "cardIds": []},
+        {"id": "done", "title": "Done", "role": "done", "wipLimit": null, "cardIds": []}
+    ]);
+    board["cards"]["task"]["workflowSteps"] = json!([
+        {"id": "check", "status": "done", "doneGate": "proof", "evidence": "looks fine"}
+    ]);
+    draft["writeId"] = json!("import-gate");
+    assert_eq!(put(&app, &draft).await.0, StatusCode::OK);
+
+    let mut saved = get(&app).await.1;
+    let board = &mut saved["workspace"]["boards"][0];
+    board["columns"][0]["cardIds"] = json!([]);
+    board["columns"][1]["cardIds"] = json!(["task"]);
+    board["cards"]["task"]["columnId"] = json!("review");
+    saved["writeId"] = json!("to-review");
+    let (status, refused) = put(&app, &saved).await;
+    assert_eq!(status, StatusCode::UNPROCESSABLE_ENTITY);
+    assert!(refused["error"].as_str().unwrap().contains("SHA"));
+
+    saved["workspace"]["boards"][0]["cards"]["task"]["workflowSteps"][0]["evidence"] = json!("src/workspace.rs");
+    saved["writeId"] = json!("to-review-ok");
+    assert_eq!(put(&app, &saved).await.0, StatusCode::OK);
+
+    let mut reviewed = get(&app).await.1;
+    let board = &mut reviewed["workspace"]["boards"][0];
+    board["columns"][1]["cardIds"] = json!([]);
+    board["columns"][2]["cardIds"] = json!(["task"]);
+    board["cards"]["task"]["columnId"] = json!("done");
+    reviewed["writeId"] = json!("to-done");
+    assert_eq!(put(&app, &reviewed).await.0, StatusCode::OK);
+}
+
+#[tokio::test]
 async fn corrupt_workspace_is_not_overwritten_by_a_browser_import() {
     let project = tempfile::tempdir().unwrap();
     let app = test_router(memory_file(project.path()), None);

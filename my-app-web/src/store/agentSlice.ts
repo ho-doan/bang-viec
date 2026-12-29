@@ -20,6 +20,7 @@ export interface AgentSettings {
     complexityLevels: Complexity[];
     paused: boolean;
     model: string | null;
+    cliMode?: 'native' | 'restricted';
   }>;
 }
 
@@ -136,6 +137,7 @@ export function getAgentSettings(state: AgentSliceState): AgentSettings {
     complexityLevels: agent.complexityLevels ?? ['medium'],
     paused: agent.paused ?? agent.status === 'paused',
     model: agent.model ?? null,
+    cliMode: agent.cliMode === 'restricted' ? 'restricted' as const : 'native' as const,
   }));
   const enabled = agents.filter((agent) => !agent.paused).map((agent) => agent.id);
   const queueOrder = [...new Set([...state.queueOrder, ...enabled])].filter((id) => enabled.includes(id));
@@ -317,6 +319,15 @@ export const agentSlice = createSlice({
       agent.commandTemplate = action.payload.commandTemplate;
     },
 
+    updateAgentCliMode(
+      state,
+      action: PayloadAction<{ agentId: AgentCliKey; cliMode: 'native' | 'restricted' }>
+    ) {
+      const agent = state.agents.find((a) => a.id === action.payload.agentId);
+      if (!agent) return;
+      agent.cliMode = action.payload.cliMode;
+    },
+
     toggleAgentPreferredLabel(
       state,
       action: PayloadAction<{ agentId: AgentCliKey; label: string }>
@@ -367,6 +378,7 @@ export const {
   toggleAgentPaused,
   moveAgentInQueue,
   updateAgentCommand,
+  updateAgentCliMode,
   toggleAgentPreferredLabel,
   toggleAgentComplexityLevel,
   setBridgeStatus,

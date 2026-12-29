@@ -21,7 +21,7 @@
   - Độ phức tạp phù hợp được cộng 2 điểm, nhãn phù hợp được cộng 1 điểm. Khi bằng điểm, hàng đợi ưu tiên gợi ý của bảng rồi đến thẻ xếp hàng trước.
   - Hiển thị gợi ý Agent phù hợp ngay trên thẻ và đánh dấu `(phù hợp)` trong danh sách giao việc thủ công.
 - **Nạp task từ bên ngoài (Inbound)**:
-  - Các AI Agent đẩy task trực tiếp vào `POST /api/queue/ingest` (hoặc dùng `scripts/agent-worker.mjs --push`), kèm hỗ trợ dán JSON/CSV/danh sách dòng qua nút **Nạp task**.
+  - Các AI Agent đẩy task trực tiếp vào `POST /api/queue/ingest` (hoặc dùng `scripts/agent-worker.mjs --push`), kèm hỗ trợ dán JSON/CSV/danh sách dòng qua nút **Nạp task**. Việc nạp luôn vào Backlog, kể cả khi gửi `targetRole=ready`.
   - Khi nạp từ Jira, chuẩn bị mô tả theo [quy trình nạp task trong skill BảngViệc](../skills/bangviec/SKILL.md#nạp-task-có-đủ-ngữ-cảnh). Mỗi thẻ cần có phạm vi, cách kiểm tra đề xuất và link để tra lại ticket gốc. Dùng Backlog khi mới nạp việc.
 - **Quy trình chuẩn sau khi code**:
   - Mỗi thẻ gắn một bộ bước dạng checkbox (có `stage`, `tool`, `doneGate`, `note`). Agent có thể cập nhật trực tiếp trạng thái từng bước qua `POST /api/queue/step`.
@@ -90,7 +90,7 @@ Web mở WebSocket tại `/api/events`. Axum báo khi workspace, queue, memory, 
 
 ### MCP cho các API hiện có
 
-`bangviec-mcp` là chương trình Rust giao tiếp MCP qua stdio. Chương trình cung cấp 21 tool cho Tổng quan, workspace, quy trình, cấu hình Agent CLI, queue, memory và rà soát Perplexity. Tool đọc và ghi qua Axum đang chạy nên dùng cùng project với web ở `http://localhost:3000`.
+`bangviec-mcp` là chương trình Rust giao tiếp MCP qua stdio. Chương trình cung cấp tool cho brief, Tổng quan, workspace, quy trình, cấu hình Agent CLI, queue, memory và rà soát Perplexity. `get_brief` và `get_next` đọc `GET /api/brief`. Tool đọc và ghi qua Axum đang chạy nên dùng cùng project với web ở `http://localhost:3000`.
 
 Từ thư mục gốc, build chương trình:
 
@@ -114,6 +114,14 @@ Với client MCP khác, chọn stdio và đặt command là đường dẫn tuy�
 
 Skill [bangviec](../skills/bangviec/SKILL.md) hướng dẫn chọn đúng workspace, dùng MCP và ghi kết quả vào Bộ nhớ. `my-flow` là một project sử dụng BảngViệc. Với project khác, chạy server từ bản cài ứng dụng và đặt `BANGVIEC_PROJECT_ROOT` thành đường dẫn tuyệt đối của project đó. Có thể dùng cổng riêng cho từng phiên đang chạy và đặt `BANGVIEC_MCP_URL` theo cổng tương ứng.
 
+### Kiểm tra cài đặt
+
+```bash
+node scripts/doctor.mjs
+```
+
+Lệnh chỉ đọc: Node, Git, Codex, server, `GET /api/brief`, cấu hình MCP và checkout đã khai báo. Mỗi FAIL in lệnh sửa. Doctor không tự sửa kho hay cấu hình.
+
 ### Kiểm tra type, build và chạy production
 ```bash
 npm run lint     # tsc --noEmit
@@ -135,7 +143,7 @@ Có thể chạy trực tiếp binary `../my-flow-server/target/release/bangviec
 
 ### API Tổng quan
 
-`GET /api/overview` trả `projectId`, `revision` và `overview` của bảng đang chọn trong workspace. Dùng `GET /api/overview?boardId=<id>` để xem bảng cụ thể. Phần `overview` có tổng số thẻ, số đã hoàn thành và các nhóm ID thẻ Ready, Đang chạy, Cần quyết định, Chờ duyệt và Lỗi/Đã dừng. Project chưa có workspace đã lưu trả `overview: null`.
+`GET /api/brief` trả bản tóm tắt ngắn của bảng: Ready, đang chạy, chờ duyệt, bị chặn và thẻ tiếp theo. `GET /api/overview` trả `projectId`, `revision` và `overview` của bảng đang chọn trong workspace. Dùng `GET /api/overview?boardId=<id>` để xem bảng cụ thể. Phần `overview` có tổng số thẻ, số đã hoàn thành và các nhóm ID thẻ Ready, Đang chạy, Cần quyết định, Chờ duyệt và Lỗi/Đã dừng. Project chưa có workspace đã lưu trả `overview: null`.
 
 Tab dùng kết quả tổng hợp của cùng phiên bản workspace để hiển thị các thẻ trong Redux. Cập nhật từ CLI tiếp tục vào bảng qua luồng `/api/queue/sync` hiện có. Trả lời quyết định, dừng, thử lại, trả lại sửa và duyệt thẻ dùng các API queue, workspace và memory hiện có.
 
@@ -249,7 +257,7 @@ Axum cung cấp danh mục qua `GET /api/workflows`. `PUT /api/workflows` nhận
 
 ## API cấu hình Agent CLI
 
-`GET /api/agents` trả về cấu hình của project. `PUT /api/agents` nhận `projectId`, `revision` và `settings`. Hồ sơ lưu chế độ tự động nhận việc, thứ tự chờ, trạng thái tạm dừng, nhãn, độ phức tạp, lệnh sao chép và model Codex. Thay đổi lưu vào `~/.bangviec/projects/<tên-project>-<id>/agents.json` theo cấu hình mặc định. `409` báo phiên bản hoặc project đã đổi.
+`GET /api/agents` trả về cấu hình của project. `PUT /api/agents` nhận `projectId`, `revision` và `settings`. Hồ sơ lưu chế độ tự động nhận việc, thứ tự chờ, trạng thái tạm dừng, nhãn, độ phức tạp, lệnh sao chép, model Codex và `cliMode` (`native` hoặc `restricted`). Thay đổi lưu vào `~/.bangviec/projects/<tên-project>-<id>/agents.json` theo cấu hình mặc định. `409` báo phiên bản hoặc project đã đổi.
 
 Thứ tự mặc định ưu tiên Codex, Cursor và Kiro. Claude Code và Antigravity vẫn dùng được qua cùng worker. Worker lấy nhãn, độ phức tạp, model Codex và trạng thái tạm dừng từ hồ sơ trước khi nhận việc. Lệnh tùy chỉnh trong giao diện dùng khi sao chép để chạy thủ công. Worker gọi chương trình CLI tương ứng với từng agent và tiếp tục gửi tiến độ qua `/api/queue/*`.
 
@@ -281,18 +289,18 @@ Các tham số hỗ trợ:
 - Khi duyệt một lượt worker có commit đầy đủ, BảngViệc đối chiếu lượt và đưa commit từ checkout vào nhánh gốc của thẻ trên repo chính. Thẻ hoàn tất sau khi máy chủ trả SHA merge. Nếu repo đang mở nhánh khác, có thay đổi chưa commit hoặc bị xung đột Git, thẻ vẫn ở Chờ duyệt và hiển thị nguyên nhân. Sau khi xử lý, dùng lại nút duyệt để tiếp tục.
 - Khi lượt có commit đã xác minh vào Chờ duyệt, máy chủ tự tạo `pick/<mã-ticket>` trong repo gốc. Nếu không có mã ticket, dùng ID thẻ. Nếu nhánh đã trỏ tới commit khác, dùng `pick/<mã-ticket>-<runId>`. Có thể xem diff hoặc cherry-pick từ nhánh đó. Việc tạo nhánh giữ nguyên nhánh hiện tại, tệp làm việc và bước duyệt.
 - Worker giữ `AGENT_BRIDGE_TOKEN`, lọc biến môi trường truyền cho CLI và không gửi nguyên stdout hay stderr vào Bộ nhớ. Tài khoản, quyền đọc tệp, mạng và khả năng khởi chạy lệnh còn phụ thuộc nhà cung cấp CLI và hệ điều hành. Bản sao Git không cách ly toàn bộ máy. Chỉ dùng cho repo và CLI tin cậy. Không tự động chạy thay đổi chưa tin cậy trên máy có dữ liệu nhạy cảm.
-- Chế độ rà soát hoặc tắt sửa mã hay tắt chạy kiểm thử làm worker chọn chế độ chỉ đọc. Codex dùng `--sandbox read-only` hoặc `workspace-write`, bỏ cấu hình cá nhân và không sinh agent con. Cursor bật sandbox và thêm `--mode plan` cho chỉ đọc. Claude giới hạn các công cụ. Kiro dùng `--workspace-trust=untrusted --trust-tools=`, không cấp thêm quyền tự động. Antigravity bị từ chối ở lượt chỉ đọc. Nếu CLI sửa bản sao trong lượt chỉ đọc, worker báo lỗi.
+- Chế độ rà soát hoặc tắt sửa mã hay tắt chạy kiểm thử làm worker chọn chế độ chỉ đọc. Codex native nạp `~/.codex/config.toml`, MCP và approval_mode của máy, vẫn ép `--sandbox read-only` hoặc `workspace-write` theo thẻ. Hồ sơ `cliMode=restricted` giữ `--ignore-user-config` và `--no-subagents`. Worker native tắt MCP bangviec, GitHub apps và plugin điều khiển trình duyệt hoặc máy, kế thừa trust từ checkout gốc bằng `-c` và không gọi `--trust` trên bản sao. Cursor bật sandbox và thêm `--mode plan` cho chỉ đọc. Claude giới hạn các công cụ. Kiro dùng `--workspace-trust=untrusted --trust-tools=`, không cấp thêm quyền tự động. Antigravity bị từ chối ở lượt chỉ đọc. Nếu CLI sửa bản sao trong lượt chỉ đọc, worker báo lỗi.
 - Codex dùng các skill đã cài ở `~/.agents/skills`, `$CODEX_HOME/skills` và thư mục skill của project mà CLI nhận diện. Máy chạy có thể khai báo `BANGVIEC_CODEX_ENV_MODULE` trong môi trường worker hoặc `my-app-web/.env` để chuẩn bị thêm runtime hoặc đăng ký MCP trước khi CLI khởi chạy. Giá trị là đường dẫn tuyệt đối tới mô-đun do máy quản lý, có hàm `prepare({ cwd, directory, env, readOnly, deadline, setting })` trả về `env`, `args` và `notes` khi cần. Worker đọc đường dẫn từ cấu hình máy.
 - Khi mô-đun đăng ký MCP mà chưa đặt chính sách phê duyệt, worker dùng chế độ `writes` của Codex. Công cụ được MCP khai báo chỉ đọc chạy tự động. Nếu Codex exec hủy một yêu cầu phê duyệt MCP và việc chưa xong, worker giữ các bước đã có bằng chứng và gửi câu hỏi vào **Cần quyết định**. Câu trả lời mở lượt tiếp tục theo cơ chế của bảng. Quyền của công cụ được áp dụng từ cấu hình CLI lúc khởi chạy.
-- Trong **Quy trình → MCP và skill**, gắn các skill và công cụ từ Codex đã cài trên máy chạy. Worker Codex áp dụng skill đã chọn và mở các công cụ được MCP xác nhận chỉ đọc. Công cụ còn lại được gắn ở chế độ **Chờ duyệt**. Agent đề xuất thao tác bằng `actions` trong `BANGVIEC_REPORT`, mỗi bản nháp gồm `server`, `tool`, `title` và `arguments`. Người duyệt mở thẻ, đọc đích và nội dung ở **Thao tác từ xa**, rồi chọn **Duyệt và chạy** hoặc **Từ chối**. Máy chạy BảngViệc thực thi đúng tham số đã lưu qua MCP. Trạng thái chưa xác nhận cần được đối chiếu tại dịch vụ đích trước khi thực hiện lại.
-- Lượt Codex được phép sửa mã dùng `PATH` từ máy chạy cùng vùng cache và trạng thái XDG riêng. Nếu máy không có cấu hình bổ sung, worker vẫn tạo checkout và thực thi theo quy trình. Cache của lượt được dọn khi worker kết thúc.
+- Trong **Quy trình → MCP và skill**, gắn các skill và công cụ từ Codex đã cài trên máy chạy. Worker native lọc MCP bằng `-c`, không dựng proxy `bangviec_workflow`. Tool đọc và tool ghi cục bộ đã gắn chạy trong lượt. Tool đổi ticket, tạo PR hoặc ghi bảng vẫn ở chế độ **Chờ duyệt**. Hồ sơ restricted vẫn dùng proxy chỉ đọc. Agent đề xuất thao tác bằng `actions` trong `BANGVIEC_REPORT`, mỗi bản nháp gồm `server`, `tool`, `title` và `arguments`. Người duyệt mở thẻ, đọc đích và nội dung ở **Thao tác từ xa**, rồi chọn **Duyệt và chạy** hoặc **Từ chối**. Máy chạy BảngViệc thực thi đúng tham số đã lưu qua MCP. Trạng thái chưa xác nhận cần được đối chiếu tại dịch vụ đích trước khi thực hiện lại.
+- Lượt Codex được phép sửa mã dùng `PATH` từ máy chạy cùng cache XDG theo project trong `~/.bangviec/cache` hoặc `BANGVIEC_CACHE_DIR`. Worker không chép `.env` vào bản sao. Mạng sandbox được mở khi thẻ cho phép chạy lệnh, để cài phụ thuộc và kiểm thử. Không push, không merge trong lượt worker.
 - Thiếu quy trình, không lấy được Bộ nhớ, mẫu bước không hợp lệ hoặc chưa xác nhận được trạng thái dừng thì worker không mở CLI. Khi đang chạy, hai lần liên tiếp không xác minh được trạng thái sẽ ngắt CLI. Trên macOS và Linux, worker gửi tín hiệu đến nhóm tiến trình và ngắt cưỡng bức sau thời gian chờ. Không bảo đảm ngắt được tiến trình đã tách sang nhóm khác.
 
 #### Theo dõi và bàn giao
 
 Worker gửi tiến độ khi xác nhận checkout và khoảng mỗi 15 giây khi CLI còn hoạt động. Nếu CLI có thể phát từng dòng, gửi `BANGVIEC_STEP` kèm JSON của bước hiện tại. Nếu CLI chỉ trả kết quả cuối, các bước chỉ được ghi khi có báo cáo. Không suy ra bước đã xong từ thời gian chạy.
 
-CLI kết thúc bằng `BANGVIEC_REPORT` kèm JSON đúng mẫu prompt. Gửi đúng `taskId`, `agentId`, `runId`, `outcome`, `summary`, `steps` và `memory`. Kết quả `needs_decision` cần có `question`. Với `done`, ghi đủ các bước đúng thứ tự, kèm `evidence` cho từng điều kiện và `note` cho bước bỏ qua. Worker từ chối báo cáo sai lượt, thiếu bước, trái bằng chứng đã gửi hoặc chỉ có mã thoát 0. CLI không tự gọi API bằng token của worker. Người làm việc trực tiếp qua MCP vẫn dùng các tool cập nhật bước và Bộ nhớ.
+CLI kết thúc bằng `BANGVIEC_REPORT` kèm JSON đúng mẫu prompt. Gửi đúng `taskId`, `agentId`, `runId`, `outcome`, `summary`, `steps` và `memory`. Kết quả `needs_decision` cần có `question`. Với `done`, ghi đủ các bước đúng thứ tự, kèm `evidence` dạng SHA, đường dẫn hoặc URL cho từng điều kiện và `note` cho bước bỏ qua. Worker từ chối báo cáo sai lượt, thiếu bước, trái bằng chứng đã gửi hoặc chỉ có mã thoát 0. `PUT /api/workspace` cũng chặn kéo thẻ sang Chờ duyệt hoặc Xong khi cổng bằng chứng chưa đạt. CLI không tự gọi API bằng token của worker. Người làm việc trực tiếp qua MCP vẫn dùng các tool cập nhật bước và Bộ nhớ.
 
 Tắt **Tự động nhận việc khi sang Ready** hoặc tạm dừng agent để worker ngừng nhận thẻ mới sau lần đọc cấu hình kế tiếp. Dùng **Dừng** trên lượt đang chạy nếu cần ngắt việc đó. Người điều phối vẫn có thể nhận việc rõ ràng qua MCP. Khi chạy cho project khác, gọi script bằng đường dẫn tuyệt đối từ checkout của project đó.
 

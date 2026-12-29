@@ -1,5 +1,5 @@
 import { mkdir, mkdtemp, readFile, realpath, rm } from 'node:fs/promises';
-import { tmpdir } from 'node:os';
+import { homedir, tmpdir } from 'node:os';
 import { isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import { parseEnv } from 'node:util';
@@ -38,11 +38,12 @@ export async function prepareCodexToolchain({ cwd, env, readOnly, deadline, modu
   try {
     const shellEnv = {};
     if (!readOnly) {
-      const cache = join(directory, 'cache');
-      const state = join(directory, 'state');
-      await Promise.all([mkdir(cache), mkdir(state)]);
+      const cacheRoot = process.env.BANGVIEC_CACHE_DIR || join(homedir(), '.bangviec', 'cache');
+      const cache = join(cacheRoot, 'xdg-cache');
+      const state = join(cacheRoot, 'xdg-state');
+      await Promise.all([mkdir(cache, { recursive: true }), mkdir(state, { recursive: true })]);
       Object.assign(shellEnv, { XDG_CACHE_HOME: cache, XDG_STATE_HOME: state });
-      args.push('--add-dir', directory);
+      args.push('--add-dir', directory, '--add-dir', cacheRoot);
     }
     // Only machine configuration can select the preparation module.
     const path = (modulePath ?? await configuredModule()).trim();

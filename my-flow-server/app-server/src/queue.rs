@@ -150,7 +150,11 @@ impl Queue {
                     step["runId"].as_str() == task.run_id.as_deref(),
                     step["status"].as_str(),
                 ) {
-                    (true, Some("done")) if requirement.is_some() && !present("evidence") => {
+                    (true, Some("done"))
+                        if requirement.is_some()
+                            && (!present("evidence")
+                                || !artifact_evidence(step["evidence"].as_str().unwrap_or(""))) =>
+                    {
                         MissingEvidence
                     }
                     (true, Some("skipped")) if !present("note") => MissingSkipReason,
@@ -874,6 +878,35 @@ fn run_matches(task: &QueueTask, run_id: Option<&str>) -> bool {
     run_id
         .and_then(nonempty)
         .is_some_and(|incoming| task.run_id.as_deref() == Some(incoming))
+}
+
+pub(crate) fn artifact_evidence(value: &str) -> bool {
+    let text = value.trim();
+    if text.is_empty() {
+        return false;
+    }
+    let sha = |token: &str| {
+        (7..=64).contains(&token.len()) && token.bytes().all(|byte| byte.is_ascii_hexdigit())
+    };
+    if sha(text) {
+        return true;
+    }
+    if text.starts_with("https://") || text.starts_with("http://") {
+        return text.len() <= 2048 && !text.contains(char::is_whitespace);
+    }
+    if (text.contains('/') || text.contains('\\') || text.contains('.'))
+        && !text.contains(char::is_whitespace)
+        && text.len() <= 500
+    {
+        return true;
+    }
+    text.split(|ch: char| !(ch.is_ascii_alphanumeric() || "/._-:".contains(ch)))
+        .any(|token| {
+            sha(token)
+                || token.starts_with("https://")
+                || token.starts_with("http://")
+                || ((token.contains('/') || token.contains('.')) && token.len() >= 3)
+        })
 }
 
 fn trimmed(value: Option<&str>, limit: usize) -> Option<String> {

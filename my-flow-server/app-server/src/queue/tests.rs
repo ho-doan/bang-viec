@@ -87,7 +87,7 @@ fn stopped_run_cannot_release_a_newer_task_the_worker_has_claimed() {
 }
 
 #[test]
-fn ingest_normalizes_input_and_only_queues_ready_tasks() {
+fn ingest_normalizes_input_and_keeps_every_task_in_backlog() {
     use bangviec_app_server_protocol::protocol::queue::TargetRole;
 
     let mut queue = Queue::default();
@@ -124,10 +124,9 @@ fn ingest_normalizes_input_and_only_queues_ready_tasks() {
     );
 
     let snapshot = queue.snapshot(0.0);
-    assert_eq!(snapshot.tasks.len(), 1);
-    assert_eq!(snapshot.tasks[0].card_id, items[1].card_id);
+    assert_eq!(items[1].task.target_role, TargetRole::Backlog);
+    assert!(snapshot.tasks.is_empty());
     assert!(matches!(items[1].task.details.priority, Priority::Medium));
-    assert_eq!(snapshot.tasks[0].complexity, Complexity::Simple);
     assert_eq!(snapshot.events.len(), 2);
     assert!(matches!(
         snapshot.events[0].kind,
@@ -261,10 +260,15 @@ fn sync_protects_unacknowledged_ingest_and_preserves_running_tasks() {
         TargetRole::Ready,
         &[],
     );
-    let card_id = &items[0].card_id;
-    let stale = queue.sync(&[], &[], revision as f64);
-    assert_eq!(stale.tasks[0].card_id, *card_id);
-    assert!(!stale.has_updates);
+    let card_id = items[0].card_id.clone();
+    assert!(queue.snapshot(0.0).tasks.is_empty());
+    let queued = queue.sync(
+        &[json!({"cardId": card_id, "title": "Imported"})],
+        &[],
+        revision as f64,
+    );
+    let revision = queued.revision;
+    assert_eq!(queued.tasks[0].card_id, card_id);
 
     let ready = json!({"cardId": card_id, "title": "Imported"});
     let running = json!({"cardId": "running", "title": "Running", "queuedAt": "2026-01-01"});
@@ -272,7 +276,7 @@ fn sync_protects_unacknowledged_ingest_and_preserves_running_tasks() {
     let imported = acknowledged
         .tasks
         .iter()
-        .find(|task| &task.card_id == card_id)
+        .find(|task| task.card_id == card_id)
         .unwrap();
     assert_eq!(imported.pending_client_ack, Some(false));
     assert_eq!(imported.protected_until, None);

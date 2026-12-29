@@ -15,6 +15,7 @@ import { COMPLEXITY_META } from '@/types/kanban';
 import { COMPLEXITY_ORDER, getAgentMatchScore } from '@/lib/complexity';
 import { buildAgentCommand } from '@/lib/jiraParser';
 import { isManualAssignment } from '@/lib/workflowReview';
+import { updateAgentCliMode } from '@/store/agentSlice';
 import { retryAgentSettings, useServerAgentSettings } from '@/store/agentSettingsSync';
 import { useAppDispatch, useAppSelector } from '@/store/hooks';
 import { PriorityIndicator } from '@/components/shared';
@@ -341,6 +342,22 @@ export function AgentPoolView({
                           onChange={(e) => onUpdateCommand(agent.id, e.target.value)}
                           className="w-full h-8 px-2.5 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900 text-[12px] font-mono text-slate-800 dark:text-slate-200 focus:outline-none focus:border-[#2557D6]"
                         />
+                        {(agent.id === 'codex' || agent.id === 'codex-sol') && (
+                          <label className="flex items-center gap-2 text-[12px] text-slate-600 dark:text-slate-300">
+                            Hồ sơ CLI
+                            <select
+                              value={agent.cliMode === 'restricted' ? 'restricted' : 'native'}
+                              onChange={(event) => dispatch(updateAgentCliMode({
+                                agentId: agent.id,
+                                cliMode: event.target.value === 'restricted' ? 'restricted' : 'native',
+                              }))}
+                              className="h-8 px-2 rounded-md border border-slate-200 dark:border-slate-700 bg-slate-50 dark:bg-slate-900"
+                            >
+                              <option value="native">Native: MCP và quyền máy</option>
+                              <option value="restricted">Restricted: như worker cũ</option>
+                            </select>
+                          </label>
+                        )}
                         <div className="flex items-center justify-between gap-2 text-[11.5px] text-slate-500 dark:text-slate-400">
                           <span>Biến hỗ trợ: <code className="font-mono">{'{{prompt}}'}</code></span>
                           <button

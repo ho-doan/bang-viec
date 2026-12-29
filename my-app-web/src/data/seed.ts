@@ -13,7 +13,7 @@ function offsetDateISO(offsetDays: number): string {
 
 function buildSteps(
   wfId: string,
-  overrides: Record<number, { status: CardWorkflowStep['status']; note?: string; updatedBy?: string }> = {}
+  overrides: Record<number, { status: CardWorkflowStep['status']; note?: string; updatedBy?: string; evidence?: string }> = {}
 ): CardWorkflowStep[] {
   const wf = DEFAULT_WORKFLOWS.find((w) => w.id === wfId);
   if (!wf) return [];
@@ -24,6 +24,7 @@ function buildSteps(
           ...s,
           status: ov.status,
           note: ov.note ?? '',
+          evidence: ov.evidence ?? (ov.status === 'done' ? `docs/${wfId}-step-${idx + 1}.md` : ''),
           updatedBy: ov.updatedBy ?? null,
           updatedAt: nowMinusHours(2),
         }
@@ -408,6 +409,8 @@ export function createSeedWorkspace(): WorkspaceState {
               4: { status: 'skipped', note: 'Task tài liệu không cần unit test.', updatedBy: 'claude' },
               5: { status: 'done', updatedBy: 'claude' },
               6: { status: 'done', note: 'Đã chuyển Chờ duyệt.', updatedBy: 'claude' },
+              7: { status: 'done', note: 'Đã bàn giao hướng dẫn.', updatedBy: 'claude' },
+              8: { status: 'done', note: 'Đã đọc lại bản bàn giao.', updatedBy: 'claude' },
             }),
             createdAt: nowMinusHours(52),
             updatedAt: nowMinusHours(4),

@@ -3,6 +3,7 @@ import { readFile } from 'node:fs/promises';
 import { createInterface } from 'node:readline';
 import { fileURLToPath } from 'node:url';
 import { promisify } from 'node:util';
+import { isRemoteWriteTool, nativeWorkflowFilter } from './worker-native.mjs';
 
 const exec = promisify(execFile);
 const script = fileURLToPath(import.meta.url);
@@ -84,10 +85,13 @@ async function skillsFor(request, cwd) {
   return (result?.data ?? []).flatMap((entry) => entry.skills ?? []).filter((skill) => skill.enabled && validName(skill.name));
 }
 
-export async function prepareWorkflowCapabilities(capabilities, cwd, env, preparing) {
+export async function prepareWorkflowCapabilities(capabilities, cwd, env, preparing, options = {}) {
   const skills = capabilities?.skills ?? [];
   const bindings = capabilities?.mcp ?? [];
-  if (!skills.length && !bindings.length) return { args: [], notes: [] };
+  if (!skills.length && !bindings.length) {
+    if (!options.native) return { args: [], notes: [] };
+    return nativeMachineScope(cwd, env, options.readOnly === true);
+  }
   return withCodex(cwd, env, async (request) => {
     const installed = skills.length ? await skillsFor(request, cwd) : [];
     const notes = [];
@@ -108,15 +112,32 @@ export async function prepareWorkflowCapabilities(capabilities, cwd, env, prepar
     for (const binding of bindings) {
       const tool = catalogs.get(binding.server)?.find((item) => item.name === binding.tool);
       if (!tool) throw new Error(`Không tìm thấy công cụ MCP đã gắn: ${binding.server}.${binding.tool}.`);
-      if (binding.access === 'approval') {
-        actions.push({ ...binding, description: tool.description, inputSchema: tool.inputSchema });
+      if (binding.access === 'approval' || (options.native && isRemoteWriteTool(binding.tool) && !tool.readOnly)) {
+        actions.push({ ...binding, access: 'approval', description: tool.description, inputSchema: tool.inputSchema });
+      } else if (options.native) {
+        read.push({ server: binding.server, tool: binding.tool });
       } else {
         if (!tool.readOnly) throw new Error(`MCP chưa xác nhận công cụ chỉ đọc: ${binding.server}.${binding.tool}.`);
         read.push({ server: binding.server, tool: binding.tool });
       }
     }
-    const args = ['--disable', 'apps', '--disable', 'plugins'];
-    if (read.length) {
+    const args = options.native ? [] : ['--disable', 'apps', '--disable', 'plugins'];
+    if (options.native) {
+      const installed = await installedServers(cwd, env).catch(() => names);
+      const servers = [...new Set([...installed, ...names])];
+      const allCatalogs = new Map(catalogs);
+      await Promise.all(servers.filter((server) => !allCatalogs.has(server)).map(async (server) => {
+        try {
+          allCatalogs.set(server, await toolsFor(request, server));
+        } catch {
+          allCatalogs.set(server, []);
+        }
+      }));
+      args.push(...nativeWorkflowFilter({
+        servers, catalogs: allCatalogs, bindings, readOnly: options.readOnly === true,
+      }));
+      notes.push('Quy trình lọc MCP trên CLI native. Tool đọc và tool ghi cục bộ đã gắn chạy trong lượt. Tool đổi ticket, tạo PR hoặc ghi bảng vẫn chờ duyệt.');
+    } else if (read.length) {
       const config = (name, value) => ['-c', `mcp_servers.bangviec_workflow.${name}=${JSON.stringify(value)}`];
       args.push(...config('command', process.execPath),
         ...config('args', [script, 'proxy', JSON.stringify(read)]),
@@ -130,6 +151,29 @@ export async function prepareWorkflowCapabilities(capabilities, cwd, env, prepar
         JSON.stringify(actions));
     }
     return { args, notes, actions: preparing ? [] : actions };
+  });
+}
+
+async function nativeMachineScope(cwd, env, readOnly) {
+  const servers = await installedServers(cwd, env).catch(() => []);
+  if (!servers.length) {
+    return {
+      args: [],
+      notes: ['Lượt native dùng MCP máy. Worker vẫn tắt MCP bangviec và tool ghi từ xa khi đọc được danh mục.'],
+    };
+  }
+  return withCodex(cwd, env, async (request) => {
+    const catalogs = new Map(await Promise.all(servers.map(async (server) => {
+      try {
+        return [server, await toolsFor(request, server)];
+      } catch {
+        return [server, []];
+      }
+    })));
+    return {
+      args: nativeWorkflowFilter({ servers, catalogs, bindings: [], readOnly }),
+      notes: ['Lượt native lọc MCP máy: giữ tool đọc, tắt bangviec và tool đổi ticket, tạo PR hoặc ghi bảng.'],
+    };
   });
 }
 

@@ -105,6 +105,8 @@ async fn rust_mcp_tools_use_the_live_authenticated_api() {
     assert_eq!(
         names,
         std::collections::HashSet::from([
+            "get_brief",
+            "get_next",
             "get_overview",
             "get_workspace",
             "save_workspace",
@@ -138,8 +140,19 @@ async fn rust_mcp_tools_use_the_live_authenticated_api() {
         )
         .await;
     assert_eq!(ingest["structuredContent"]["count"], 1);
+    assert_eq!(ingest["structuredContent"]["ingested"][0]["task"]["targetRole"], "backlog");
     let rejected = stdio.tool("sync_queue", json!({})).await;
     assert_eq!(rejected["isError"], true);
+    let blocked = stdio.tool("claim_task", json!({"agentId":"codex"})).await;
+    assert!(blocked["structuredContent"]["task"].is_null());
+    let card_id = ingest["structuredContent"]["ingested"][0]["cardId"].clone();
+    let synced = stdio
+        .tool(
+            "sync_queue",
+            json!({"tasks":[{"cardId": card_id, "title":"MCP fixture"}]}),
+        )
+        .await;
+    assert_eq!(synced["isError"], false);
     let claim = stdio.tool("claim_task", json!({"agentId":"codex"})).await;
     let task = &claim["structuredContent"]["task"];
     assert_eq!(task["title"], "MCP fixture");

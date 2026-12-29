@@ -68,6 +68,10 @@ pub(crate) async fn replace(
         WorkspaceWriteError::Invalid => {
             ApiError::bad_request("Bảng, cột, thẻ hoặc ngày đến hạn không hợp lệ.")
         }
+        WorkspaceWriteError::Gate(message) => ApiError(
+            axum::http::StatusCode::UNPROCESSABLE_ENTITY,
+            message,
+        ),
         WorkspaceWriteError::Conflict => ApiError::conflict("Workspace đã thay đổi ở phiên khác."),
         WorkspaceWriteError::Storage(error) => storage_error(error),
     })?;

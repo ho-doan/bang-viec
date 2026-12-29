@@ -26,6 +26,7 @@ pub(crate) struct WorkspaceStore {
 #[derive(Debug)]
 pub(crate) enum WorkspaceWriteError {
     Invalid,
+    Gate(&'static str),
     Conflict,
     Storage(io::Error),
 }
@@ -80,11 +81,15 @@ impl WorkspaceStore {
         let stored = self.load().map_err(WorkspaceWriteError::Storage)?;
         let revision = stored.as_ref().map_or(0, |stored| stored.revision);
         let resumes_own_write = stored
-            .and_then(|stored| stored.write_id)
-            .is_some_and(|id| update.previous_write_ids.contains(&id));
+            .as_ref()
+            .and_then(|stored| stored.write_id.as_ref())
+            .is_some_and(|id| update.previous_write_ids.contains(id));
         // A browser may reload after the write commits but before its response arrives.
         if document.revision > revision || (document.revision < revision && !resumes_own_write) {
             return Err(WorkspaceWriteError::Conflict);
+        }
+        if let Some(stored) = stored.as_ref() {
+            column_gate(&stored.workspace, &document.workspace, queue)?;
         }
         reconcile_run_state(&mut document.workspace, queue);
         document.revision = next_revision(revision).map_err(WorkspaceWriteError::Storage)?;
@@ -355,6 +360,88 @@ fn move_blocked_cards_out_of_ready(board: &mut Board, updated_at: &str) -> bool 
     board.columns[backlog].card_ids.extend(moved);
     board.updated_at = updated_at.to_owned();
     true
+}
+
+fn column_role<'a>(board: &'a Board, card: &Card) -> Option<&'a str> {
+    board
+        .columns
+        .iter()
+        .find(|column| column.id == card.column_id)
+        .and_then(|column| column.role.as_deref())
+}
+
+fn step_artifact_ready(card: &Card) -> bool {
+    let Some(steps) = card.metadata.get("workflowSteps").and_then(Value::as_array) else {
+        return true;
+    };
+    steps.iter().all(|step| {
+        let gate = step["doneGate"].as_str().map(str::trim).unwrap_or("");
+        if gate.is_empty() {
+            return true;
+        }
+        match step["status"].as_str() {
+            Some("skipped") => step["note"].as_str().is_some_and(|note| !note.trim().is_empty()),
+            Some("done") => step["evidence"]
+                .as_str()
+                .is_some_and(crate::queue::artifact_evidence),
+            _ => false,
+        }
+    })
+}
+
+fn column_gate(
+    previous: &Workspace,
+    next: &Workspace,
+    queue: Option<&Queue>,
+) -> Result<(), WorkspaceWriteError> {
+    for board in &next.boards {
+        let previous_board = previous.boards.iter().find(|item| item.id == board.id);
+        for card in board.cards.values() {
+            let next_role = column_role(board, card);
+            if !matches!(next_role, Some("review" | "done")) {
+                continue;
+            }
+            let previous_role = previous_board
+                .and_then(|item| item.cards.get(&card.id))
+                .and_then(|item| previous_board.and_then(|board| column_role(board, item)));
+            if previous_role == next_role {
+                continue;
+            }
+            if next_role == Some("done") && previous_role != Some("review") && previous_role != Some("done")
+            {
+                return Err(WorkspaceWriteError::Gate(
+                    "Chuyển thẻ sang Xong sau khi thẻ đã ở Chờ duyệt. Duyệt lượt worker hoặc đưa thẻ về Chờ duyệt trước.",
+                ));
+            }
+            let queue_ready = queue.and_then(|queue| queue.task(&card.id)).is_some_and(|task| {
+                task.steps.iter().flatten().any(|step| {
+                    step["doneGate"]
+                        .as_str()
+                        .is_some_and(|gate| !gate.trim().is_empty())
+                }) && task.steps.iter().flatten().all(|step| {
+                    let gate = step["doneGate"].as_str().map(str::trim).unwrap_or("");
+                    if gate.is_empty() {
+                        return true;
+                    }
+                    match step["status"].as_str() {
+                        Some("skipped") => {
+                            step["note"].as_str().is_some_and(|note| !note.trim().is_empty())
+                        }
+                        Some("done") => step["evidence"]
+                            .as_str()
+                            .is_some_and(crate::queue::artifact_evidence),
+                        _ => false,
+                    }
+                })
+            });
+            if !step_artifact_ready(card) && !queue_ready {
+                return Err(WorkspaceWriteError::Gate(
+                    "Cổng bằng chứng chưa đạt. Mỗi bước có doneGate cần SHA, đường dẫn hoặc URL, hoặc lý do bỏ qua. Ví dụ: src/queue.rs hoặc https://example.test/proof.",
+                ));
+            }
+        }
+    }
+    Ok(())
 }
 
 pub(crate) fn valid(workspace: &Workspace) -> bool {

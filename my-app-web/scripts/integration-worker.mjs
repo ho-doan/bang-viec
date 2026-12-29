@@ -105,6 +105,7 @@ async function fixture(t, { preflight } = {}) {
 const fs = require('node:fs');
 const path = require('node:path');
 if (process.argv.includes('--version')) process.exit(0);
+if (process.argv[2] === 'mcp') { console.log('[]'); process.exit(0); }
 if (process.env.AGENT_BRIDGE_TOKEN) process.exit(2);
 if (process.argv[2] === 'app-server') {
   const lines = require('node:readline').createInterface({ input: process.stdin });
@@ -164,10 +165,11 @@ const gate = setInterval(() => {
   if (info.title === 'empty') return;
   if (info.title === 'workflow action fixture') {
     if (!prompt.includes('Inspect both pinned revisions.') || !process.argv.includes('--disable') ||
-        !process.argv.some(arg => arg.startsWith('mcp_servers.bangviec_workflow.command='))) process.exit(4);
+        process.argv.includes('--ignore-user-config') ||
+        process.argv.some(arg => arg.startsWith('mcp_servers.bangviec_workflow.command='))) process.exit(4);
     const report = {
       ...info, outcome: 'done', summary: 'Review complete',
-      steps: info.steps.map(step => ({ stepId: step.stepId, status: 'done', evidence: 'Compared pinned files' })),
+      steps: info.steps.map(step => ({ stepId: step.stepId, status: 'done', evidence: 'src/review.rs' })),
       actions: [{ server: 'example', tool: 'comment', title: 'Proposed comment', arguments: { target: 'local-fixture', body: 'Approved text' } }],
     };
     console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text: 'BANGVIEC_REPORT ' + JSON.stringify(report) } }));
@@ -194,7 +196,7 @@ const gate = setInterval(() => {
       taskId:info.taskId, agentId:info.agentId, runId:info.runId, summary:'Decision fixture',
       outcome:providerBlocked ? 'failed' : first ? 'needs_decision' : 'done',
       decisionAction: actions[info.title], question:'Provide the remaining decision?',
-      steps:[{stepId:first ? 'design' : 'check', status:'done', evidence:'Verification evidence'}],
+      steps:[{stepId:first ? 'design' : 'check', status:'done', evidence:'src/decision.rs'}],
     };
     if (providerBlocked) report.steps.push({stepId:'check', status:'failed', note:'MCP needs permission'});
     console.log(JSON.stringify({ type:'item.completed', item:{ type:'agent_message', text: 'BANGVIEC_REPORT ' + JSON.stringify(report) } }));
@@ -210,7 +212,7 @@ const gate = setInterval(() => {
     }
     const steps = info.steps.map(({stepId}) => firstAttempt && stepId === 'check'
       ? {stepId, status:'failed', note:'Retry this verification'}
-      : {stepId, status:'done', evidence:'Checked this step'});
+      : {stepId, status:'done', evidence:'src/checkpoint.rs'});
     const text = 'BANGVIEC_REPORT ' + JSON.stringify({
       taskId:info.taskId, agentId:info.agentId, runId:info.runId, summary:'Checkpoint fixture',
       outcome:firstAttempt ? 'failed' : 'done', steps,
@@ -222,7 +224,7 @@ const gate = setInterval(() => {
   const text = 'BANGVIEC_REPORT ' + JSON.stringify({
     taskId: info.taskId, agentId: info.agentId, runId: info.runId, summary: 'Receipt', outcome: blockedCommit ? 'failed' : 'done',
     ...(blockedCommit && {blocker:{stage:'commit', command:'git commit -m "Draft"', error:'Author identity unknown'}}),
-    steps: [{stepId:'check',status:'done',evidence:'reviewed the code'}],
+    steps: [{stepId:'check',status:'done',evidence:'src/worker.rs'}],
     memory:{workSummary:'Review completed',approvedAt:'false claim',evidence:{testExitCode:0,testLog:'not proof'}},
   });
   console.log(JSON.stringify({ type: 'item.completed', item: { type: 'agent_message', text } }));
@@ -1087,7 +1089,7 @@ for (const fault of ['missing stop confirmation', 'invalid completion payload', 
     }
     if (fault === 'dropped workflow step') {
       assert.equal(stepWrites, 2);
-      assert.equal((await f.snapshot()).steps[0].evidence, 'reviewed the code');
+      assert.equal((await f.snapshot()).steps[0].evidence, 'src/worker.rs');
     }
   });
 }

@@ -41,6 +41,87 @@ async function apiJson(pathname, options = {}) {
   return { status: res.status, ok: res.ok, headers: res.headers, json };
 }
 
+async function queueIngested(ingested) {
+  const tasks = (ingested.json?.ingested || []).map((item) => ({
+    cardId: item.cardId,
+    title: item.task?.details?.title || item.task?.title || 'Ingested',
+    ticketKey: item.task?.details?.ticketKey || item.task?.ticketKey,
+    repoUrl: item.task?.details?.repoUrl || item.task?.repoUrl,
+    baseBranch: item.task?.details?.baseBranch || item.task?.baseBranch,
+    complexity: item.task?.complexity,
+    labels: item.task?.details?.labels || item.task?.labels,
+    workflowId: item.task?.workflowId,
+    steps: item.task?.steps,
+  }));
+  return apiJson('/api/queue/sync', { method: 'POST', body: JSON.stringify({ tasks }) });
+}
+
+async function finishRunWithEvidence(cardId, agentId, runId, extra = {}) {
+  const queue = (await apiJson('/api/queue')).json;
+  const task = (queue.tasks || []).find((item) => item.cardId === cardId);
+  for (const step of task?.steps || []) {
+    const marked = await apiJson('/api/queue/step', {
+      method: 'POST',
+      body: JSON.stringify({
+        cardId, agentId, runId, stepId: step.id, status: 'done', evidence: 'src/e2e-proof.rs',
+      }),
+    });
+    assert(marked.ok, `Could not record artifact evidence for ${step.id || step.title}`);
+  }
+  return apiJson('/api/queue/complete', {
+    method: 'POST',
+    body: JSON.stringify({ cardId, agentId, runId, outcome: 'done', ...extra }),
+  });
+}
+
+function satisfyColumnGate(card) {
+  for (const step of card.workflowSteps || []) {
+    if (!(step.doneGate || '').trim()) continue;
+    if (step.status === 'skipped') {
+      if (!(step.note || '').trim()) step.note = 'E2E bỏ qua bước có cổng.';
+      continue;
+    }
+    step.status = 'done';
+    step.evidence = 'src/e2e-proof.rs';
+  }
+}
+
+async function promoteCardToReady(cardId) {
+  let current;
+  let board;
+  let card;
+  for (let attempt = 0; attempt < 40; attempt += 1) {
+    ({ json: current } = await apiJson('/api/workspace'));
+    board = current.workspace.boards.find(({ id }) => id === current.workspace.activeBoardId);
+    card = board.cards[cardId];
+    if (card) break;
+    await new Promise((resolve) => setTimeout(resolve, 150));
+  }
+  assert(card, 'Ingested card missing from workspace');
+  const ready = board.columns.find(({ role }) => role === 'ready');
+  const from = board.columns.find(({ id }) => id === card.columnId);
+  if (from.id !== ready.id) {
+    from.cardIds = from.cardIds.filter((id) => id !== cardId);
+    ready.cardIds.unshift(cardId);
+    card.columnId = ready.id;
+    const saved = await apiJson('/api/workspace', {
+      method: 'PUT',
+      body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
+    });
+    assert(saved.ok, 'Could not move ingested card to Ready');
+  }
+  await apiJson('/api/queue/sync', {
+    method: 'POST',
+    body: JSON.stringify({
+      tasks: [{
+        cardId, boardId: board.id, title: card.title, ticketKey: card.ticketKey,
+        repoUrl: card.repoUrl, baseBranch: card.baseBranch, labels: card.labelIds,
+        workflowId: card.workflowId, steps: card.workflowSteps, complexity: card.complexity,
+      }],
+    }),
+  });
+}
+
 async function apiRaw(pathname, options = {}) {
   const res = await fetch(`${BASE_URL}${pathname}`, options);
   const text = await res.text();
@@ -695,8 +776,9 @@ async function run() {
     await row.waitFor();
     const select = row.locator('select');
     const origVal = await select.inputValue();
-    const optionVals = await select.locator('option').evaluateAll((opts) => opts.map((o) => o.value));
-    const otherVal = [...optionVals].reverse().find((v) => v !== origVal);
+    const { json: beforeMove } = await apiJson('/api/workspace');
+    const moveBoard = beforeMove.workspace.boards.find(({ id }) => id === beforeMove.workspace.activeBoardId);
+    const otherVal = moveBoard.columns.find((column) => column.id !== origVal && !['review', 'done'].includes(column.role))?.id;
     if (otherVal) {
       await select.selectOption(otherVal);
       assert((await select.inputValue()) === otherVal, 'ListView column select did not move card');
@@ -1228,6 +1310,9 @@ async function run() {
       }),
     });
     assert(ing.status === 201 && ing.json.count === 2, 'Routing ingest failed');
+    assert(ing.json.ingested.every((item) => item.task.targetRole === 'backlog'), 'Ingest must stay in Backlog');
+    const queued = await queueIngested(ing);
+    assert(queued.ok, 'Could not queue ingested routing tasks');
     const c = await apiJson('/api/queue/claim', {
       method: 'POST',
       body: JSON.stringify({
@@ -1238,10 +1323,7 @@ async function run() {
     });
     assert(c.json?.task?.ticketKey === 'RT-CMP', `Expected RT-CMP (score 3), got ${c.json?.task?.ticketKey}`);
     // Complete both RT tasks to keep queue clean
-    await apiJson('/api/queue/complete', {
-      method: 'POST',
-      body: JSON.stringify({ cardId: c.json.task.cardId, runId: c.json.task.runId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
-    });
+    await finishRunWithEvidence(c.json.task.cardId, `e2e-router-${testRunTag}`, c.json.task.runId);
     const c2 = await apiJson('/api/queue/claim', {
       method: 'POST',
       body: JSON.stringify({
@@ -1251,10 +1333,7 @@ async function run() {
       }),
     });
     if (c2.json?.task) {
-      await apiJson('/api/queue/complete', {
-        method: 'POST',
-        body: JSON.stringify({ cardId: c2.json.task.cardId, runId: c2.json.task.runId, agentId: `e2e-router-${testRunTag}`, outcome: 'done' }),
-      });
+      await finishRunWithEvidence(c2.json.task.cardId, `e2e-router-${testRunTag}`, c2.json.task.runId);
     }
   });
 
@@ -1268,6 +1347,8 @@ async function run() {
       }),
     });
     const dcCardId = ing.json.ingested[0].cardId;
+    assert(ing.json.ingested[0].task.targetRole === 'backlog', 'Double-claim ingest must stay in Backlog');
+    assert((await queueIngested(ing)).ok, 'Could not queue double-claim task');
     const aid = `e2e-dc-${testRunTag}`;
     const c1 = await apiJson('/api/queue/claim', {
       method: 'POST',
@@ -1279,10 +1360,7 @@ async function run() {
     });
     assert(c1.json?.task?.cardId === dcCardId && c2.json?.task?.cardId === dcCardId, 'Double claim did not reuse active task');
     assert(c1.json.task.runId === c2.json.task.runId, 'Double claim should return identical runId');
-    await apiJson('/api/queue/complete', {
-      method: 'POST',
-      body: JSON.stringify({ cardId: dcCardId, agentId: aid, runId: c1.json.task.runId, outcome: 'done' }),
-    });
+    await finishRunWithEvidence(dcCardId, aid, c1.json.task.runId);
   });
 
   await step('53. Stop signal persistence: complete after stop keeps status "stopped"', async () => {
@@ -1295,6 +1373,8 @@ async function run() {
       }),
     });
     const stpCardId = ing.json.ingested[0].cardId;
+    assert(ing.json.ingested[0].task.targetRole === 'backlog', 'Stop ingest must stay in Backlog');
+    assert((await queueIngested(ing)).ok, 'Could not queue stop task');
     const aid = `e2e-stp-${testRunTag}`;
     const c = await apiJson('/api/queue/claim', {
       method: 'POST',
@@ -1344,8 +1424,10 @@ async function run() {
     });
     assert(ingestRes.ok && ingestRes.json?.ingested?.[0]?.cardId, 'Ingest BV-901 failed');
     ingestedCardId = ingestRes.json.ingested[0].cardId;
+    assert(ingestRes.json.ingested[0].task.targetRole === 'backlog', 'BV-901 ingest must stay in Backlog');
 
     await triggerBridgeSyncViaUI(page);
+    await promoteCardToReady(ingestedCardId);
 
     // Open a draft before the worker receives its first run.
     await openTab(page, 'Bảng');
@@ -1382,12 +1464,12 @@ async function run() {
         stepIndex: 0,
         status: 'done',
         note: 'Đã tái hiện lỗi timeout webhook',
-        evidence: 'curl 502 log captured',
+        evidence: 'logs/webhook-502.txt',
       }),
     });
     assert(stepRes.ok, 'Step update failed');
     const snapshot = (await apiJson('/api/memory?taskId=' + ingestedCardId)).json.memories[0];
-    assert(snapshot?.runId === firstClaimRunId && snapshot.workflowSteps[0].evidence === 'curl 502 log captured',
+    assert(snapshot?.runId === firstClaimRunId && snapshot.workflowSteps[0].evidence === 'logs/webhook-502.txt',
       'Running workflow is not readable in memory');
     // The WebSocket frame and the HTTP response travel over independent connections.
     const frameDeadline = Date.now() + 4000;
@@ -1469,6 +1551,16 @@ async function run() {
     });
     assert(claim3.json?.task?.cardId === ingestedCardId, 'Claim 3 failed');
     thirdClaimRunId = claim3.json.task.runId;
+    for (const step of claim3.json.task.steps || []) {
+      const marked = await apiJson('/api/queue/step', {
+        method: 'POST',
+        body: JSON.stringify({
+          cardId: ingestedCardId, agentId: 'claude', runId: thirdClaimRunId,
+          stepId: step.id, status: 'done', evidence: 'src/webhook-retry.rs',
+        }),
+      });
+      assert(marked.ok, `Could not record artifact evidence for ${step.id}`);
+    }
 
     const completeRes = await apiJson('/api/queue/complete', {
       method: 'POST',
@@ -1520,12 +1612,12 @@ async function run() {
     const latest = history.find((m) => m.runId === thirdClaimRunId);
     assert(history.some((m) => m.runId === firstClaimRunId && m.resultSummary.includes('DLQ 7 ngày') &&
       m.resultSummary.includes('Partial CLI diagnostics') && m.evidence.commit === 'ee905ca' &&
-      m.workflowSteps[0].evidence === 'curl 502 log captured'), 'Question, report, answer or step missing from decision run');
+      m.workflowSteps[0].evidence === 'logs/webhook-502.txt'), 'Question, report, answer or step missing from decision run');
     assert(latest?.evidence?.commit !== 'ee905ca', 'Pending proof leaked across runs');
     assert(history.some((m) => m.runId === secondClaimRunId && m.runStatus === 'stopped'), 'Stopped run missing from history');
     assert(latest?.deviations.some((d) => d.kind === 'revision' && d.observed.includes('payload rỗng') && d.runId === thirdClaimRunId), 'Revision missing from memory');
-    assert(latest?.deviations.some((d) => d.kind === 'workflow'), 'Incomplete steps should be recorded');
-    assert(!latest?.workflowSteps.some((s) => s.evidence === 'curl 502 log captured'), 'Leaked evidence from an earlier run');
+    assert(latest?.workflowSteps.every((s) => !s.doneGate || s.status === 'skipped' || (s.status === 'done' && s.evidence === 'src/webhook-retry.rs')), 'Completed run missing artifact evidence');
+    assert(!latest?.workflowSteps.some((s) => s.evidence === 'logs/webhook-502.txt'), 'Leaked evidence from an earlier run');
 
     // Check timeline taskId/runId/revision in modal
     await openTab(page, 'Bảng');
@@ -1619,14 +1711,10 @@ async function run() {
       }),
     });
     const freshId = ing.json.ingested[0].cardId;
-    // Immediately sync with empty readyTasks (simulating stale browser tab)
-    await apiJson('/api/queue/sync', {
-      method: 'POST',
-      body: JSON.stringify({ readyTasks: [], knownCardIds: [] }),
-    });
+    assert(ing.json.ingested[0].task.targetRole === 'backlog', 'Fresh ingest must stay in Backlog');
     const queue = await apiJson('/api/queue');
-    const stillThere = queue.json.tasks.some((t) => t.cardId === freshId && t.status === 'ready');
-    assert(stillThere, `Freshly ingested task ${freshId} was evicted by stale sync`);
+    const queuedReady = queue.json.tasks.some((t) => t.cardId === freshId && t.status === 'ready');
+    assert(!queuedReady, `Freshly ingested task ${freshId} must not enter Ready before triage`);
   });
 
   // =========================================================================
@@ -1676,14 +1764,29 @@ async function run() {
     const completedCard = completedColumn.getByText(card.title, { exact: true });
     assert((await completedCard.count()) === 0, 'Calendar card was already in the completed column');
 
+    const review = board.columns.find(({ role }) => role === 'review');
+    satisfyColumnGate(card);
     from.cardIds = from.cardIds.filter((id) => id !== card.id);
-    done.cardIds.unshift(card.id);
-    card.columnId = done.id;
-    card.completed = true;
+    review.cardIds.unshift(card.id);
+    card.columnId = review.id;
+    const reviewed = await apiJson('/api/workspace', {
+      method: 'PUT',
+      body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
+    });
+    assert(reviewed.ok, 'Could not move calendar card to review before done');
+    const { json: afterReview } = await apiJson('/api/workspace');
+    const reviewBoard = afterReview.workspace.boards.find(({ id }) => id === afterReview.workspace.activeBoardId);
+    const reviewCard = reviewBoard.cards[card.id];
+    const reviewFrom = reviewBoard.columns.find(({ id }) => id === reviewCard.columnId);
+    const reviewDone = reviewBoard.columns.find(({ role }) => role === 'done');
+    reviewFrom.cardIds = reviewFrom.cardIds.filter((id) => id !== reviewCard.id);
+    reviewDone.cardIds.unshift(reviewCard.id);
+    reviewCard.columnId = reviewDone.id;
+    reviewCard.completed = true;
     const startOfWrite = realtimeEvents.length;
     const { status } = await apiJson('/api/workspace', {
       method: 'PUT',
-      body: JSON.stringify({ projectId: current.projectId, revision: current.revision, workspace: current.workspace }),
+      body: JSON.stringify({ projectId: afterReview.projectId, revision: afterReview.revision, workspace: afterReview.workspace }),
     });
     assert(status === 200, 'External workspace write failed');
     await completedCard.waitFor({ timeout: 12000 });
@@ -1784,7 +1887,7 @@ async function run() {
     const { task } = await send('claim', { agentId, newOnly: true, requestId: cardId, preferredLabels: [cardId] });
     assert(task?.cardId === cardId, 'Unexpected claim for offline test');
     const scope = { cardId, agentId, runId: task.runId };
-    await send('step', { ...scope, stepId: 'offline', status: 'done', evidence: 'offline proof' });
+    await send('step', { ...scope, stepId: 'offline', status: 'done', evidence: 'src/offline.rs' });
     for (let index = 0; index < 61; index++) await send('progress', { ...scope, message: 'check ' + index });
     await send('complete', { ...scope, outcome: 'done', exitCode: 0, summary: 'offline result' });
     const { json: last } = await apiJson('/api/queue');
@@ -1797,7 +1900,7 @@ async function run() {
     const { json: updated } = await apiJson('/api/workspace');
     const restored = updated.workspace.boards.find(({ id }) => id === board.id).cards[cardId];
     assert(restored.agentStatus === 'review' && restored.currentRunId === task.runId, 'Missing actual run after recovery');
-    assert(restored.workflowSteps[0].evidence === 'offline proof', 'Missing recovered step evidence');
+    assert(restored.workflowSteps[0].evidence === 'src/offline.rs', 'Missing recovered step evidence');
   });
 
   await browser.close();

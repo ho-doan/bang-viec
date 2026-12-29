@@ -11,7 +11,7 @@ import { fileURLToPath } from 'node:url';
 const workerPath = fileURLToPath(new URL('./agent-worker.mjs', import.meta.url));
 
 for (const [id, binary, expectedFlags, signal] of [
-  ['codex', 'codex', ['exec', '--json', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--no-subagents', '--ignore-user-config', '--disable', 'shell_tool', '--']],
+  ['codex', 'codex', ['exec', '--json', '--model', 'gpt-6-luna', '--sandbox', 'read-only', '--disable', 'shell_tool', '--']],
   ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--']],
   ['cursor', 'cursor-agent', ['-p', '--trust', '--sandbox', 'enabled', '--mode', 'plan', '--']],
   ['kiro', 'kiro-cli', ['chat', '--no-interactive', '--workspace-trust=untrusted', '--trust-tools=', '--wrap', 'never', '--'], 'SIGTERM'],
@@ -35,6 +35,8 @@ for (const [id, binary, expectedFlags, signal] of [
     await writeFile(join(directory, binary), `#!/usr/bin/env node
 const { writeFileSync } = require('node:fs');
 const args = process.argv.slice(2);
+if (args.includes('--version')) process.exit(0);
+if (args[0] === 'mcp') { console.log('[]'); process.exit(0); }
 if (!args.includes('--version')) {
   writeFileSync(${JSON.stringify(argsFile)}, JSON.stringify({ args, cwd: process.cwd(), token: process.env.AGENT_BRIDGE_TOKEN, other: process.env.TEST_PRIVATE_CREDENTIAL }));
   console.log('BANGVIEC_STEP ' + JSON.stringify({ taskId: 'demo', runId: 'run-test', agentId: ${JSON.stringify(id)}, stepId: 'check', status: 'running' }));
@@ -147,12 +149,15 @@ if (${JSON.stringify(id)} === 'kiro') {
       if (id === 'codex') {
         assert.deepEqual(args.slice(0, expectedFlags.length - 1), expectedFlags.slice(0, -1));
         assert.equal(args.at(-2), '--');
+        assert(!args.includes('--ignore-user-config'));
         assert(!args.includes('--add-dir'));
         const config = args.slice(expectedFlags.length - 1, -2);
         assert(config.includes('mcp_servers.fixture.command="/bin/true"'));
         assert(config.includes(`mcp_servers.fixture.cwd=${JSON.stringify(received.cwd)}`));
         assert(config.includes('mcp_servers.fixture.enabled_tools=["inspect"]'));
         assert(config.includes('mcp_servers.fixture.default_tools_approval_mode="writes"'));
+        assert(args.includes('--disable') && args.includes('apps'));
+        assert(config.some((value) => String(value).includes('mcp_servers.bangviec.enabled=false')));
       } else {
         assert.deepEqual(args.slice(0, -1), expectedFlags);
       }

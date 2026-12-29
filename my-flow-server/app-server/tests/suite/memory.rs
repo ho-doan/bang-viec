@@ -189,7 +189,7 @@ async fn workflow_audit_memory_preserves_context_history_and_prevention_across_r
     });
     let (status, _) = post(&app, "/api/memory", note.clone()).await;
     assert_eq!(status, StatusCode::OK);
-    post(&app, "/api/queue/step", json!({"cardId":"job","agentId":"codex","runId":run,"stepId":"check","status":"done","evidence":"tested unique-gate"})).await;
+    post(&app, "/api/queue/step", json!({"cardId":"job","agentId":"codex","runId":run,"stepId":"check","status":"done","evidence":"src/unique-gate.rs"})).await;
     let (_, done) = post(&app, "/api/queue/complete", json!({
         "cardId":"job","agentId":"codex","runId":run,"summary":"Complete","memory":{"approach":"Triage"}
     })).await;
@@ -207,7 +207,7 @@ async fn workflow_audit_memory_preserves_context_history_and_prevention_across_r
     assert_eq!(record["workflowId"], "fix");
     assert_eq!(record["workflowSteps"][0]["runId"], *run);
     assert_eq!(record["workflowSteps"][0]["updatedBy"], "codex");
-    assert_eq!(record["workflowSteps"][0]["evidence"], "tested unique-gate");
+    assert_eq!(record["workflowSteps"][0]["evidence"], "src/unique-gate.rs");
     assert_eq!(record["evidence"]["commit"], "abcdef1234567");
     assert_eq!(record["evidence"]["diff"], note["evidence"]["diff"]);
     assert_eq!(record["deviations"][0]["runId"], *run);

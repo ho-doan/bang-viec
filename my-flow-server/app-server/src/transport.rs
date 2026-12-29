@@ -35,6 +35,7 @@ use crate::request_processors::ApiError;
 use crate::request_processors::agents;
 use crate::request_processors::checkouts;
 use crate::request_processors::memory;
+use crate::request_processors::brief;
 use crate::request_processors::overview;
 use crate::request_processors::queue;
 use crate::request_processors::research;
@@ -203,8 +204,9 @@ fn api_and_state(
         "/api/runtime",
         get(crate::request_processors::runtime::read),
     );
-    let methods: [(&str, MethodRouter<AppState>); 14] = [
+    let methods: [(&str, MethodRouter<AppState>); 15] = [
         ("/api/overview", get(overview::read)),
+        ("/api/brief", get(brief::read)),
         ("/api/queue", get(queue::snapshot)),
         ("/api/queue/claim", post(queue::claim)),
         ("/api/queue/checkouts", get(checkouts::list)),

@@ -59,7 +59,7 @@ async fn workflow_completion_gate_requires_current_run_proof() {
     assert_eq!(blocked["blockers"][0]["reason"], "missing_evidence");
 
     let mut verified = step("diagnose", "done");
-    verified["evidence"] = json!("Đối chiếu đường đọc fixture và lưu kết quả.");
+    verified["evidence"] = json!("src/queue.rs");
     let (status, _) = post(&app, "/api/queue/step", verified).await;
     assert_eq!(status, StatusCode::OK);
     for _ in 0..2 {
@@ -84,9 +84,9 @@ async fn jira_ingest_holds_incomplete_checkout_in_backlog_without_a_browser() {
     assert_eq!(result["ingested"][0]["task"]["targetRole"], "backlog");
     assert_eq!(result["ingested"][1]["task"]["targetRole"], "backlog");
     assert_eq!(result["ingested"][1]["task"]["baseBranch"], "");
-    assert_eq!(result["ingested"][2]["task"]["targetRole"], "ready");
+    assert_eq!(result["ingested"][2]["task"]["targetRole"], "backlog");
     let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"codex"})).await;
-    assert_eq!(claim["task"]["ticketKey"], "AT-3");
+    assert!(claim["task"].is_null());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -95,11 +95,11 @@ async fn two_concurrent_agents_cannot_claim_the_same_task() {
     let app = test_router(memory_file(directory.path()), None);
     let (status, _) = post(
         &app,
-        "/api/queue/ingest",
-        json!({"title":"Exclusive","targetRole":"ready"}),
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId":"exclusive","title":"Exclusive"}]}),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK);
 
     let start = Arc::new(tokio::sync::Barrier::new(2));
     let claim = |agent_id| {
@@ -126,7 +126,6 @@ async fn two_concurrent_agents_cannot_claim_the_same_task() {
     let (_, _, snapshot) = call(&app, "GET", "/api/queue", "", &[]).await;
     assert_eq!(snapshot["revision"], 2);
     assert_eq!(snapshot["events"][0]["type"], "claimed");
-    assert_eq!(snapshot["events"][1]["type"], "ingested");
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
@@ -137,15 +136,15 @@ async fn many_concurrent_claims_only_assign_each_ready_card_once() {
     let directory = tempfile::tempdir().unwrap();
     let app = test_router(memory_file(directory.path()), None);
     let tasks = (0..TASKS)
-        .map(|index| json!({"title": format!("Task {index}")}))
+        .map(|index| json!({"cardId": format!("task-{index}"), "title": format!("Task {index}")}))
         .collect::<Vec<_>>();
     let (status, _) = post(
         &app,
-        "/api/queue/ingest",
-        json!({"targetRole":"ready","tasks":tasks}),
+        "/api/queue/sync",
+        json!({"tasks": tasks}),
     )
     .await;
-    assert_eq!(status, StatusCode::CREATED);
+    assert_eq!(status, StatusCode::OK);
 
     let gate = Arc::new(tokio::sync::Barrier::new(AGENTS));
     let requests = (0..AGENTS)
@@ -181,7 +180,7 @@ async fn many_concurrent_claims_only_assign_each_ready_card_once() {
         snapshot["agentCurrentTask"].as_object().unwrap().len(),
         TASKS
     );
-    assert_eq!(snapshot["revision"], TASKS + 1);
+    assert_eq!(snapshot["revision"], TASKS * 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -612,6 +611,14 @@ async fn ingest_selects_the_project_workflow_before_a_browser_connects() {
     {
         assert_eq!(result["ingested"][i]["task"]["workflowId"], *id);
     }
+    let card_id = result["ingested"][0]["cardId"].clone();
+    let (status, _) = post(
+        &app,
+        "/api/queue/sync",
+        json!({"tasks":[{"cardId": card_id, "title":"Spike storage","workflowId":"wf_code_review","steps": result["ingested"][0]["task"]["steps"]}]}),
+    )
+    .await;
+    assert_eq!(status, StatusCode::OK);
     let (_, claim) = post(&app, "/api/queue/claim", json!({"agentId":"kiro"})).await;
     assert!(claim["task"]["steps"][0]["doneGate"].is_string());
     assert_eq!(claim["task"]["steps"][0]["status"], "pending");
@@ -812,7 +819,7 @@ async fn audit_survives_step_recovery_and_flags_a_different_branch() {
     );
     for step in ["repro", "fix"] {
         let request = json!({"cardId":"task","agentId":"kiro","runId":run,"stepId":step,
-            "status":"done","evidence":"trace and tests"});
+            "status":"done","evidence":"src/queue.rs"});
         assert_eq!(
             post(&app, "/api/queue/step", request).await.0,
             StatusCode::OK

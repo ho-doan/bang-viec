@@ -29,6 +29,7 @@ import agentReducer, {
   toggleAgentPaused,
   toggleAgentPreferredLabel,
   updateAgentCommand,
+  updateAgentCliMode,
 } from './agentSlice';
 import { retryAgentSettings, sameAgentSettings, syncAgentSettings, useServerAgentSettings } from './agentSettingsSync';
 import workflowReducer, {
@@ -89,7 +90,7 @@ persistenceMiddleware.startListening({
 
 const agentSettingsChanged = isAnyOf(
   setAutoDispatch, releaseAgentAndRequeue, toggleAgentPaused, moveAgentInQueue,
-  updateAgentCommand, toggleAgentPreferredLabel, toggleAgentComplexityLevel
+  updateAgentCommand, updateAgentCliMode, toggleAgentPreferredLabel, toggleAgentComplexityLevel
 );
 let agentSettingsSync = Promise.resolve();
 

@@ -122,6 +122,7 @@ export interface CliAgent {
   commandTemplate: string;
   model?: string | null;
   paused?: boolean;
+  cliMode?: 'native' | 'restricted';
   preferredLabels: string[];
   complexityLevels?: Complexity[];
   roleHint?: string;

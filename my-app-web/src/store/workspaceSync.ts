@@ -110,7 +110,11 @@ function fingerprint(workspace: WorkspaceState) {
 }
 
 class WorkspaceConflict extends Error {}
-class WorkspaceRejected extends Error {}
+class WorkspaceRejected extends Error {
+  constructor(message?: string) {
+    super(message || 'Server từ chối dữ liệu workspace.');
+  }
+}
 
 type WorkspaceWrite = Pick<WorkspaceCache, 'projectId' | 'revision' | 'workspace'> & {
   writeId: string;
@@ -128,7 +132,10 @@ async function requestWorkspace(payload?: WorkspaceWrite): Promise<WorkspaceResp
     }),
   });
   if (response.status === 409) throw new WorkspaceConflict();
-  if ([400, 413].includes(response.status)) throw new WorkspaceRejected();
+  if ([400, 413, 422].includes(response.status)) {
+    const body = await response.json().catch(() => ({})) as { error?: string };
+    throw new WorkspaceRejected(body.error);
+  }
   if (!response.ok) throw new Error(`Workspace API HTTP ${response.status}`);
   return readWorkspaceResponse(response);
 }

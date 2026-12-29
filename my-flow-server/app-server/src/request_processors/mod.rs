@@ -1,4 +1,5 @@
 pub(crate) mod agents;
+pub(crate) mod brief;
 pub(crate) mod checkouts;
 pub(crate) mod memory;
 pub(crate) mod merge;
